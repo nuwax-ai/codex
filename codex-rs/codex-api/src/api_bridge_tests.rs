@@ -1225,3 +1225,33 @@ fn truncated_body_marker_disables_the_prose_fallback() {
         "a truncated body is not trustworthy prose"
     );
 }
+
+#[test]
+fn vendor_429_checks_the_media_type_before_the_content_type_parameters() {
+    for (header, display_detail) in [
+        (
+            "text/plain; profile=\"https://example.test/formats/json-compatible\"",
+            true,
+        ),
+        ("Application/JSON; charset=utf-8", false),
+        ("application/problem+json; charset=utf-8", false),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static(header),
+        );
+        let err = map_api_error(ApiError::Transport(TransportError::Http {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            url: None,
+            headers: Some(headers),
+            body: Some("model rate limit reached".to_string()),
+            retry_after: None,
+        }));
+        assert_eq!(
+            err.to_string().contains("model rate limit reached"),
+            display_detail,
+            "{header}"
+        );
+    }
+}

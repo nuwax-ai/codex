@@ -61,18 +61,20 @@ hooks 回指目录仅在 `.nuwax-harness` 实际存在时切换（避免 `.codex
 `warn`（不静默丢弃管理员配置）；两者都不存在时仍返回 Codex 路径——即没有配置文件时
 行为与改动前完全一致。
 
-改动点：`config/src/loader/mod.rs` 的 `NUWAX_SYSTEM_CONFIG_TOML_FILE_UNIX`、
-`NUWAX_SYSTEM_REQUIREMENTS_TOML_FILE_UNIX`、`choose_system_file()`、
-`warn_system_file_conflict()`，以及两个 unix 版 `system_*_toml_file()`。
+改动点在 `config/src/loader/mod.rs`。Unix 系统默认配置由 `choose_system_file()` 选路，
+系统策略由 `load_system_requirements_toml()` 读取。两条路径共用旧路径冲突告警。
 `exec-server` 的 `system_skills_root` **不跟随**这个选择：它按
 `/etc/nuwax-harness/skills` → `/etc/codex/skills` 依次取第一个存在的目录，因此在已有
 `/etc/codex/skills` 的机器上新增 fork 配置文件不会把系统技能“弄丢”
 （`system_config_dirs()` 导出两个目录供其判断）。**不改** legacy 的
 `/etc/codex/managed_config.toml`（它被当作 `requirements.toml` 读取，属兼容遗留）。
 
-**merge 指引**：上游若改动 `system_config_toml_file()` / `system_requirements_toml_file()`
-或常量名，保留「优先 nuwax → 回退 codex → 双存在告警」的三步顺序，把上游的新逻辑
-叠加在选出的路径上；上游若引入自己的系统目录名，改为三选一（nuwax > 上游名 > codex）。
+系统策略通过 `load_system_requirements_toml()` 按优先级直接读取。首选路径读取返回
+`NotFound`（包括断链或读取时已被移除）才回退，权限、链接循环等错误会点名路径并中止
+加载。显式指定的策略路径继续单独读取。首选读取成功后，旧路径只参与冲突探测。
+
+**merge 指引**：合并系统级配置时保留 fork 优先和双路径告警。系统默认配置可以按路径选
+取，系统策略的回退必须以读取结果为准。
 
 回归测试：`loader::unit_tests::system_file_prefers_the_nuwax_namespace_when_both_exist`、
 `system_file_falls_back_to_the_codex_namespace`、`system_file_uses_the_nuwax_namespace_alone`、
@@ -1982,6 +1984,10 @@ NUWAX_PATH="$HOME/.nuwax-cargo/bin/codex" NUWAX_IMAGE_ENTRY_MAX_TOTAL_BYTES=5033
 | raw 工具定义转换失败或整数超出精确可表示范围 | `request_tools.rs::request_tools` | 已改为 `InvalidRequest`，不再 panic/清空工具表/近似化整数；不是仍待修的 nit |
 | TUI 标题与 fallback 指令身份显示 "OpenAI Codex"、指令声明"OpenAI 主导"（厂商模型自述会沿用该身份幻觉成 GPT） | `tui/src/history_cell/session.rs`、`models-manager/prompt.md`、`protocol/src/prompts/base_instructions/default.md` | 已修（2026-10-28，两轮清查）：fallback 模板身份行渲染实际 slug（"You are the {slug} model ... in nuwax-harness"，`{{model}}` 占位符 + `local_model_messages(slug)`）；protocol 静态默认同步中性化；快照归一化改 `is_fallback_model_instructions`（拒绝花括号，防未替换占位符自匹配）；目录内 gpt-\* 保持上游指令。第二轮遗漏清查补齐：TUI 品牌/输入占位符（"Ask nuwax-harness to do anything"）、**exec 回复标签**、CLI `bin_name`/usage/补全名与全部子命令帮助文案（含 `mcp add` 帮助里 `~/.codex`→`~/.nuwax-harness` 路径纠错）、**模型可见字符串**（`USER_MESSAGE_BEGIN` 权威常量"## My request for nuwax-harness:"、task_mentions 标题/引用块、dynamic_tools 工具描述、memories 整合提示词自指）、错误/警告消息中的自指与可操作命令引用（`codex doctor/unarchive/logout/fork/app`→`nuwax-harness ...`）。有意保留：目录 gpt-\* 指令、Codex Cloud/Desktop/Apps 产品专名、realtime/guardian 上游专用提示词（vendor 不走或涉安全语义，登记待评估）、TUI daemon 版本通知（fork 内嵌模式不可达）、memories 中 `api.openai.org` 脱敏示例（数据必须保留）、约 200 处测试夹具内占位符字符串（不用户可见，改动徒增快照翻新） |
 | **系统技能的描述把 `Codex` 身份带进每个请求**(2026-11-27 修,用户报"模型自称 Codex")。内置系统技能由 `include_dir!` 编进二进制、启动时装到 `$CODEX_HOME/skills/.system`,技能目录(name + description + path)每次都进 system prompt 的 `### Available skills`。其中 `openai-docs` 的描述含 4 处 `Codex`,包括 `'You'/'this app' means Codex only`——模型据此把自己当 Codex;`skill-installer` 描述里还有 `$CODEX_HOME/skills`。实网抓包(`CODEX_RIG_REQUEST_CAPTURE_FILE`,MiMo/anthropic 线)确认基础提示词本体已是 `You are the <slug> model … in nuwax-harness`,system prompt 里只剩这 5 处 | ①删除 `codex-rs/skills/src/assets/samples/openai-docs/`(1604 行纯 OpenAI/Codex 产品与自知识文档;其 `fetch-codex-manual.mjs` 会去 `developers.openai.com` 拉 Codex 手册,触发后必然把 Codex 内容带进上下文);②`skill-installer/SKILL.md` 描述 `$CODEX_HOME/skills` → `~/.nuwax-harness/skills`(正文与脚本仍用真实 `$CODEX_HOME`,与 imagegen 既有文案一致);③`core/tests/suite/scenarios_skill_catalog_dedup.rs` 的 `skill_max_context_tokens` 172→150(少一个系统技能后 172 不再耗尽预算,`translation` 被包含,该测试前提失效) | **已修(2026-11-27)**:同一抓包中 system prompt 的 `codex` 归零(剩余的只来自用户工程自身的 `<cwd>`/AGENTS.md 内容,非代码);fork 内置技能剩 imagegen / review-agent / skill-creator / skill-installer,上游若把某功能挂在 openai-docs 上需重新评估。两处快照已按窄过滤器翻新(core `skill_catalog_dedup`;app-server `thread_sample` 此前已因 `apply_patch` 以 custom 工具暴露而过期,本次一并刷新) |
+
+MCP OAuth 登录提示使用 `nuwax-harness mcp login --`，服务名以目标 shell 的单个字面参数
+展示，Windows 指定 PowerShell。429 的媒体类型判定只检查 `Content-Type` 的类型部分，
+`application/json` 和 `+json` 都保留结构化响应保护。
 
 阶段 D（搜索结果持久化/pause_turn/混合轮）已立项：Spec 见
 `my-docs/phase-d-spec.md`，Plan 见 `my-docs/phase-d-plan.md`（2026-10-01）。

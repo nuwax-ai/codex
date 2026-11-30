@@ -150,7 +150,18 @@ fn provider_error_message(body_text: &str, headers: Option<&HeaderMap>) -> Optio
     let declared_json = headers
         .and_then(|headers| headers.get(http::header::CONTENT_TYPE))
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.to_ascii_lowercase().contains("json"));
+        .is_some_and(|value| {
+            let media_type = value
+                .split_once(';')
+                .map_or(value, |(media_type, _)| media_type)
+                .trim();
+            media_type.eq_ignore_ascii_case("application/json")
+                || media_type.split_once('/').is_some_and(|(_, subtype)| {
+                    subtype.rsplit_once('+').is_some_and(|(prefix, suffix)| {
+                        !prefix.is_empty() && suffix.eq_ignore_ascii_case("json")
+                    })
+                })
+        });
     let json_shaped = matches!(
         trimmed.as_bytes().first(),
         Some(b'{') | Some(b'[') | Some(b'"')

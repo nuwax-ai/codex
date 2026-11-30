@@ -494,8 +494,8 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
         }
         McpOAuthLoginSupport::Unsupported => {}
         McpOAuthLoginSupport::Unknown(_) => println!(
-            "MCP server may or may not require login. Run `nuwax-harness mcp login {}` to login.",
-            codex_mcp::quote_command_argument(&name)
+            "MCP server may or may not require login. {}",
+            codex_mcp::mcp_login_hint(&name)
         ),
     }
 

@@ -3,14 +3,13 @@ use super::credential_broker_trusted_config;
 use super::discover_project_layers;
 use super::layer_io;
 use super::load_config_toml_for_required_layer_raw;
-use super::load_requirements_toml;
 use super::load_root_checkout_project_config;
+use super::load_system_requirements_toml;
 use super::project_discovery;
 use super::project_root_markers_from_config;
 use super::project_trust_context;
 use super::requirements_layers_from_legacy_scheme;
 use super::system_config_toml_file_with_overrides;
-use super::system_requirements_toml_file_with_overrides;
 use crate::CONFIG_TOML_FILE;
 use crate::ConfigLayerSource;
 use crate::ConfigRequirements;
@@ -331,8 +330,7 @@ async fn local_requirements_layers(
     overrides: &LoaderOverrides,
     loaded_managed: layer_io::LoadedConfigLayers,
 ) -> io::Result<LocalTomlLayerStack<RequirementSource>> {
-    let system_file = system_requirements_toml_file_with_overrides(overrides)?;
-    let system = load_requirements_toml(fs, &system_file).await?;
+    let system = load_system_requirements_toml(fs, overrides).await?;
     let cloud_insertion_index = usize::from(system.is_some());
     let mut entries = Vec::new();
     entries.extend(system);

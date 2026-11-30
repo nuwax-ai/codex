@@ -783,6 +783,10 @@ developer_instructions = """
 `root_agent_usage_hint_text` 可改 spawn 工具的使用提示文案。顶层
 `developer_instructions` 则是主线程自己的 developer 消息。
 
+Unix 系统策略优先读取 `/etc/nuwax-harness/requirements.toml`。读取时文件不存在（含断链）
+才回退到 `/etc/codex/requirements.toml`，权限或链接循环等错误会点名路径。迁移时首选文件
+已经有效的情况下，旧路径仅用于冲突告警。
+
 ### 8.3 项目级配置：优先 `.nuwax-harness/`，兼容 `.codex/`
 
 项目级配置目录**优先用 `.nuwax-harness/`**；不存在时回退到上游约定的 `.codex/`

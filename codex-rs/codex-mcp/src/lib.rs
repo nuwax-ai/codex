@@ -151,20 +151,39 @@ mod tool_request_meta;
 pub(crate) mod tools;
 mod trusted_access;
 
-/// Quotes a value for a command line shown to the user.
-///
-/// A server name may now contain spaces or other characters the shell would split,
-/// so the hint must quote it. Plain identifiers stay bare to keep the hint readable.
-pub fn quote_command_argument(value: &str) -> String {
-    let bare = !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '@' | '/' | '.'));
-    if bare {
-        value.to_string()
+/// Formats the local OAuth login hint for the platform's shell.
+pub fn mcp_login_hint(server_name: &str) -> String {
+    let run = if cfg!(windows) {
+        "In PowerShell, run"
     } else {
-        // `Debug` for `str` escapes quotes/backslashes/control characters and leaves
-        // other Unicode alone, which is what a shell double-quoted word needs here.
-        format!("{value:?}")
+        "Run"
+    };
+    // Inline code cannot faithfully present backticks or control characters.
+    // PowerShell also recognizes curly quote characters as quotes.
+    if server_name.chars().any(|character| {
+        character.is_control()
+            || character == '`'
+            || (cfg!(windows) && matches!(character, '‘' | '’' | '‚' | '‛' | '“' | '”' | '„' | '‟'))
+    }) {
+        return format!(
+            "{run} `nuwax-harness mcp login --` and pass the configured server name as one argument."
+        );
     }
+    let argument = quote_command_argument(server_name);
+    format!("{run} `nuwax-harness mcp login -- {argument}`.")
+}
+
+fn quote_command_argument(value: &str) -> String {
+    if cfg!(windows) {
+        return format!("'{}'", value.replace('\'', "''"));
+    }
+    if !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(character, '-' | '_' | ':' | '@' | '/' | '.')
+        })
+    {
+        return value.to_string();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
 }

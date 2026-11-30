@@ -5261,7 +5261,8 @@ fn mcp_init_error_display_prompts_for_github_pat() {
 fn mcp_init_error_display_prompts_for_login_when_auth_required() {
     let server_name = "example";
     let expected = format!(
-        "The {server_name} MCP server is not logged in. Run `codex mcp login {server_name}`."
+        "The {server_name} MCP server is not logged in. {}",
+        crate::mcp_login_hint(server_name)
     );
     let executor_config: McpServerConfig = serde_json::from_value(serde_json::json!({
         "url": "https://example.com/mcp",
@@ -5316,8 +5317,9 @@ fn mcp_init_error_display_identifies_oauth_reauthentication() {
     }))
     .expect("executor MCP configuration should deserialize");
 
+    let mcp_login_hint = crate::mcp_login_hint("example");
     for (config, recovery_hint) in [
-        (None, "Run `codex mcp login example`."),
+        (None, mcp_login_hint.as_str()),
         (
             Some(&executor_config),
             "Use your client's MCP OAuth sign-in flow.",
@@ -7166,11 +7168,32 @@ fn server_names_accept_non_ascii_and_reject_only_blank() {
     assert!(crate::validate_mcp_server_name("   ").is_err());
 }
 
-/// The `mcp login` hint is copy-pasteable: names the shell would split are quoted,
-/// plain identifiers stay bare.
 #[test]
-fn command_hints_quote_only_what_needs_it() {
-    assert_eq!(crate::quote_command_argument("github"), "github");
-    assert_eq!(crate::quote_command_argument("图像服务"), "\"图像服务\"");
-    assert_eq!(crate::quote_command_argument("my server"), "\"my server\"");
+fn command_hints_end_options_before_the_server_name() {
+    let hint = crate::mcp_login_hint("--example");
+    assert!(hint.contains("nuwax-harness mcp login -- "));
+    assert!(hint.contains("--example"));
+}
+
+#[cfg(unix)]
+#[test]
+fn command_hint_argument_round_trips_through_posix_shell() -> anyhow::Result<()> {
+    let name = "图像 client's $HOME";
+    let argument = crate::quote_command_argument(name);
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("printf '%s' {argument}")])
+        .env("HOME", "/different-home")
+        .output()?;
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout)?, name);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn command_hint_uses_a_literal_powershell_argument() {
+    assert_eq!(
+        crate::quote_command_argument("图像 client's $HOME"),
+        "'图像 client''s $HOME'"
+    );
 }

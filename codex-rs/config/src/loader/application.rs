@@ -49,8 +49,7 @@ pub async fn load_local_application_requirements(
             ..Default::default()
         });
     }
-    let system_path = super::system_requirements_toml_file_with_overrides(overrides)?;
-    let system = super::load_requirements_toml(fs, &system_path)
+    let system = super::load_system_requirements_toml(fs, overrides)
         .await?
         .map(application_layer)
         .transpose()?

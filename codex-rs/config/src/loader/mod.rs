@@ -820,17 +820,7 @@ pub fn system_config_dirs() -> io::Result<[AbsolutePathBuf; 2]> {
     ])
 }
 
-/// Whether `path` names something readable on disk.
-///
-/// `Path::exists()` answers `false` for every error, so an unreadable directory would
-/// look exactly like an absent file and the Codex fallback would take over without a
-/// word. Only "nothing there" means absent; anything else is reported and treated as
-/// absent *with a warning* naming the path, because a broken optional file must not
-/// keep the CLI from starting.
-///
-/// Links are followed on purpose (`metadata`, not `symlink_metadata`): a dangling link
-/// reads as `NotFound`, which the loader treats as "no file", so counting it as present
-/// would let it shadow the fallback and silently drop that file's settings.
+/// Follow links and distinguish a missing target from other metadata errors.
 #[cfg(unix)]
 fn path_is_present(path: &Path) -> io::Result<bool> {
     match std::fs::metadata(path) {
@@ -847,69 +837,65 @@ fn path_is_present(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Picks the fork-named system file when it exists, otherwise the Codex-named one.
-///
-/// The second element says whether BOTH exist: the caller warns, because silently
-/// ignoring one of two admin-provided files is exactly the kind of divergence this
-/// fork refuses elsewhere.
+/// Picks the fork-named system config file when present, otherwise the Codex one.
 #[cfg(unix)]
-fn choose_system_file(preferred: &Path, fallback: &Path) -> io::Result<(std::path::PathBuf, bool)> {
-    let preferred_exists = path_is_present(preferred)?;
-    if preferred_exists {
-        // The old path is only consulted for the "both exist" warning here. A broken
-        // old path must not stop a valid new one from being used: report it and carry
-        // on with the file we already know exists.
-        let fallback_exists = match path_is_present(fallback) {
-            Ok(exists) => exists,
-            Err(error) => {
-                tracing::warn!(
-                    path = %fallback.display(),
-                    %error,
-                    "ignoring an unreadable fallback system configuration file"
-                );
-                false
-            }
-        };
-        return Ok((preferred.to_path_buf(), fallback_exists));
+fn choose_system_file(preferred: &Path, fallback: &Path) -> io::Result<std::path::PathBuf> {
+    if path_is_present(preferred)? {
+        warn_if_fallback_system_file_exists(preferred, fallback);
+        return Ok(preferred.to_path_buf());
     }
-    // The fallback is the file we will use, so its stat errors must surface; the
-    // returned flag means "both exist", which cannot be true here.
-    let _fallback_exists = path_is_present(fallback)?;
-    Ok((fallback.to_path_buf(), false))
+    path_is_present(fallback)?;
+    Ok(fallback.to_path_buf())
 }
 
 #[cfg(unix)]
-fn warn_system_file_conflict(preferred: &Path, fallback: &Path) {
-    tracing::warn!(
-        preferred = %preferred.display(),
-        fallback = %fallback.display(),
-        "both system files exist; the nuwax-harness one is used and the Codex one is ignored"
-    );
-}
-
-#[cfg(unix)]
-fn system_requirements_toml_file() -> io::Result<AbsolutePathBuf> {
-    let preferred = Path::new(NUWAX_SYSTEM_REQUIREMENTS_TOML_FILE_UNIX);
-    let fallback = Path::new(SYSTEM_REQUIREMENTS_TOML_FILE_UNIX);
-    let (chosen, both) = choose_system_file(preferred, fallback)?;
-    if both {
-        warn_system_file_conflict(preferred, fallback);
+fn warn_if_fallback_system_file_exists(preferred: &Path, fallback: &Path) {
+    match path_is_present(fallback) {
+        Ok(true) => tracing::warn!(
+            preferred = %preferred.display(),
+            fallback = %fallback.display(),
+            "both system files exist; the nuwax-harness one is used and the Codex one is ignored"
+        ),
+        Ok(false) => {}
+        Err(error) => tracing::warn!(
+            path = %fallback.display(),
+            %error,
+            "ignoring an unreadable fallback system configuration file"
+        ),
     }
-    AbsolutePathBuf::from_absolute_path(&chosen)
 }
 
-#[cfg(windows)]
-fn system_requirements_toml_file() -> io::Result<AbsolutePathBuf> {
-    windows_system_requirements_toml_file()
-}
-
-fn system_requirements_toml_file_with_overrides(
+/// Read the effective system policy in priority order. A path can disappear between
+/// a directory probe and a read, so the read itself decides whether to fall back.
+async fn load_system_requirements_toml(
+    fs: &dyn ExecutorFileSystem,
     overrides: &LoaderOverrides,
-) -> io::Result<AbsolutePathBuf> {
-    match &overrides.system_requirements_path {
-        Some(path) => AbsolutePathBuf::from_absolute_path(path),
-        None => system_requirements_toml_file(),
+) -> io::Result<Option<RequirementsLayerEntry>> {
+    if let Some(path) = &overrides.system_requirements_path {
+        return load_requirements_toml(fs, &AbsolutePathBuf::from_absolute_path(path)?).await;
     }
+    #[cfg(unix)]
+    {
+        let preferred =
+            AbsolutePathBuf::from_absolute_path(NUWAX_SYSTEM_REQUIREMENTS_TOML_FILE_UNIX)?;
+        let fallback = AbsolutePathBuf::from_absolute_path(SYSTEM_REQUIREMENTS_TOML_FILE_UNIX)?;
+        load_preferred_system_requirements(fs, &preferred, &fallback).await
+    }
+    #[cfg(windows)]
+    load_requirements_toml(fs, &windows_system_requirements_toml_file()?).await
+}
+
+#[cfg(unix)]
+async fn load_preferred_system_requirements(
+    fs: &dyn ExecutorFileSystem,
+    preferred: &AbsolutePathBuf,
+    fallback: &AbsolutePathBuf,
+) -> io::Result<Option<RequirementsLayerEntry>> {
+    let Some(layer) = load_requirements_toml(fs, preferred).await? else {
+        return load_requirements_toml(fs, fallback).await;
+    };
+    warn_if_fallback_system_file_exists(preferred.as_path(), fallback.as_path());
+    Ok(Some(layer))
 }
 
 /// Check local managed configuration sources without loading or parsing configuration.
@@ -917,16 +903,21 @@ fn system_requirements_toml_file_with_overrides(
 /// Filesystem or managed-preference errors are returned so callers can conservatively avoid
 /// assuming that administrator-controlled configuration is absent.
 pub fn has_local_managed_configuration(codex_home: &Path) -> io::Result<bool> {
-    let system_requirements_file = system_requirements_toml_file()?;
-    has_local_managed_configuration_with_system_requirements_path(
-        codex_home,
-        system_requirements_file.as_path(),
-    )
+    #[cfg(unix)]
+    let paths = [
+        Path::new(NUWAX_SYSTEM_REQUIREMENTS_TOML_FILE_UNIX),
+        Path::new(SYSTEM_REQUIREMENTS_TOML_FILE_UNIX),
+    ];
+    #[cfg(windows)]
+    let system_file = windows_system_requirements_toml_file()?;
+    #[cfg(windows)]
+    let paths = [system_file.as_path()];
+    has_local_managed_configuration_with_system_requirements_paths(codex_home, &paths)
 }
 
-fn has_local_managed_configuration_with_system_requirements_path(
+fn has_local_managed_configuration_with_system_requirements_paths(
     codex_home: &Path,
-    system_requirements_path: &Path,
+    system_requirements_paths: &[&Path],
 ) -> io::Result<bool> {
     #[cfg(windows)]
     let _ = codex_home;
@@ -936,8 +927,10 @@ fn has_local_managed_configuration_with_system_requirements_path(
         return Ok(true);
     }
 
-    if system_requirements_path.try_exists()? {
-        return Ok(true);
+    for path in system_requirements_paths {
+        if path.try_exists()? {
+            return Ok(true);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -952,11 +945,7 @@ fn has_local_managed_configuration_with_system_requirements_path(
 pub fn system_config_toml_file() -> io::Result<AbsolutePathBuf> {
     let preferred = Path::new(NUWAX_SYSTEM_CONFIG_TOML_FILE_UNIX);
     let fallback = Path::new(SYSTEM_CONFIG_TOML_FILE_UNIX);
-    let (chosen, both) = choose_system_file(preferred, fallback)?;
-    if both {
-        warn_system_file_conflict(preferred, fallback);
-    }
-    AbsolutePathBuf::from_absolute_path(&chosen)
+    AbsolutePathBuf::from_absolute_path(choose_system_file(preferred, fallback)?)
 }
 
 #[cfg(windows)]
@@ -2295,7 +2284,7 @@ mod unit_tests {
 
         assert_eq!(
             choose_system_file(&preferred, &fallback).expect("stat"),
-            (preferred.clone(), true),
+            preferred.clone(),
             "both present: use the fork name and report the conflict"
         );
         Ok(())
@@ -2315,7 +2304,7 @@ mod unit_tests {
 
         assert_eq!(
             choose_system_file(&preferred, &fallback).expect("a valid file must win"),
-            (preferred.clone(), false)
+            preferred.clone()
         );
         Ok(())
     }
@@ -2357,8 +2346,54 @@ mod unit_tests {
 
         assert_eq!(
             choose_system_file(&preferred, &fallback).expect("stat"),
-            (fallback.clone(), false),
+            fallback.clone(),
             "a link to nothing must not shadow the real file"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn system_policy_falls_back_on_read_only_for_missing_files() -> anyhow::Result<()> {
+        let tmp = tempdir()?;
+        let preferred =
+            AbsolutePathBuf::from_absolute_path(tmp.path().join("fork-requirements.toml"))?;
+        let fallback =
+            AbsolutePathBuf::from_absolute_path(tmp.path().join("codex-requirements.toml"))?;
+        let fs = super::tests::TestFileSystem;
+        std::fs::write(fallback.as_path(), "# legacy system policy\n")?;
+        std::fs::write(preferred.as_path(), "# new system policy\n")?;
+        let (source, _, _) = load_preferred_system_requirements(&fs, &preferred, &fallback)
+            .await?
+            .expect("preferred system policy")
+            .into_raw_parts()?;
+        assert_eq!(
+            source,
+            RequirementSource::SystemRequirementsToml {
+                file: preferred.clone()
+            }
+        );
+
+        std::fs::remove_file(preferred.as_path())?;
+        let (source, _, _) = load_preferred_system_requirements(&fs, &preferred, &fallback)
+            .await?
+            .expect("fallback system policy")
+            .into_raw_parts()?;
+        assert_eq!(
+            source,
+            RequirementSource::SystemRequirementsToml {
+                file: fallback.clone()
+            }
+        );
+
+        std::os::unix::fs::symlink(preferred.as_path(), preferred.as_path())?;
+        let error = load_preferred_system_requirements(&fs, &preferred, &fallback)
+            .await
+            .expect_err("a read error must not fall back");
+        assert!(
+            error
+                .to_string()
+                .contains(&preferred.as_path().display().to_string())
         );
         Ok(())
     }
@@ -2374,7 +2409,7 @@ mod unit_tests {
 
         assert_eq!(
             choose_system_file(&preferred, &fallback).expect("stat"),
-            (fallback.clone(), false),
+            fallback.clone(),
             "no fork file: the existing Codex file keeps working, no conflict"
         );
         Ok(())
@@ -2391,7 +2426,7 @@ mod unit_tests {
 
         assert_eq!(
             choose_system_file(&preferred, &fallback).expect("stat"),
-            (preferred.clone(), false)
+            preferred.clone()
         );
         Ok(())
     }
@@ -2405,7 +2440,7 @@ mod unit_tests {
 
         assert_eq!(
             choose_system_file(&preferred, &fallback).expect("stat"),
-            (fallback.clone(), false),
+            fallback.clone(),
             "neither present: keep the historical default so nothing changes silently"
         );
         Ok(())
