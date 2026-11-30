@@ -14,6 +14,7 @@ use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
+use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErrorDetails;
@@ -902,9 +903,27 @@ async fn wait_for_environment_falls_back_for_oversized_host_configuration() {
     }
 }
 
+/// Plans the tools for `mode`, optionally restricting root capabilities.
+async fn probe_in_mode(mode: ModeKind, restrict_root: bool) -> ToolPlanProbe {
+    probe(move |turn| {
+        update_turn_settings_for_test(turn, |settings| {
+            settings.set_collaboration_mode_for_test(mode);
+        });
+        turn.root_capabilities_restricted = restrict_root;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn request_user_input_tool_respects_experimental_config_gate() {
-    let enabled = probe(|_| {}).await;
+    // Fork (nuwax-codex, 2026-11-30): the handler rejects calls outside Plan
+    // mode, so Default mode must not *offer* it (openai/codex#64530) — the tool
+    // stays registered so a stale prompt gets the instructive rejection.
+    let default_mode = probe_in_mode(ModeKind::Default, /*restrict_root*/ false).await;
+    default_mode.assert_visible_lacks(&["request_user_input"]);
+    default_mode.assert_registered_contains(&["request_user_input"]);
+
+    let enabled = probe_in_mode(ModeKind::Plan, /*restrict_root*/ false).await;
     enabled.assert_visible_contains(&["request_user_input"]);
     enabled.assert_registered_contains(&["request_user_input"]);
     assert_eq!(
@@ -913,6 +932,9 @@ async fn request_user_input_tool_respects_experimental_config_gate() {
     );
 
     let disabled = probe(|turn| {
+        update_turn_settings_for_test(turn, |settings| {
+            settings.set_collaboration_mode_for_test(ModeKind::Plan);
+        });
         update_config(turn, |config| {
             config.experimental_request_user_input_enabled = false;
         });
@@ -920,6 +942,20 @@ async fn request_user_input_tool_respects_experimental_config_gate() {
     .await;
     disabled.assert_visible_lacks(&["request_user_input"]);
     disabled.assert_registered_lacks(&["request_user_input"]);
+}
+
+/// The model must never be shown a tool whose call the handler rejects: the
+/// registry used to advertise `request_user_input` in Default mode and on
+/// subagent threads, costing a turn per attempt (openai/codex#64530).
+#[tokio::test]
+async fn request_user_input_is_not_advertised_where_it_cannot_be_called() {
+    let default_mode = probe_in_mode(ModeKind::Default, /*restrict_root*/ false).await;
+    default_mode.assert_visible_lacks(&["request_user_input"]);
+    default_mode.assert_registered_contains(&["request_user_input"]);
+
+    let subagent = probe_in_mode(ModeKind::Plan, /*restrict_root*/ true).await;
+    subagent.assert_visible_lacks(&["request_user_input"]);
+    subagent.assert_registered_contains(&["request_user_input"]);
 }
 
 #[tokio::test]
@@ -940,8 +976,13 @@ async fn update_plan_tool_respects_config_gate() {
 
 #[tokio::test]
 async fn request_user_input_stays_direct_in_code_mode_only() {
+    // The tool only exists in Plan mode (see `probe_in_mode`); this test is
+    // about code mode not nesting it, so plan in Plan mode.
     let plan = probe(|turn| {
         set_features(turn, &[Feature::CodeMode, Feature::CodeModeOnly]);
+        update_turn_settings_for_test(turn, |settings| {
+            settings.set_collaboration_mode_for_test(ModeKind::Plan);
+        });
     })
     .await;
 
@@ -3160,12 +3201,12 @@ async fn code_mode_only_can_expose_namespaced_multi_agent_v2_as_normal_tools() {
     })
     .await;
 
+    // `request_user_input` is Plan-mode only, so a Default-mode plan omits it.
     assert_eq!(
         plan.visible_names,
         vec![
             "exec",
             "wait",
-            "request_user_input",
             "agents",
             // Hosted Responses tool.
             "web_search",
@@ -3330,7 +3371,6 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
             // Code-mode entrypoints.
             codex_code_mode::PUBLIC_TOOL_NAME,
             codex_code_mode::WAIT_TOOL_NAME,
-            "request_user_input",
             // Multi-agent v2 tools.
             MULTI_AGENT_V2_NAMESPACE,
             // Hosted Responses tools.

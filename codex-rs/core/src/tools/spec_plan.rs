@@ -7,6 +7,7 @@ use crate::session::turn_context::TurnContext;
 use crate::tools::code_mode::execute_spec::create_code_mode_tool;
 use crate::tools::effective_tool_mode;
 use crate::tools::handlers::ApplyPatchHandler;
+use crate::tools::handlers::request_user_input_spec::REQUEST_USER_INPUT_TOOL_NAME;
 use crate::tools::handlers::CodeModeExecuteHandler;
 use crate::tools::handlers::CodeModeWaitHandler;
 use crate::tools::handlers::CurrentTimeHandler;
@@ -622,6 +623,18 @@ fn build_model_visible_specs(
     for tool in registry.entries() {
         let exposure = tool.exposure;
         if !is_directly_visible(turn_context, model_info, tool) {
+            continue;
+        }
+        // Fork (nuwax-codex, 2026-11-30): `request_user_input` stays registered
+        // (tests and recovery paths address it by name) but must not be offered
+        // to the model where the handler would reject the call — Default mode
+        // and subagent threads. Upstream advertised it unconditionally, so the
+        // first question cost a wasted turn (openai/codex#64530).
+        if tool.runtime.tool_name().name == REQUEST_USER_INPUT_TOOL_NAME
+            && (turn_context.root_capabilities_restricted
+                || !request_user_input_available_modes(turn_context.config.features.get())
+                    .contains(&turn_context.collaboration_mode().mode))
+        {
             continue;
         }
 

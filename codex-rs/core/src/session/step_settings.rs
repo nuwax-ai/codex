@@ -110,6 +110,14 @@ impl ResolvedStepSettings {
         &self.selected.collaboration_mode
     }
 
+    /// Test-only: switches the collaboration mode without rebuilding the pinned
+    /// model metadata. Tool planning reads the mode, so tests need to set it
+    /// without going through a live `session/set_mode`.
+    #[cfg(test)]
+    pub(crate) fn set_collaboration_mode_for_test(&mut self, mode: codex_protocol::config_types::ModeKind) {
+        Arc::make_mut(&mut self.selected).collaboration_mode.mode = mode;
+    }
+
     pub(crate) fn personality(&self) -> Option<Personality> {
         self.selected.personality
     }
