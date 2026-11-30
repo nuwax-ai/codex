@@ -424,6 +424,28 @@ impl ToolOutput for AbortedToolOutput {
     }
 }
 
+/// Result of a call the loop detector refused to run.
+pub struct BlockedToolOutput {
+    pub message: String,
+}
+
+impl ToolOutput for BlockedToolOutput {
+    fn log_output(&self) -> String {
+        self.message.clone()
+    }
+
+    fn success_for_logging(&self) -> bool {
+        false
+    }
+
+    fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
+        AbortedToolOutput {
+            message: self.message.clone(),
+        }
+        .to_response_item(call_id, payload)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecCommandToolOutput {
     pub event_call_id: String,

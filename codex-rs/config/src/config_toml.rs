@@ -772,6 +772,8 @@ pub struct ToolsToml {
     pub web_search: Option<WebSearchToolConfig>,
     pub experimental_request_user_input: Option<ExperimentalRequestUserInput>,
     pub update_plan: Option<UpdatePlanToolConfig>,
+    /// Fork (nuwax-codex): tool-loop detection; absent means [`LoopDetectionMode::Off`].
+    pub loop_detection: Option<LoopDetectionMode>,
     /// Fork (nuwax-codex): set to `false` to expose MCP tools directly in the
     /// initial tool list instead of lazy-loading them through `tool_search`.
     /// `true` and unset keep the model catalog's own behavior.
@@ -790,6 +792,20 @@ pub struct ExperimentalRequestUserInput {
 pub struct UpdatePlanToolConfig {
     #[serde(default)]
     pub enabled: bool,
+}
+
+/// Fork (nuwax-codex): what the tool-loop detector does when a model keeps making
+/// the same failing call.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopDetectionMode {
+    /// Never inspect tool calls.
+    #[default]
+    Off,
+    /// Count and log hits, never change behaviour.
+    Observe,
+    /// Count hits, nudge the model, and block the call once it keeps repeating.
+    Enforce,
 }
 
 #[derive(Deserialize)]

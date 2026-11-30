@@ -139,6 +139,9 @@ impl ServerHandler for MessageBoardMcpServer {
             Err(FunctionCallError::RespondToModel(message)) => {
                 CallToolResult::error(vec![ContentBlock::text(message)])
             }
+            Err(FunctionCallError::RespondToModelClassified { message, .. }) => {
+                CallToolResult::error(vec![ContentBlock::text(message)])
+            }
             Err(FunctionCallError::Fatal(_)) => {
                 return Err(ErrorData::internal_error(
                     "Message-board tool failed",

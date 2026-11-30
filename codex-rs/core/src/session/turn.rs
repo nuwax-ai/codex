@@ -3211,6 +3211,11 @@ async fn try_run_sampling_request(
     draining_for_mailbox: &mut bool,
 ) -> CodexResult<SamplingRequestResult> {
     let turn_context = Arc::clone(&step_context.turn);
+    // Fork (nuwax-codex): each model response is one data point for loop detection.
+    crate::tools::loop_detection::begin_response(
+        &turn_context.sub_id,
+        turn_context.config.loop_detection,
+    );
     feedback_tags!(
         model = step_context.settings.model_info.slug.clone(),
         approval_policy = turn_context.approval_policy(),
@@ -4154,6 +4159,18 @@ async fn try_run_sampling_request(
             turn.id = %turn_context.sub_id,
         );
         drain_in_flight(&mut in_flight, sess.clone(), &step_context).await?;
+        // Fork (nuwax-codex): when every call in this response was refused by the loop
+        // detector, another model request would only spend tokens on the same call.
+        if crate::tools::loop_detection::blocked_everything(
+            &turn_context.sub_id,
+            turn_context.config.loop_detection,
+        ) {
+            return Err(CodexErr::InvalidRequest(
+                "tool repeat limit reached: every call in this response repeated the same \
+                 failing tool call and was blocked before it ran"
+                    .to_string(),
+            ));
+        }
     }
 
     if should_emit_token_count {

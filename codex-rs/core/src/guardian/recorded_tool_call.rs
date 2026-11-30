@@ -259,7 +259,10 @@ pub(crate) async fn review_tool_call(
 
 fn tool_error(error: FunctionCallError) -> CodexErr {
     match error {
-        FunctionCallError::RespondToModel(message) => CodexErr::InvalidRequest(message),
+        FunctionCallError::RespondToModel(message)
+        | FunctionCallError::RespondToModelClassified { message, .. } => {
+            CodexErr::InvalidRequest(message)
+        }
         FunctionCallError::Fatal(message) => CodexErr::Fatal(message),
     }
 }

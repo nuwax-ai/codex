@@ -1236,6 +1236,9 @@ pub struct Config {
     /// Whether to register the update_plan tool.
     pub update_plan_enabled: bool,
 
+    /// Fork (nuwax-codex): tool-loop detection mode from `[tools] loop_detection`.
+    pub loop_detection: codex_config::config_toml::LoopDetectionMode,
+
     /// Fork (nuwax-codex): when `false`, MCP tools are advertised directly in
     /// the initial tool list instead of being deferred behind `tool_search`.
     pub tool_search_enabled: bool,
@@ -3032,6 +3035,16 @@ fn resolve_update_plan_enabled(config_toml: &ConfigToml) -> bool {
         .is_some_and(|config| config.enabled)
 }
 
+fn resolve_loop_detection(
+    config_toml: &ConfigToml,
+) -> codex_config::config_toml::LoopDetectionMode {
+    config_toml
+        .tools
+        .as_ref()
+        .and_then(|tools| tools.loop_detection)
+        .unwrap_or_default()
+}
+
 fn resolve_tool_search_enabled(config_toml: &ConfigToml) -> bool {
     config_toml
         .tools
@@ -4259,6 +4272,7 @@ impl Config {
             resolve_experimental_request_user_input_enabled(&cfg);
         let update_plan_enabled = resolve_update_plan_enabled(&cfg);
         let tool_search_enabled = resolve_tool_search_enabled(&cfg);
+        let loop_detection = resolve_loop_detection(&cfg);
         let tool_registry = ToolRegistryConfig {
             error_on_tool_collisions: cfg
                 .features
@@ -5047,6 +5061,7 @@ impl Config {
             experimental_request_user_input_enabled,
             tool_search_enabled,
             update_plan_enabled,
+            loop_detection,
             tool_registry,
             code_mode,
             background_terminal_max_timeout,

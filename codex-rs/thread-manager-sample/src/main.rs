@@ -243,6 +243,7 @@ async fn new_config(
         plugins: Default::default(),
         startup_warnings: Vec::new(),
         bypass_hook_trust: false,
+        loop_detection: Default::default(),
         model,
         daybreak_enabled: false,
         service_tier: None,
