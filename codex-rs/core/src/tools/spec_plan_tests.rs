@@ -922,6 +922,12 @@ async fn request_user_input_tool_respects_experimental_config_gate() {
     let default_mode = probe_in_mode(ModeKind::Default, /*restrict_root*/ false).await;
     default_mode.assert_visible_lacks(&["request_user_input"]);
     default_mode.assert_registered_contains(&["request_user_input"]);
+    // Registered for dispatch, hidden from the model: a stale prompt still gets
+    // the handler's instructive rejection instead of "unknown tool".
+    assert_eq!(
+        default_mode.exposure("request_user_input"),
+        ToolExposure::Hidden
+    );
 
     let enabled = probe_in_mode(ModeKind::Plan, /*restrict_root*/ false).await;
     enabled.assert_visible_contains(&["request_user_input"]);

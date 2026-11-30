@@ -7,7 +7,6 @@ use crate::session::turn_context::TurnContext;
 use crate::tools::code_mode::execute_spec::create_code_mode_tool;
 use crate::tools::effective_tool_mode;
 use crate::tools::handlers::ApplyPatchHandler;
-use crate::tools::handlers::request_user_input_spec::REQUEST_USER_INPUT_TOOL_NAME;
 use crate::tools::handlers::CodeModeExecuteHandler;
 use crate::tools::handlers::CodeModeWaitHandler;
 use crate::tools::handlers::CurrentTimeHandler;
@@ -623,18 +622,6 @@ fn build_model_visible_specs(
     for tool in registry.entries() {
         let exposure = tool.exposure;
         if !is_directly_visible(turn_context, model_info, tool) {
-            continue;
-        }
-        // Fork (nuwax-codex, 2026-11-30): `request_user_input` stays registered
-        // (tests and recovery paths address it by name) but must not be offered
-        // to the model where the handler would reject the call — Default mode
-        // and subagent threads. Upstream advertised it unconditionally, so the
-        // first question cost a wasted turn (openai/codex#64530).
-        if tool.runtime.tool_name().name == REQUEST_USER_INPUT_TOOL_NAME
-            && (turn_context.root_capabilities_restricted
-                || !request_user_input_available_modes(turn_context.config.features.get())
-                    .contains(&turn_context.collaboration_mode().mode))
-        {
             continue;
         }
 
@@ -1308,13 +1295,24 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
         );
     }
 
+    // Fork (nuwax-codex, 2026-11-30): offer the tool only where a call can
+    // succeed. Upstream registered it as `DirectModelOnly` on the config gate
+    // alone, so Default mode and subagent threads saw `request_user_input` in
+    // the tool schema and their first call hit the handler's rejection
+    // ("unavailable in Default mode" / "can only be used by the root thread"),
+    // wasting a turn (openai/codex#64530). `Hidden` keeps it registered for
+    // dispatch while keeping it out of the model-visible list, so a stale
+    // prompt still gets the instructive rejection instead of "unknown tool".
     if turn_context.config.experimental_request_user_input_enabled {
-        registry.add_with_exposure(
-            RequestUserInputHandler {
-                available_modes: request_user_input_available_modes(features),
-            },
-            ToolExposure::DirectModelOnly,
-        );
+        let available_modes = request_user_input_available_modes(features);
+        let exposure = if turn_context.root_capabilities_restricted
+            || !available_modes.contains(&turn_context.collaboration_mode().mode)
+        {
+            ToolExposure::Hidden
+        } else {
+            ToolExposure::DirectModelOnly
+        };
+        registry.add_with_exposure(RequestUserInputHandler { available_modes }, exposure);
     }
 
     if turn_context.config.experimental_request_user_input_enabled
