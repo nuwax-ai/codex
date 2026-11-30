@@ -370,7 +370,6 @@ pub(crate) async fn handle_output_item_done(
 
             // Fork (nuwax-codex): refuse a call that keeps repeating the same failure.
             let loop_mode = ctx.step_context.turn.config.loop_detection;
-            let mut nudge_note: Option<String> = None;
             let loop_turn_id = ctx.step_context.turn.sub_id.clone();
             let loop_cwd = ctx
                 .step_context
@@ -380,12 +379,9 @@ pub(crate) async fn handle_output_item_done(
                 .as_path()
                 .display()
                 .to_string();
+            if let Some(fingerprint) =
+                crate::tools::loop_detection::fingerprint_from_item(&item, &loop_cwd)
             {
-                let fingerprint = crate::tools::loop_detection::fingerprint_for_parts(
-                    &call.tool_name,
-                    &call.payload,
-                    &loop_cwd,
-                );
                 match crate::tools::loop_detection::before_dispatch(
                     &loop_turn_id,
                     loop_mode,
@@ -415,9 +411,8 @@ pub(crate) async fn handle_output_item_done(
                     crate::tools::loop_detection::DispatchAction::Nudge => {
                         tracing::warn!(
                             tool = %call.tool_name,
-                            "tool loop detector saw the same failure again; the result will carry an advisory"
+                            "tool loop detector saw the same failure again; the model should change approach"
                         );
-                        nudge_note = Some(crate::tools::loop_detection::nudge_note());
                     }
                     crate::tools::loop_detection::DispatchAction::Allow => {}
                 }
@@ -441,14 +436,6 @@ pub(crate) async fn handle_output_item_done(
                 Box::pin(runtime.handle_tool_call(call, cancellation_token))
             };
 
-            let tool_future: InFlightFuture<'static> = match nudge_note {
-                Some(note) => Box::pin(async move {
-                    let mut envelope = tool_future.await?;
-                    crate::tools::loop_detection::append_nudge_note(&mut envelope, &note);
-                    Ok(envelope)
-                }),
-                None => tool_future,
-            };
             output.needs_follow_up = true;
             output.tool_future = Some(tool_future);
         }
