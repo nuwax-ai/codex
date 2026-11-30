@@ -238,6 +238,7 @@ mod token_budget;
 mod token_usage_rollout;
 mod tool_harness;
 mod tool_lifecycle;
+mod tool_loop_detection;
 mod tool_parallelism;
 mod tool_registration_metrics;
 mod tools;

@@ -34,6 +34,44 @@ pub(crate) const BLOCK_THRESHOLD: u32 = 5;
 /// Upper bound on tracked fingerprints per turn; a loop detector must not grow forever.
 const MAX_TRACKED: usize = 64;
 
+/// Advisory appended to the tool result when the same call fails for the third time.
+pub(crate) fn nudge_note() -> String {
+    format!(
+        "Note: this identical call has now failed {} times in a row. Change the arguments \
+         or take a different approach; repeating it will be blocked.",
+        NUDGE_THRESHOLD - 1
+    )
+}
+
+/// Appends an advisory to a tool result the model will read.
+pub(crate) fn append_nudge_note(envelope: &mut codex_history::ResponseItemEnvelope, note: &str) {
+    use codex_protocol::models::FunctionCallOutputBody;
+    use codex_protocol::models::FunctionCallOutputContentItem;
+    use codex_protocol::models::ResponseItem;
+
+    fn append(body: &mut FunctionCallOutputBody, note: &str) {
+        match body {
+            FunctionCallOutputBody::Text(text) => {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(note);
+            }
+            FunctionCallOutputBody::ContentItems(items) => {
+                items.push(FunctionCallOutputContentItem::InputText {
+                    text: note.to_string(),
+                });
+            }
+        }
+    }
+
+    match &mut envelope.item {
+        ResponseItem::FunctionCallOutput { output, .. } => append(&mut output.body, note),
+        ResponseItem::CustomToolCallOutput { output, .. } => append(&mut output.body, note),
+        _ => {}
+    }
+}
+
 /// Message returned to the model in place of a blocked call.
 pub(crate) fn blocked_message() -> String {
     format!(
@@ -209,6 +247,16 @@ pub(crate) fn fingerprint(tool_name: &str, payload: &ToolPayload, cwd: &str) -> 
         }
     }
     format!("{hash:016x}")
+}
+
+/// Fingerprint of a built tool call; the dispatch and result sides both use this so
+/// they always agree on what "the same call" means.
+pub(crate) fn fingerprint_for_parts(
+    tool_name: &codex_tools::ToolName,
+    payload: &ToolPayload,
+    cwd: &str,
+) -> String {
+    fingerprint(&tool_name.to_string(), payload, cwd)
 }
 
 /// Fingerprint of a tool call as it appears in the model's response.

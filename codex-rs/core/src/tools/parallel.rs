@@ -110,6 +110,21 @@ impl ToolCallRuntime {
         cancellation_token: CancellationToken,
     ) -> impl std::future::Future<Output = Result<ResponseItemEnvelope, CodexErr>> {
         let error_call = call.clone();
+        // Fork (nuwax-codex): execution-time classified failures feed the loop detector.
+        let loop_fingerprint = crate::tools::loop_detection::fingerprint_for_parts(
+            &call.tool_name,
+            &call.payload,
+            &self
+                .step_context
+                .turn
+                .config
+                .cwd
+                .as_path()
+                .display()
+                .to_string(),
+        );
+        let loop_turn_id = self.step_context.turn.sub_id.clone();
+        let loop_mode = self.step_context.turn.config.loop_detection;
         let source = call.direct_source();
         let recorder = self.session.services.executed_tool_calls.clone();
         let recorded_call = recorder.prepare_direct_call(&call, &source, &self.step_context);
@@ -137,6 +152,13 @@ impl ToolCallRuntime {
                 }
                 Err(FunctionCallError::Fatal(message)) => return Err(CodexErr::Fatal(message)),
                 Err(other) => {
+                    if matches!(other, FunctionCallError::RespondToModelClassified { .. }) {
+                        crate::tools::loop_detection::record_error(
+                            &loop_turn_id,
+                            loop_mode,
+                            &loop_fingerprint,
+                        );
+                    }
                     ResponseItemEnvelope::new(Self::failure_response(error_call, other).into())
                 }
             };
