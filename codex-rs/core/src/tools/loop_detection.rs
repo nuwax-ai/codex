@@ -33,12 +33,15 @@ pub(crate) const NUDGE_THRESHOLD: u32 = 3;
 pub(crate) const BLOCK_THRESHOLD: u32 = 5;
 /// Upper bound on tracked fingerprints per turn; a loop detector must not grow forever.
 const MAX_TRACKED: usize = 64;
+/// Upper bound on live turn detectors; the least recently used one is evicted first.
+const MAX_TRACKED_TURNS: usize = 64;
 
-/// Advisory appended to the tool result when the same call fails for the third time.
+/// Advisory appended to the tool result when the same call keeps failing.
 pub(crate) fn nudge_note() -> String {
     format!(
-        "Note: this identical call has now failed {} times in a row. Change the arguments \
-         or take a different approach; repeating it will be blocked.",
+        "Note: the previous {} identical calls failed with the same error. Change the \
+         arguments or take a different approach; repeating this call unchanged will be \
+         blocked.",
         NUDGE_THRESHOLD - 1
     )
 }
@@ -108,6 +111,8 @@ pub(crate) struct ToolLoopDetector {
     blocked_this_response: usize,
     dispatched_this_response: usize,
     nudged_this_response: usize,
+    /// Used to evict the least recently used turn when the registry is full.
+    last_touched: std::time::Instant,
 }
 
 impl ToolLoopDetector {
@@ -120,6 +125,7 @@ impl ToolLoopDetector {
             blocked_this_response: 0,
             dispatched_this_response: 0,
             nudged_this_response: 0,
+            last_touched: std::time::Instant::now(),
         }
     }
 
@@ -298,10 +304,9 @@ pub(crate) fn fingerprint_from_item(
 }
 
 fn tool_identity(name: &str, namespace: Option<&str>) -> String {
-    match namespace {
-        Some(namespace) if !namespace.is_empty() => format!("{namespace}.{name}"),
-        _ => name.to_string(),
-    }
+    // Same rendering the dispatch side gets from `ToolName::Display`, so a build-time
+    // failure and a run-time failure of one call share a fingerprint.
+    codex_tools::ToolName::new(namespace.map(str::to_string), name).to_string()
 }
 
 /// Sorts JSON object keys recursively; anything that is not JSON is used verbatim.
@@ -356,13 +361,22 @@ fn with_detector<T>(
         return None;
     }
     let mut guard = registry().lock().ok()?;
-    if guard.len() > 64 && !guard.contains_key(turn_id) {
-        // A process that never sees a turn end must still stay bounded.
-        guard.clear();
+    if !guard.contains_key(turn_id) && guard.len() >= MAX_TRACKED_TURNS {
+        // Bounded, but never at the cost of the turn being served right now: evict the
+        // least recently used *other* turn so a busy process cannot forget a live one.
+        if let Some(stalest) = guard
+            .iter()
+            .filter(|(key, _)| key.as_str() != turn_id)
+            .min_by_key(|(_, detector)| detector.last_touched)
+            .map(|(key, _)| key.clone())
+        {
+            guard.remove(&stalest);
+        }
     }
     let detector = guard
         .entry(turn_id.to_string())
         .or_insert_with(|| ToolLoopDetector::new(mode));
+    detector.last_touched = std::time::Instant::now();
     Some(f(detector))
 }
 

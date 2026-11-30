@@ -53,7 +53,7 @@ async fn repeated_invalid_patch_is_blocked_before_the_fifth_run() -> anyhow::Res
     // The third failure's result — carried by the fourth request — holds the advisory.
     let fourth = mocks[3].single_request();
     assert!(
-        fourth.body_contains_text("has now failed 2 times"),
+        fourth.body_contains_text("the previous 2 identical calls"),
         "the model must be warned before the block: {:?}",
         fourth.body_json()
     );

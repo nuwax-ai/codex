@@ -2231,6 +2231,13 @@ async fn run_sampling_request(
     cancellation_token: CancellationToken,
 ) -> CodexResult<(SamplingRequestResult, Vec<String>)> {
     let turn_context = Arc::clone(&step_context.turn);
+    // Fork (nuwax-codex): one logical response is one data point for loop detection.
+    // The retry loop below re-enters the sampling call for the same response, so this
+    // must sit outside it: a retried attempt must not advance the response sequence.
+    crate::tools::loop_detection::begin_response(
+        &turn_context.sub_id,
+        turn_context.config.loop_detection,
+    );
     let preempt = step_context.preempt.clone().unwrap_or_default();
     let _input_watch = if let Some(preempt) = &step_context.preempt {
         sess.input_queue
@@ -3211,11 +3218,6 @@ async fn try_run_sampling_request(
     draining_for_mailbox: &mut bool,
 ) -> CodexResult<SamplingRequestResult> {
     let turn_context = Arc::clone(&step_context.turn);
-    // Fork (nuwax-codex): each model response is one data point for loop detection.
-    crate::tools::loop_detection::begin_response(
-        &turn_context.sub_id,
-        turn_context.config.loop_detection,
-    );
     feedback_tags!(
         model = step_context.settings.model_info.slug.clone(),
         approval_policy = turn_context.approval_policy(),
@@ -4161,20 +4163,6 @@ async fn try_run_sampling_request(
         drain_in_flight(&mut in_flight, sess.clone(), &step_context).await?;
     }
 
-    // Fork (nuwax-codex): when every call in this response was refused by the loop
-    // detector, another model request would only spend tokens on the same call. This
-    // must run even when nothing was queued: a fully blocked response has no future.
-    if crate::tools::loop_detection::blocked_everything(
-        &turn_context.sub_id,
-        turn_context.config.loop_detection,
-    ) {
-        return Err(CodexErr::InvalidRequest(
-            "tool repeat limit reached: every call in this response repeated the same \
-             failing tool call and was blocked before it ran"
-                .to_string(),
-        ));
-    }
-
     if should_emit_token_count {
         // A tool call such as request_user_input can intentionally pause the turn. Emit token
         // counts only after pending tools resolve so clients do not see progress events while the
@@ -4185,6 +4173,21 @@ async fn try_run_sampling_request(
 
     if cancellation_token.is_cancelled() {
         return Err(CodexErr::TurnAborted);
+    }
+
+    // Fork (nuwax-codex): when every call in this response was refused by the loop
+    // detector, another model request would only spend tokens on the same call. This
+    // runs after cancellation so an abort keeps its own reason, and only on a response
+    // that completed (stream errors return before this point).
+    if crate::tools::loop_detection::blocked_everything(
+        &turn_context.sub_id,
+        turn_context.config.loop_detection,
+    ) {
+        return Err(CodexErr::InvalidRequest(
+            "tool repeat limit reached: every call in this response repeated the same \
+             failing tool call and was blocked before it ran"
+                .to_string(),
+        ));
     }
 
     if should_emit_turn_diff {
