@@ -92,12 +92,7 @@ where
     T: for<'de> Deserialize<'de>,
 {
     serde_json::from_str(arguments).map_err(|err| {
-        // Fork (nuwax-codex): a malformed argument object is deterministic — retrying
-        // the same text cannot succeed — so the loop detector may count it.
-        FunctionCallError::RespondToModelClassified {
-            message: format!("failed to parse function arguments: {err}"),
-            class: codex_tools::ToolErrorClass::ToolArgumentInvalid,
-        }
+        FunctionCallError::RespondToModel(format!("failed to parse function arguments: {err}"))
     })
 }
 

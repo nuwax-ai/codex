@@ -365,10 +365,7 @@ impl CoreToolRuntime for ApplyPatchHandler {
     ) -> Result<ToolEnvironments, FunctionCallError> {
         let input = patch_input_from_payload(&invocation.payload)?;
         let args = codex_apply_patch::parse_patch(&input).map_err(|err| {
-            FunctionCallError::RespondToModelClassified {
-                message: format!("apply_patch verification failed: {err}"),
-                class: codex_tools::ToolErrorClass::ApplyPatchSyntax,
-            }
+            FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
         })?;
         let environment_id =
             require_environment_id(args.environment_id.as_deref(), self.multi_environment)?;
@@ -404,10 +401,7 @@ impl CoreToolRuntime for ApplyPatchHandler {
     ) -> Result<ToolInvocation, FunctionCallError> {
         let patch = updated_hook_command(&updated_input)?;
         let args = codex_apply_patch::parse_patch(patch).map_err(|err| {
-            FunctionCallError::RespondToModelClassified {
-                message: format!("apply_patch verification failed: {err}"),
-                class: codex_tools::ToolErrorClass::ApplyPatchSyntax,
-            }
+            FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
         })?;
         if let Some(id) =
             require_environment_id(args.environment_id.as_deref(), self.multi_environment)?
@@ -514,10 +508,9 @@ pub(crate) async fn prepare_patch_request(
     let args = match codex_apply_patch::parse_patch(patch_input) {
         Ok(args) => args,
         Err(parse_error) => {
-            return Err(FunctionCallError::RespondToModelClassified {
-                message: format!("apply_patch verification failed: {parse_error}"),
-                class: codex_tools::ToolErrorClass::ApplyPatchSyntax,
-            });
+            return Err(FunctionCallError::RespondToModel(format!(
+                "apply_patch verification failed: {parse_error}"
+            )));
         }
     };
     let fs = turn_environment.environment().get_filesystem();

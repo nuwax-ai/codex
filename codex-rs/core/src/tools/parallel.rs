@@ -489,17 +489,6 @@ impl ToolCallRuntime {
         }
     }
 
-    /// A call the loop detector refused to run; carries the original call id so the
-    /// transcript keeps a paired output.
-    pub(crate) fn blocked_response(call: &ToolCall, message: String) -> AnyToolResult {
-        AnyToolResult {
-            call_id: call.call_id.clone(),
-            payload: call.payload.clone(),
-            result: Box::new(crate::tools::context::BlockedToolOutput { message }),
-            post_tool_use_payload: None,
-        }
-    }
-
     fn abort_message(call: &ToolCall, elapsed_secs: Option<f32>) -> String {
         let Some(secs) = elapsed_secs else {
             return "aborted before dispatch".to_string();

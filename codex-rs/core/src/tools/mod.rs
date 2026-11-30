@@ -10,7 +10,6 @@ pub(crate) mod handlers;
 pub(crate) mod hook_names;
 pub(crate) mod hosted_spec;
 pub(crate) mod lifecycle;
-pub(crate) mod loop_detection;
 pub(crate) mod metadata_metrics;
 mod multi_agent_tool;
 mod native_tool_review;

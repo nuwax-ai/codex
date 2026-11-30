@@ -368,56 +368,6 @@ pub(crate) async fn handle_output_item_done(
             )
             .await;
 
-            // Fork (nuwax-codex): refuse a call that keeps repeating the same failure.
-            let loop_mode = ctx.step_context.turn.config.loop_detection;
-            let loop_turn_id = ctx.step_context.turn.sub_id.clone();
-            let loop_cwd = ctx
-                .step_context
-                .turn
-                .config
-                .cwd
-                .as_path()
-                .display()
-                .to_string();
-            if let Some(fingerprint) =
-                crate::tools::loop_detection::fingerprint_from_item(&item, &loop_cwd)
-            {
-                match crate::tools::loop_detection::before_dispatch(
-                    &loop_turn_id,
-                    loop_mode,
-                    &fingerprint,
-                ) {
-                    crate::tools::loop_detection::DispatchAction::Block => {
-                        tracing::warn!(
-                            tool = %call.tool_name,
-                            fingerprint = %fingerprint,
-                            "tool loop detector blocked a repeated failing call"
-                        );
-                        let blocked = ToolCallRuntime::blocked_response(
-                            &call,
-                            crate::tools::loop_detection::blocked_message(),
-                        );
-                        let response_item = blocked.into_response();
-                        ctx.sess
-                            .record_conversation_items(
-                                &ctx.step_context.turn,
-                                &ctx.step_context.settings.model_info,
-                                std::slice::from_ref(&response_item),
-                            )
-                            .await;
-                        output.needs_follow_up = true;
-                        return Ok(output);
-                    }
-                    crate::tools::loop_detection::DispatchAction::Nudge => {
-                        tracing::warn!(
-                            tool = %call.tool_name,
-                            "tool loop detector saw the same failure again; the model should change approach"
-                        );
-                    }
-                    crate::tools::loop_detection::DispatchAction::Allow => {}
-                }
-            }
-
             let cancellation_token = ctx.cancellation_token.child_token();
             let runtime = ctx.tool_runtime.clone();
             // handle_tool_call dispatches immediately, not when its future is polled.
@@ -514,57 +464,6 @@ pub(crate) async fn handle_output_item_done(
                     .await;
             }
 
-            output.needs_follow_up = true;
-        }
-        // A classified rejection carries the same text; the class is what the loop
-        // detector keys on (see the tool-loop detection module).
-        Err(FunctionCallError::RespondToModelClassified { message, class }) => {
-            // Fork (nuwax-codex): one classified failure for the loop detector.
-            let loop_cwd = ctx
-                .step_context
-                .turn
-                .config
-                .cwd
-                .as_path()
-                .display()
-                .to_string();
-            if let Some(fingerprint) =
-                crate::tools::loop_detection::fingerprint_from_item(&item, &loop_cwd)
-            {
-                crate::tools::loop_detection::record_error(
-                    &ctx.step_context.turn.sub_id,
-                    ctx.step_context.turn.config.loop_detection,
-                    &fingerprint,
-                );
-            }
-            tracing::debug!(?class, "tool rejected a call with a classified error");
-            ctx.sess
-                .services
-                .executed_tool_calls
-                .observe_non_dispatched_call(&item);
-            let response = ResponseInputItem::FunctionCallOutput {
-                call_id: String::new(),
-                output: FunctionCallOutputPayload {
-                    body: FunctionCallOutputBody::Text(message),
-                    ..Default::default()
-                },
-            };
-            record_completed_response_item(
-                ctx.sess.as_ref(),
-                ctx.step_context.as_ref(),
-                &item,
-                ctx.model_output_provenance.as_ref(),
-            )
-            .await;
-            if let Some(response_item) = response_input_to_response_item(&response) {
-                ctx.sess
-                    .record_conversation_items(
-                        &ctx.step_context.turn,
-                        &ctx.step_context.settings.model_info,
-                        std::slice::from_ref(&response_item),
-                    )
-                    .await;
-            }
             output.needs_follow_up = true;
         }
         // A fatal error occurred; surface it back into history.
