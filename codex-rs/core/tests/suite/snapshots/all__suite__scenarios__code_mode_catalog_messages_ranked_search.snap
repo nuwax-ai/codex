@@ -15,10 +15,9 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (7; hash=40e072f613a5e3eb):
+  tools (6; hash=1f8d3237a177047c):
     - custom/exec: Catalog exec instructions. Default yield: 1234 ms. `image(imageUrlOrItem: string | { image_url: s...; hash=1b186fc5b7e14af3
     - function/wait: Catalog wait instructions: resume the yielded cell.; args=[cell_id, max_tokens, terminate, yield_time_ms]; hash=67bc0f04da3505b3
-    - function/request_user_input: Request user input for one to three short questions and wait for the response. This tool is only ...; args=[questions]; hash=64a729b25c424fc6
     - function/request_user_input_async: Ask the user one or more questions during ongoing work. Use this tool only to request missing inf...; args=[questions]; hash=d6d74f33db330162
     - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
       - function/sleep
@@ -72,7 +71,7 @@ Settings:
         </collaboration_mode>
     [03] <tools>
         Deferred tool namespaces:
-        - mcp__codex_apps__calendar: Plan events and manage your calendar.
+        - mcp__nuwax_apps__calendar: Plan events and manage your calendar.
         </tools>
 02:message/developer:
     <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
@@ -113,13 +112,13 @@ Settings:
 08:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
-     | mcp__codex_apps__calendar_timezone_option_99 | Read timezone option 99.
+     | mcp__nuwax_apps__calendar_timezone_option_99 | Read timezone option 99.
 
     Plan events and manage your calendar.
 
     exec tool declaration:
     ```ts
-    declare const tools: { mcp__codex_apps__calendar_timezone_option_99(args: { timezone?: string; }): Promise<CallToolResult>; };
+    declare const tools: { mcp__nuwax_apps__calendar_timezone_option_99(args: { timezone?: string; }): Promise<CallToolResult>; };
     ```
 -- request 3 (turn) --
 09:custom_tool_call/exec:const name = load("calendarToolName");

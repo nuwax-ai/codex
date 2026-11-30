@@ -13,7 +13,7 @@ Scenario: Persisted deferred tools remain unchanged after resuming the thread.
     [02] <APPS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
-        - mcp__codex_apps__calendar: Plan events and manage your calendar.
+        - mcp__nuwax_apps__calendar: Plan events and manage your calendar.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -29,7 +29,7 @@ Scenario: Persisted deferred tools remain unchanged after resuming the thread.
     [02] <APPS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
-        - mcp__codex_apps__calendar: Plan events and manage your calendar.
+        - mcp__nuwax_apps__calendar: Plan events and manage your calendar.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

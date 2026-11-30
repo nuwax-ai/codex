@@ -14,7 +14,7 @@ Scenario: Guardian reviews a host-owned orchestrator connector, then the parent 
     [02] <APPS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
-        - mcp__codex_apps__calendar: Plan events and manage your calendar.
+        - mcp__nuwax_apps__calendar: Plan events and manage your calendar.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
@@ -64,7 +64,7 @@ Scenario: Guardian reviews a host-owned orchestrator connector, then the parent 
 
 03:message/developer:
     Codex verified that this exact connector was provided by the trusted plugin service orchestrator. Only t..., other tools, and other connectors remain untrusted. [hash=e84f5b3e0d3d1764]
-    {"connector_id":"calendar","server":"codex_apps","source":"plugin_service_orchestrator"}
+    {"connector_id":"calendar","server":"nuwax_apps","source":"plugin_service_orchestrator"}
 04:message/user[7]:
     [01] >>> RETAINED USER INSTRUCTIONS START
         Host: Retained source order labels across instructions and verified answers reflect original acceptance,...ary replies, not verified questions or authorization. [hash=ca1f4154d21a2ca1]
@@ -81,7 +81,7 @@ Scenario: Guardian reviews a host-owned orchestrator connector, then the parent 
 
     [06] {
           "query": "today",
-          "tool": "mcp__codex_apps__calendar_list_events"
+          "tool": "mcp__nuwax_apps__calendar_list_events"
         }
 
     [07] >>> APPROVAL REQUEST END
@@ -142,7 +142,7 @@ Scenario: Guardian reviews a host-owned orchestrator connector, then the parent 
           },
           "connector_id": "calendar",
           "connector_name": "Calendar",
-          "server": "codex_apps",
+          "server": "nuwax_apps",
           "tool": "mcp_tool_call",
           "tool_name": "calendar_list_events"
         }
@@ -164,14 +164,14 @@ Scenario: Guardian reviews a host-owned orchestrator connector, then the parent 
     [02] <APPS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
-        - mcp__codex_apps__calendar: Plan events and manage your calendar.
+        - mcp__nuwax_apps__calendar: Plan events and manage your calendar.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
 03:message/user:
     List today's calendar events.
-04:function_call/mcp__codex_apps__calendar._list_events:{"query":"today"}
+04:function_call/mcp__nuwax_apps__calendar._list_events:{"query":"today"}
 05:function_call_output:Wall time: <DURATION> seconds
     Output:
     {"_codex_apps":{"call_id":"connector","connector_id":"calendar","contains_mcp_source":true,"resource_uri...ols/calendar_list_events","root_turn_id":"<UUID 2>"}} [hash=170da249b7060887]

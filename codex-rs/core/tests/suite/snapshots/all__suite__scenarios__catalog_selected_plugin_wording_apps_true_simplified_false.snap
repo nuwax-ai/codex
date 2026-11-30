@@ -41,7 +41,7 @@ Settings:
       - function/sandbox_meta
       - function/sync
       - function/sync_readonly
-    - namespace/mcp__codex_apps__calendar: Plan events and manage your calendar.; hash=1ab035994e88edae
+    - namespace/mcp__nuwax_apps__calendar: Plan events and manage your calendar.; hash=1ab035994e88edae
       - function/_create_event
       - function/_extract_text
       - function/_list_events
@@ -85,7 +85,7 @@ Settings:
     [03] <apps_instructions>
         ## Apps (Connectors)
         Apps (Connectors) can be explicitly triggered in user messages in the format `[$app-name](app://{connect...long as the context suggests usage of available apps. [hash=8c2ddeb1adaf185d]
-        An app is equivalent to a set of MCP tools within the `codex_apps` MCP.
+        An app is equivalent to a set of MCP tools within the `nuwax_apps` MCP.
         An installed app's MCP tools are either provided to you already, or can be lazy-loaded through the `tool...re searchable by `tools_search` will be listed by it. [hash=4f9c0d35da3968a5]
         Do not additionally call list_mcp_resources or list_mcp_resource_templates for apps.
         </apps_instructions>
@@ -155,7 +155,7 @@ Settings: relative to window 1
     [03] <apps_instructions>
         ## Apps (Connectors)
         Apps (Connectors) can be explicitly triggered in user messages in the format `[$app-name](app://{connect...long as the context suggests usage of available apps. [hash=8c2ddeb1adaf185d]
-        An app is equivalent to a set of MCP tools within the `codex_apps` MCP.
+        An app is equivalent to a set of MCP tools within the `nuwax_apps` MCP.
         An installed app's MCP tools are either provided to you already, or can be lazy-loaded through the `tool...re searchable by `tools_search` will be listed by it. [hash=4f9c0d35da3968a5]
         Do not additionally call list_mcp_resources or list_mcp_resource_templates for apps.
         </apps_instructions>

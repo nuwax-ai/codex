@@ -28,7 +28,7 @@ Settings:
     [02] <APPS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
-        - mcp__codex_apps__notes: Tools for working with notes.
+        - mcp__nuwax_apps__notes: Tools for working with notes.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
@@ -36,7 +36,7 @@ Settings:
 03:message/user:
     Look up my calendar.
 -- request 2 (turn) --
-04:custom_tool_call/exec:text((await tools.mcp__codex_apps__calendar__lookup({})).content[0].text);
+04:custom_tool_call/exec:text((await tools.mcp__nuwax_apps__calendar__lookup({})).content[0].text);
 05:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:

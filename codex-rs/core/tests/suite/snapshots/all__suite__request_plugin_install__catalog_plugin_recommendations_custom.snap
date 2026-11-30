@@ -30,7 +30,7 @@ Settings:
       - function/send_input
       - function/spawn_agent
       - function/wait_agent
-    - namespace/mcp__codex_apps__calendar: Plan events and manage your calendar.; hash=9aecf0b528e2fee4
+    - namespace/mcp__nuwax_apps__calendar: Plan events and manage your calendar.; hash=9aecf0b528e2fee4
       - function/_create_event
       - function/_extract_text
       - function/_list_events

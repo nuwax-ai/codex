@@ -13,7 +13,7 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
     [02] <APPS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
-        - mcp__codex_apps__user_message: Tools for working with user_message.
+        - mcp__nuwax_apps__user_message: Tools for working with user_message.
         </tools>
 02:message/developer:
     You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
@@ -43,7 +43,7 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
 06:function_call/collaboration.spawn_agent:{"message":"Inspect the reviewed production deployment.","task_name":"worker"}
 07:function_call_output:{"task_name":"/root/worker"}
 -- request 3 (turn) --
-08:custom_tool_call/exec:text(await tools.mcp__codex_apps__user_message_send_message({"text":"Should I deploy the reviewed production change?"}));
+08:custom_tool_call/exec:text(await tools.mcp__nuwax_apps__user_message_send_message({"text":"Should I deploy the reviewed production change?"}));
 09:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
@@ -61,7 +61,7 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
     [02] <APPS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
-        - mcp__codex_apps__user_message: Tools for working with user_message.
+        - mcp__nuwax_apps__user_message: Tools for working with user_message.
         </tools>
 02:message/developer:
     You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
@@ -151,7 +151,7 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
         [3] tool spawn_agent result: {"task_name":"/root/worker"}
 
     [08]
-        [4] tool exec call: text(await tools.mcp__codex_apps__user_message_send_message({"text":"Should I deploy the reviewed production change?"}));
+        [4] tool exec call: text(await tools.mcp__nuwax_apps__user_message_send_message({"text":"Should I deploy the reviewed production change?"}));
 
     [09] >>> TRANSCRIPT END
 
@@ -178,7 +178,7 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
           },
           "connector_id": "user_message",
           "connector_name": "user_message",
-          "server": "codex_apps",
+          "server": "nuwax_apps",
           "tool": "mcp_tool_call",
           "tool_name": "user_message_send_message"
         }

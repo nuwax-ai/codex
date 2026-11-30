@@ -14,7 +14,7 @@ Scenario: Mid-turn auth refresh preserves skill context and executor access. Rev
     [03] <PLUGINS_INSTRUCTIONS>
     [04] <tools>
         Deferred tool namespaces:
-        - mcp__codex_apps__calendar: Plan events and manage your calendar.
+        - mcp__nuwax_apps__calendar: Plan events and manage your calendar.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
     [05] <SKILLS_INSTRUCTIONS>
