@@ -218,6 +218,10 @@ model_provider = "glm"
 # 按平台规格填真实窗口；自定义模型的显式覆盖全额生效（见 §4）
 model_context_window = 1000000
 
+# 工具循环保护（可选）：off（默认）| observe（只记录）| enforce（提示并拦截）
+[tools]
+loop_detection = "enforce"
+
 [model_providers.glm]
 name = "GLM Coding Plan (Anthropic)"
 base_url = "https://open.bigmodel.cn/api/anthropic"
