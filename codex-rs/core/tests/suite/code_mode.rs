@@ -1001,10 +1001,10 @@ async fn code_mode_only_restricts_prompt_tools() -> Result<()> {
     let first_body = resp_mock.single_request().body_json();
     assert_eq!(
         tool_names(&first_body),
+        // `request_user_input` is Plan-mode only, so a Default-mode plan omits it.
         vec![
             "exec".to_string(),
             "wait".to_string(),
-            "request_user_input".to_string(),
             "web_search".to_string()
         ]
     );
@@ -3858,10 +3858,10 @@ if (!tool) {
     let first_body = resp_mock.single_request().body_json();
     assert_eq!(
         tool_names(&first_body),
+        // `request_user_input` is Plan-mode only, so a Default-mode plan omits it.
         vec![
             "exec".to_string(),
             "wait".to_string(),
-            "request_user_input".to_string(),
             "web_search".to_string()
         ]
     );
