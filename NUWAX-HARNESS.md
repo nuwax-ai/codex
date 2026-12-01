@@ -713,6 +713,7 @@ nuwax-harness；目录内官方模型（gpt-\*）保持上游身份声明。
 | `doctor [--json]` | 无。远端探测项在报告里标为 "skipped: pass --network-only …" |
 | `doctor --network-only [--json]` | 只探测**有效配置里的模型端点**（按 Chat / Anthropic / Responses 的实际协议）；配置无效时报错并跳过，**不回退到 chatgpt.com** |
 | `doctor --check-updates [--json]` | 本地诊断 + 一次 `registry.npmjs.org` 的 dist-tags 查询 |
+| `doctor --probe <url> [--json]` | 只探测你指定的这一个 URL，**不读配置**（配置坏了也能用）。只接受 http/https；3xx 原样返回、**不跟随重定向** |
 | `doctor --feedback --json`（内部） | 只能本地；与上面两个联网参数互斥 |
 
 其余默认值也从这一版起改为**关闭**：
@@ -721,6 +722,21 @@ nuwax-harness；目录内官方模型（gpt-\*）保持上游身份声明。
   仍按原有缓存策略（20 小时）检查；`nuwax-harness update` 不受影响。
 - `[feedback] enabled` 缺省 **false**，反馈上传（Sentry）默认拒绝；显式开启才上传，
   `feedback/save` 本地保存始终可用。
+
+#### 配置坏了，又想确认网络通不通
+
+这正是旧版做得最糟的地方：它会在配置不可用时**猜**目标（硬编码探测 `chatgpt.com`），
+既可能是用户根本不用的服务，又是一次未批准的公网请求。现在：
+
+- 默认 `doctor` 只报配置错误并跳过探测，报告里给出下一步提示
+- 想知道网关通不通，直接点名目标：
+
+```bash
+nuwax-harness doctor --probe https://your-gateway.internal/v1/models
+```
+
+这条命令不依赖配置加载，所以配置语法错、变量缺失时同样可用。它只探测你给的那一个
+URL，3xx 不会被跟随到别的主机。
 
 **npm 安装形态的行为变化**：运行 `nuwax-harness` 不再因为缓存缺件去 OSS 下载，而是
 立即报缺件并给出恢复方式（`npm rebuild -g @nuwax-ai/nuwax-harness`，或离线预置同版本

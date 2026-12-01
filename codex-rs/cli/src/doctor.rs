@@ -180,6 +180,15 @@ pub struct DoctorCommand {
     #[arg(long, default_value_t = false)]
     network_only: bool,
 
+    /// Probe one explicitly named URL and report its reachability.
+    ///
+    /// Fork (2026-12-01): the only way to test connectivity when the
+    /// configuration itself is unusable. Doctor must not guess a target (it used
+    /// to fall back to probing chatgpt.com), so the operator names it here.
+    /// HTTP(S) only; redirects to another origin are reported, not followed.
+    #[arg(long, value_name = "URL", conflicts_with_all = ["network_only", "check_updates"])]
+    probe: Option<String>,
+
     /// Local diagnostics plus one npm dist-tags query for the latest version.
     ///
     /// Fork (2026-12-01): the public version probe used to run on every doctor
@@ -383,6 +392,13 @@ async fn build_report(
     arg0_paths: &Arg0DispatchPaths,
 ) -> DoctorReport {
     let progress = doctor_progress(command.json);
+    if let Some(url) = &command.probe {
+        // Config-independent by design: this is the only diagnostic that works
+        // when the configuration itself cannot be loaded.
+        let check = probe_explicit_url(url).await;
+        progress.settle();
+        return report_from_checks(vec![check]);
+    }
     if command.network_only {
         let checks =
             network::checks(root_config_overrides, interactive, arg0_paths, &progress).await;
@@ -2946,6 +2962,50 @@ fn provider_url_for_path(
     }
 
     url
+}
+
+/// Probes one operator-supplied URL. Local configuration is not consulted, so
+/// this works even when config loading failed.
+async fn probe_explicit_url(raw: &str) -> DoctorCheck {
+    let url = raw.trim();
+    let parsed = url::Url::parse(url);
+    let check = |status: CheckStatus, summary: String| {
+        DoctorCheck::new("network.probe", "network", status, summary)
+    };
+    let Ok(parsed) = parsed else {
+        return check(CheckStatus::Fail, format!("not a valid URL: {raw}"))
+            .remediation("Pass an absolute http:// or https:// URL, for example --probe https://gateway.internal/v1/models.");
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return check(
+            CheckStatus::Fail,
+            format!("unsupported scheme `{}`", parsed.scheme()),
+        )
+        .remediation("Only http:// and https:// targets are probed.");
+    }
+
+    // Do not follow redirects: the operator named one origin, and following a
+    // 3xx would reach a destination nobody approved (audit requirement).
+    let client = RouteAwareClientPool::new_without_redirects_or_request_logging(
+        codex_http_client::HttpClientFactory::new(
+            codex_http_client::OutboundProxyPolicy::ReqwestDefault,
+        ),
+        ClientRouteClass::Api,
+    );
+    match network::probe_status(&client, url, Method::HEAD, default_headers()).await {
+        Ok(status) => {
+            let mut details = vec![format!("probe target: {url}")];
+            if let Some(host) = parsed.host_str() {
+                details.push(format!("origin: {host}"));
+            }
+            if (300..400).contains(&status) {
+                details.push("redirect: not followed (3xx returned as-is)".to_string());
+            }
+            check(CheckStatus::Ok, format!("{url} reachable (HTTP {status})")).details(details)
+        }
+        Err(err) => check(CheckStatus::Fail, format!("{url} unreachable: {err}"))
+            .remediation("Check DNS, the URL, and whether the runtime allows egress to this host."),
+    }
 }
 
 /// A network check that intentionally performs no I/O.
