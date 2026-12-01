@@ -114,7 +114,10 @@ impl ResolvedStepSettings {
     /// model metadata. Tool planning reads the mode, so tests need to set it
     /// without going through a live `session/set_mode`.
     #[cfg(test)]
-    pub(crate) fn set_collaboration_mode_for_test(&mut self, mode: codex_protocol::config_types::ModeKind) {
+    pub(crate) fn set_collaboration_mode_for_test(
+        &mut self,
+        mode: codex_protocol::config_types::ModeKind,
+    ) {
         Arc::make_mut(&mut self.selected).collaboration_mode.mode = mode;
     }
 
