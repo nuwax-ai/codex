@@ -37,7 +37,6 @@ pub async fn config_builder(
     loader_overrides: LoaderOverrides,
     harness_overrides: ConfigOverrides,
 ) -> Result<ConfigBuilder> {
-    let network_policy = EmbeddedNetworkPolicy::load(&loader_overrides).await;
     let cli_overrides = config_overrides
         .parse_overrides()
         .map_err(anyhow::Error::msg)?;
@@ -49,7 +48,7 @@ pub async fn config_builder(
     .await
 }
 
-pub(crate) async fn config_builder_from_parsed_overrides(
+pub async fn config_builder_from_parsed_overrides(
     launch_overrides: codex_config::LaunchOverrides,
     loader_overrides: LoaderOverrides,
     harness_overrides: ConfigOverrides,

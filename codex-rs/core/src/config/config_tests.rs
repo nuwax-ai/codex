@@ -7033,8 +7033,10 @@ fn local_dev_builds_force_file_mcp_oauth_store_modes() {
     );
 }
 
+/// Fork (2026-12-01): feedback upload targets Sentry and may attach logs and
+/// session records, so it is off unless the deployment opts in explicitly.
 #[tokio::test]
-async fn feedback_enabled_defaults_to_true() -> std::io::Result<()> {
+async fn feedback_enabled_defaults_to_false() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let cfg = ConfigToml {
         feedback: Some(FeedbackConfigToml::default()),
@@ -7048,7 +7050,7 @@ async fn feedback_enabled_defaults_to_true() -> std::io::Result<()> {
     )
     .await?;
 
-    assert_eq!(config.feedback_enabled, true);
+    assert!(!config.feedback_enabled);
 
     Ok(())
 }

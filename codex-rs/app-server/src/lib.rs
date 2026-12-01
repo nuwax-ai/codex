@@ -557,14 +557,8 @@ pub async fn run_main_with_transport_options(
     let (outbound_control_tx, mut outbound_control_rx) =
         mpsc::channel::<OutboundControlEvent>(CHANNEL_CAPACITY);
 
-    // Parse CLI overrides once and derive the base Config eagerly so later
-    // components do not need to work with raw TOML values.
-    let cli_kv_overrides = cli_config_overrides.parse_overrides().map_err(|e| {
-        std::io::Error::new(
-            ErrorKind::InvalidInput,
-            format!("error parsing -c overrides: {e}"),
-        )
-    })?;
+    // CLI `-c` overrides are parsed together with the NUWAX_* environment layer
+    // by `nuwax_launch_overrides` below.
     let codex_home = find_codex_home()?;
     let startup_cwd = std::env::current_dir().ok();
     let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
@@ -572,9 +566,20 @@ pub async fn run_main_with_transport_options(
         arg0_paths.codex_linux_sandbox_exe.clone(),
     )?;
     let ignore_user_config = loader_overrides.ignore_user_config;
+    // Fork (2026-12-01): start the server with the same overrides the print path
+    // shows — CLI `-c` plus the NUWAX_* environment layer. Passing CLI overrides
+    // alone left a NUWAX-configured deployment on the default `openai` provider,
+    // so `account/read`, `thread/start` and the first turn all missed the gateway.
+    let launch_overrides = crate::startup_config::nuwax_launch_overrides(&cli_config_overrides)
+        .map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("error resolving NUWAX_* environment: {error}"),
+            )
+        })?;
     let config_manager = ConfigManager::new(
         codex_home.to_path_buf(),
-        codex_config::LaunchOverrides::from_cli(cli_kv_overrides.clone()),
+        launch_overrides,
         loader_overrides,
         strict_config,
         Default::default(),

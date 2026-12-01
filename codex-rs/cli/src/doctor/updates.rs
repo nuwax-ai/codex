@@ -32,6 +32,45 @@ const NPM_NUWAX_DIST_TAGS_URL: &str =
 /// warning instead of failing doctor outright; update freshness is useful
 /// support context but should not mask more direct install/config failures.
 pub(super) async fn updates_check(config: &Config) -> DoctorCheck {
+    let (mut details, _version_file, _current_exe) = update_local_details(config);
+    let mut status = CheckStatus::Ok;
+    let summary = "update configuration is locally consistent".to_string();
+    let client = RouteAwareClientPool::new_without_request_logging(
+        config.http_client_factory(),
+        ClientRouteClass::Other,
+    );
+    match fetch_latest_version(&client).await {
+        Ok(latest_version) => {
+            push_latest_version_details(&mut details, latest_version);
+        }
+        Err(err) => {
+            status = status.max(CheckStatus::Warning);
+            details.push(format!("latest version probe: {err}"));
+        }
+    }
+    DoctorCheck::new("updates.status", "updates", status, summary).details(details)
+}
+
+/// Local-only update diagnostic: install context and cached version metadata.
+///
+/// Fork (2026-12-01): the default `doctor` run must not query npm. The public
+/// probe moved to the explicit `--check-updates` flag, which keeps using
+/// `updates_check` above.
+pub(super) fn updates_local_check(config: &Config) -> DoctorCheck {
+    let (mut details, _version_file, _current_exe) = update_local_details(config);
+    details.push("latest version: not checked (local mode; pass --check-updates)".to_string());
+    DoctorCheck::new(
+        "updates.status",
+        "updates",
+        CheckStatus::Ok,
+        "update configuration is locally consistent".to_string(),
+    )
+    .details(details)
+}
+
+fn update_local_details(
+    config: &Config,
+) -> (Vec<String>, std::path::PathBuf, Option<std::path::PathBuf>) {
     let current_exe = std::env::current_exe().ok();
     let install_context = doctor_install_context(current_exe.as_deref());
     let mut details = vec![
@@ -44,34 +83,20 @@ pub(super) async fn updates_check(config: &Config) -> DoctorCheck {
     let version_file = config.codex_home.join(VERSION_FILE_NAME);
     push_cached_version_details(&mut details, &version_file);
 
-    let mut status = CheckStatus::Ok;
-    let summary = "update configuration is locally consistent".to_string();
-
     if doctor_managed_by_npm(current_exe.as_deref()) {
         details
             .push("npm update target: not inspected (PATH helpers are not executed)".to_string());
     }
-    let client = RouteAwareClientPool::new_without_request_logging(
-        config.http_client_factory(),
-        ClientRouteClass::Other,
-    );
+    (details, version_file.to_path_buf(), current_exe.clone())
+}
 
-    match fetch_latest_version(&client).await {
-        Ok(latest_version) => {
-            details.push(format!("latest version: {latest_version}"));
-            if is_newer(&latest_version, env!("CARGO_PKG_VERSION")) == Some(true) {
-                details.push("latest version status: newer version is available".to_string());
-            } else {
-                details.push("latest version status: current version is not older".to_string());
-            }
-        }
-        Err(err) => {
-            status = status.max(CheckStatus::Warning);
-            details.push(format!("latest version probe: {err}"));
-        }
+fn push_latest_version_details(details: &mut Vec<String>, latest_version: String) {
+    details.push(format!("latest version: {latest_version}"));
+    if is_newer(&latest_version, env!("CARGO_PKG_VERSION")) == Some(true) {
+        details.push("latest version status: newer version is available".to_string());
+    } else {
+        details.push("latest version status: current version is not older".to_string());
     }
-
-    DoctorCheck::new("updates.status", "updates", status, summary).details(details)
 }
 
 fn push_cached_version_details(details: &mut Vec<String>, version_file: &Path) {

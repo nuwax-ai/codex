@@ -114,6 +114,7 @@ use system::system_check;
 use thread_inventory::thread_inventory_check;
 use title::terminal_title_check;
 use updates::updates_check;
+use updates::updates_local_check;
 
 const OPENAI_BETA_HEADER: &str = "OpenAI-Beta";
 const RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE: &str = "responses_websockets=2026-02-06";
@@ -173,11 +174,25 @@ pub struct DoctorCommand {
     json: bool,
 
     /// Run config, network environment, provider HTTP, and Responses WebSocket checks.
+    ///
+    /// Without this flag doctor is local-only: it never resolves or connects to a
+    /// remote target.
     #[arg(long, default_value_t = false)]
     network_only: bool,
 
+    /// Local diagnostics plus one npm dist-tags query for the latest version.
+    ///
+    /// Fork (2026-12-01): the public version probe used to run on every doctor
+    /// invocation, which made an internal-gateway deployment reach
+    /// registry.npmjs.org during diagnostics. It is now opt-in.
+    #[arg(long, default_value_t = false, conflicts_with = "network_only")]
+    check_updates: bool,
+
     /// Limit database integrity scans when collecting a feedback attachment.
-    #[arg(long, hide = true, default_value_t = false)]
+    ///
+    /// The feedback attachment is produced by an internal subprocess and must
+    /// stay local; it cannot be combined with the explicit network modes.
+    #[arg(long, hide = true, default_value_t = false, conflicts_with_all = ["network_only", "check_updates"])]
     feedback: bool,
 
     /// Only show grouped check rows and the final count summary.
@@ -424,9 +439,8 @@ async fn build_report(
             .await;
             let auth_manager_result =
                 AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ true).await;
-            let auth_manager = auth_manager_result.as_ref().ok().cloned();
-            // The routing check owns its own handle: `tokio::join!` borrows
-            // `auth_manager` for the websocket arm while that arm moves one.
+            // Local-only mode skips the WebSocket arm, so only the routing check
+            // needs a handle.
             let routing_auth_manager = auth_manager_result.as_ref().ok().cloned();
             let reachability_plan = provider_reachability_plan(config);
             #[cfg(target_os = "macos")]
@@ -488,16 +502,34 @@ async fn build_report(
                     }
                     })
                 },
-                run_async_check("updates", progress.clone(), updates_check(config)),
                 async {
+                    // Local by default; the npm dist-tags query is opt-in.
+                    if command.check_updates {
+                        run_async_check("updates", progress.clone(), updates_check(config)).await
+                    } else {
+                        run_sync_check("updates", progress.clone(), || updates_local_check(config))
+                    }
+                },
+                async {
+                    // Local by nature: reads proxy env vars and the macOS system
+                    // proxy setting; it opens no connection. Keep it in the
+                    // default report so a misconfigured proxy is still surfaced.
                     run_sync_check("network", progress.clone(), || network::check(Some(config)))
                 },
-                run_async_check(
-                    "websocket",
-                    progress.clone(),
-                    websocket_reachability_check(config, auth_manager),
-                ),
-                run_async_check("MCP", progress.clone(), mcp_check(config)),
+                async {
+                    run_sync_check("websocket", progress.clone(), || {
+                        network_check_skipped(
+                            "network.websocket",
+                            "network",
+                            "Responses WebSocket reachability",
+                        )
+                    })
+                },
+                async {
+                    run_sync_check("MCP", progress.clone(), || {
+                        network_check_skipped("mcp", "mcp", "remote MCP probes")
+                    })
+                },
                 async {
                     run_sync_check("sandbox", progress.clone(), || {
                         sandbox_check(config, arg0_paths)
@@ -527,11 +559,13 @@ async fn build_report(
                     progress.clone(),
                     background_server_check(config)
                 ),
-                run_async_check(
-                    "provider reachability",
-                    progress.clone(),
-                    provider_reachability_check(reachability_plan),
-                ),
+                async {
+                    run_sync_check("provider reachability", progress.clone(), || {
+                        provider_reachability_skipped(
+                            "provider endpoint probing requires --network-only",
+                        )
+                    })
+                },
             );
             #[cfg(target_os = "macos")]
             let reachability_check = network::with_system_proxy_remediation(
@@ -559,7 +593,12 @@ async fn build_report(
             ]);
         }
         Err(err) => {
-            let reachability_plan = default_reachability_plan();
+            // Fork (2026-12-01): do not fall back to probing chatgpt.com when the
+            // configuration is unusable. The old `default_reachability_plan()`
+            // hard-coded the OpenAI ChatGPT backend, so a deployment configured
+            // purely through NUWAX_* (before the environment layer reached this
+            // loader) emitted public DNS/connection attempts from a broken-config
+            // diagnostic. Now the failure is reported and every probe is skipped.
             let (
                 config_check,
                 network_check,
@@ -581,11 +620,13 @@ async fn build_report(
                 },
                 async { run_sync_check("git", progress.clone(), || git_check(&cwd)) },
                 async { run_sync_check("state", progress.clone(), fallback_state_check) },
-                run_async_check(
-                    "provider reachability",
-                    progress.clone(),
-                    provider_reachability_check(reachability_plan),
-                ),
+                async {
+                    run_sync_check("provider reachability", progress.clone(), || {
+                        provider_reachability_skipped(
+                            "provider endpoint probing requires --network-only",
+                        )
+                    })
+                },
             );
             checks.extend([
                 config_check,
@@ -751,8 +792,15 @@ async fn load_config(
         ..config_overrides_from_interactive(interactive, arg0_paths)
     };
 
-    let config = crate::cloud_config::config_builder(
-        &root_config_overrides,
+    // Fork (2026-12-01): pass the NUWAX environment layer through. This used to
+    // go through `config_builder`, which only forwards CLI overrides, so a
+    // deployment configured purely through `NUWAX_*` fell back to the default
+    // `openai` provider in doctor (and the bad-config path then probed
+    // chatgpt.com). `model_cli_overrides` is the same resolver the interactive
+    // entry points use, so `-m`/`-c`/`--oss` precedence is unchanged.
+    let launch_overrides = model_cli_overrides(&root_config_overrides, interactive, nuwax_input)?;
+    let config = crate::cloud_config::config_builder_from_parsed_overrides(
+        launch_overrides,
         LoaderOverrides::default(),
         overrides,
     )
@@ -2784,18 +2832,6 @@ fn provider_reachability_plan(config: &Config) -> ReachabilityPlan {
     plan
 }
 
-fn default_reachability_plan() -> ReachabilityPlan {
-    provider_reachability_plan_from_parts(
-        ProviderAuthReachabilityMode::Chatgpt,
-        "openai",
-        "OpenAI",
-        /*provider_base_url*/ None,
-        /*provider_query_params*/ None,
-        /*is_amazon_bedrock*/ false,
-        "https://chatgpt.com/backend-api/",
-    )
-}
-
 fn provider_auth_reachability_mode_from_auth(
     requires_openai_auth: bool,
     provider_env_key: Option<&str>,
@@ -2910,6 +2946,39 @@ fn provider_url_for_path(
     }
 
     url
+}
+
+/// A network check that intentionally performs no I/O.
+///
+/// Used by the default local-only mode. Status stays `ok` so consumers that
+/// only understand ok/warning/fail keep working, and the detail says why the
+/// probe did not run.
+fn network_check_skipped(id: &str, category: &str, what: &str) -> DoctorCheck {
+    DoctorCheck::new(
+        id,
+        category,
+        CheckStatus::Ok,
+        format!("{what} skipped: local-only diagnostic"),
+    )
+    .details(vec![format!(
+        "skipped: pass --network-only to probe {what}"
+    )])
+}
+
+/// A reachability check that intentionally performs no I/O.
+///
+/// Used when there is no trustworthy target (broken config) or when the caller
+/// asked for a local-only diagnostic. The status is `ok` so consumers that only
+/// understand ok/warning/fail keep working.
+fn provider_reachability_skipped(reason: &str) -> DoctorCheck {
+    let mut check = DoctorCheck::new(
+        "network.provider_reachability",
+        "reachability",
+        CheckStatus::Ok,
+        format!("provider reachability probe skipped: {reason}"),
+    );
+    check.details = vec![format!("skipped: {reason}")];
+    check
 }
 
 async fn provider_reachability_check(plan: ReachabilityPlan) -> DoctorCheck {
@@ -4122,17 +4191,13 @@ mod tests {
         );
     }
 
+    /// 坏配置不再构造默认公网探测计划：整个 `default_reachability_plan` 已删除，
+    /// 以免诊断在配置不可用时回退到 chatgpt.com。这里钉住"跳过态不做 I/O"。
     #[test]
-    fn provider_reachability_chatgpt_uses_inference_endpoint() {
-        assert_eq!(
-            default_reachability_plan().endpoints,
-            vec![ReachabilityEndpoint {
-                label: "ChatGPT".to_string(),
-                url: "https://chatgpt.com/backend-api/nuwax-harness/responses".to_string(),
-                required: true,
-                route_probe_url: None,
-            }]
-        );
+    fn skipped_reachability_reports_no_target() {
+        let check = provider_reachability_skipped("configuration could not be loaded");
+        assert_eq!(check.id, "network.provider_reachability");
+        assert!(check.summary.contains("skipped"), "{}", check.summary);
     }
 
     #[test]

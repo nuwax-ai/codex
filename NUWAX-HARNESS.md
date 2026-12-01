@@ -702,6 +702,31 @@ MCP 工具应返回 image 内容块，Code Mode 使用图片输出接口。图�
 nuwax-harness；目录内官方模型（gpt-\*）保持上游身份声明。
 
 不要用 `set -x`、`env` 全量转储或提交受保护环境文件来排查凭据。
+### 诊断与外联（2026-12-01 起）
+
+`nuwax-harness doctor` **默认只做本地诊断**：读配置层、安装与磁盘、认证状态、数据库和
+版本缓存，**不发任何远端请求**（不查 npm、不探测网关、不连远端 MCP / WebSocket）。
+这对内网网关部署很重要——诊断本身不应产生公网 DNS 或连接。
+
+| 命令 | 联网行为 |
+|---|---|
+| `doctor [--json]` | 无。远端探测项在报告里标为 "skipped: pass --network-only …" |
+| `doctor --network-only [--json]` | 只探测**有效配置里的模型端点**（按 Chat / Anthropic / Responses 的实际协议）；配置无效时报错并跳过，**不回退到 chatgpt.com** |
+| `doctor --check-updates [--json]` | 本地诊断 + 一次 `registry.npmjs.org` 的 dist-tags 查询 |
+| `doctor --feedback --json`（内部） | 只能本地；与上面两个联网参数互斥 |
+
+其余默认值也从这一版起改为**关闭**：
+
+- `check_for_update_on_startup` 缺省 **false**，TUI 启动不再查 npm。显式写 `true`
+  仍按原有缓存策略（20 小时）检查；`nuwax-harness update` 不受影响。
+- `[feedback] enabled` 缺省 **false**，反馈上传（Sentry）默认拒绝；显式开启才上传，
+  `feedback/save` 本地保存始终可用。
+
+**npm 安装形态的行为变化**：运行 `nuwax-harness` 不再因为缓存缺件去 OSS 下载，而是
+立即报缺件并给出恢复方式（`npm rebuild -g @nuwax-ai/nuwax-harness`，或离线预置同版本
+同平台的归档）。下载只发生在 `postinstall`。依赖"首次运行自动补下载"的部署需要改为
+预置 bundle。
+
 `doctor` 验证配置与路由，不代表实际端点已经完成模型调用；用短文本和真实工具各验一轮。
 进一步的实现状态见 [ROADMAP](my-docs/ROADMAP.md)。
 

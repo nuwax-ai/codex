@@ -204,11 +204,30 @@ fn non_interactive_dumb_terminal_preserves_other_doctor_failures() -> Result<()>
         .env_remove("TERMINFO")
         .env_remove("TERMINFO_DIRS")
         .output()?;
-    // The fixture's provider is unreachable, regardless of terminal capabilities.
-    assert_eq!(output.status.code(), Some(1));
+    // Fork (2026-12-01): the default doctor run is local-only, so an unreachable
+    // provider no longer turns the overall status into "fail" — the probe is
+    // skipped instead. The terminal warning must still be preserved.
     let report: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(report["checks"]["terminal.env"]["status"], "warning");
-    assert_eq!(report["overallStatus"], "fail");
+    assert_ne!(report["overallStatus"], "ok");
+    let reachability = &report["checks"]["network.provider_reachability"];
+    assert_eq!(reachability["status"], "ok");
+    assert!(
+        reachability["summary"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("skipped"),
+        "{reachability}"
+    );
+    // Only explicit network diagnostics fail on an unreachable provider.
+    let network_only = fixture
+        .command()?
+        .args(["doctor", "--json", "--network-only"])
+        .env("TERM_PROGRAM", "dumb")
+        .env_remove("TERMINFO")
+        .env_remove("TERMINFO_DIRS")
+        .output()?;
+    assert_eq!(network_only.status.code(), Some(1));
     Ok(())
 }
 

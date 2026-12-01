@@ -48,6 +48,35 @@ struct StartupConfig {
 }
 
 /// Writes exactly one JSON value, including structured errors on failure.
+/// Parses CLI `-c` overrides and merges the `NUWAX_*` environment layer.
+///
+/// Fork (2026-12-01): the print path and the real startup path must share this,
+/// otherwise `--print-startup-config` shows the environment-selected provider
+/// while the server actually starts on the default `openai` provider.
+pub(crate) fn nuwax_launch_overrides(
+    cli_config_overrides: &CliConfigOverrides,
+) -> std::io::Result<codex_config::LaunchOverrides> {
+    let overrides = cli_config_overrides
+        .parse_overrides()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    let env_seed_overrides = codex_utils_cli::nuwax_env_overrides(
+        codex_utils_cli::nuwax_env_from_process(),
+        /*cli_model*/ None,
+        /*cli_provider*/ None,
+        &overrides,
+    )
+    .map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("error parsing NUWAX_* environment: {error}"),
+        )
+    })?;
+    Ok(codex_config::LaunchOverrides {
+        cli_overrides: overrides,
+        env_seed_overrides,
+    })
+}
+
 pub async fn print_startup_config(
     arg0_paths: Arg0DispatchPaths,
     cli_config_overrides: CliConfigOverrides,
@@ -106,27 +135,10 @@ async fn read_startup_config(
         crate::test_user_config_file_from_env(),
     )
     .map_err(startup_error)?;
-    let overrides = cli_config_overrides
-        .parse_overrides()
-        .map_err(|error| startup_error(io::Error::new(io::ErrorKind::InvalidInput, error)))?;
-    let env_seed_overrides = codex_utils_cli::nuwax_env_overrides(
-        codex_utils_cli::nuwax_env_from_process(),
-        /*cli_model*/ None,
-        /*cli_provider*/ None,
-        &overrides,
-    )
-    .map_err(|error| {
-        startup_error(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("error parsing NUWAX_* environment: {error}"),
-        ))
-    })?;
+    let launch_overrides = nuwax_launch_overrides(&cli_config_overrides).map_err(startup_error)?;
     let manager = ConfigManager::new(
         find_codex_home().map_err(startup_error)?.to_path_buf(),
-        codex_config::LaunchOverrides {
-            cli_overrides: overrides,
-            env_seed_overrides,
-        },
+        launch_overrides,
         loader_overrides,
         strict_config,
         Default::default(),

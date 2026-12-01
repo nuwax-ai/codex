@@ -281,6 +281,11 @@ impl ConfigManager {
         let mut config = ConfigBuilder::default()
             .codex_home(self.codex_home.clone())
             .cli_overrides(self.current_cli_overrides())
+            // Fork (2026-12-01): every other load path forwards the NUWAX_*
+            // environment layer; this one did not, so the TUI's embedded
+            // app-server resolved `account/read` and its initial thread against
+            // the default `openai` provider even when NUWAX_* selected a gateway.
+            .env_seed_overrides(self.env_seed_overrides.clone())
             .loader_overrides(self.loader_overrides.clone())
             .strict_config(self.strict_config)
             .fallback_cwd(Some(self.codex_home.clone()))

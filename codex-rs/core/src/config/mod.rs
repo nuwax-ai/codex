@@ -4590,7 +4590,12 @@ impl Config {
         let compact_prompt = compact_prompt.or(file_compact_prompt);
         let review_model = override_review_model.or(cfg.review_model);
 
-        let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
+        // Fork (2026-12-01): default to no startup update check. The check reaches
+        // registry.npmjs.org from the TUI a second after launch, which is an
+        // unapproved egress in an internal-gateway deployment. Explicit `true`
+        // (or a managed requirement) keeps the previous behaviour, and the
+        // explicit `nuwax-harness update` command is unaffected.
+        let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(false);
         let model_catalog = load_model_catalog(cfg.model_catalog_json.clone())?;
         let user_overlay = load_user_models_overlay(&codex_home)?;
         // Fork (2026-12-01): publish the models.d overlay so model lookups that
@@ -5091,11 +5096,15 @@ impl Config {
                     .and_then(|a| a.enabled)
                     .unwrap_or(false),
             ),
+            // Fork (2026-12-01): feedback upload defaults to off. It targets
+            // Sentry (o33249.ingest.us.sentry.io) and may attach logs and session
+            // records. Explicit `[feedback] enabled = true` restores upload;
+            // `feedback/save` (local file) keeps working either way.
             feedback_enabled: cfg
                 .feedback
                 .as_ref()
                 .and_then(|feedback| feedback.enabled)
-                .unwrap_or(true),
+                .unwrap_or(false),
             tool_suggest,
             tui_notifications: cfg
                 .tui
