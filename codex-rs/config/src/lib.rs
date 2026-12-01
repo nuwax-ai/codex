@@ -168,7 +168,6 @@ pub use diagnostics::first_layer_config_error_from_entries;
 pub use diagnostics::format_config_error;
 pub use diagnostics::format_config_error_with_source;
 pub use diagnostics::io_error_from_config_error;
-pub use diagnostics::redact_config_error_text;
 pub use fingerprint::version_for_toml;
 pub use guardian::GuardianPolicyLoader;
 pub use hook_config::HookEventsToml;

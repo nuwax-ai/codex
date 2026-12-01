@@ -73,10 +73,7 @@ impl fmt::Display for ConfigLoadError {
             self.error.path.display(),
             self.error.range.start.line,
             self.error.range.start.column,
-            // Fork: this Display reaches user surfaces through
-            // `io::Error::to_string()` (e.g. the app-server's invalid-config
-            // warning), so it must mask just like `format_config_error` does.
-            mask_type_error_values(&self.error.message)
+            self.error.message
         )
     }
 }
@@ -276,18 +273,14 @@ pub(crate) fn text_range_from_span(contents: &str, span: std::ops::Range<usize>)
 pub fn format_config_error(error: &ConfigError, contents: &str) -> String {
     let mut output = String::new();
     let start = error.range.start;
-    // Fork: serde type-error messages embed the offending input value
-    // (e.g. `invalid type: integer \`12345\`` for an api_key that should
-    // be a string). Mask the value portion before the message reaches any
-    // output surface.
-    let safe_message = mask_type_error_values(&error.message);
+
     let _ = writeln!(
         output,
         "{}:{}:{}: {}",
         error.path.display(),
         start.line,
         start.column,
-        safe_message
+        error.message
     );
 
     let line_index = start.line.saturating_sub(1);
@@ -570,72 +563,9 @@ fn seq_child<'a>(node: &TomlNode<'a>, index: usize) -> Option<TomlNode<'a>> {
 /// (or by nothing), which is also what keeps the expectation list untouched.
 ///
 /// Idempotent: masking an already-masked message yields the same text.
-fn mask_type_error_values(message: &str) -> String {
-    let Some(body_start) = value_message_body_start(message) else {
-        return message.to_string();
-    };
-    let body = &message[body_start..];
-    // The value uses backticks or double quotes depending on the input type;
-    // whichever opens first is the value.
-    let Some((open, quote)) = body
-        .char_indices()
-        .find(|(_, character)| *character == '`' || *character == '"')
-    else {
-        return message.to_string();
-    };
-    let value_start = open + quote.len_utf8();
-    let Some(close) = closing_quote(body, value_start, quote) else {
-        return message.to_string();
-    };
-    let after = body[close + quote.len_utf8()..].trim_start();
-    if !after.is_empty() && !after.starts_with(',') {
-        return message.to_string();
-    }
-    format!(
-        "{}<redacted>{}",
-        &message[..body_start + value_start],
-        &body[close..]
-    )
-}
-
-/// Offset just past the value introducer of a serde value-error message.
-fn value_message_body_start(message: &str) -> Option<usize> {
-    ["invalid type: ", "invalid value: ", "unknown variant "]
-        .iter()
-        .find_map(|prefix| message.find(prefix).map(|at| at + prefix.len()))
-}
-
-/// Index of the `quote` that closes the span starting at `from`. Double quotes
-/// honour `\"` escapes, so a value containing quotes is still masked whole.
-fn closing_quote(text: &str, from: usize, quote: char) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut index = from;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if byte == b'\\' && quote == '"' {
-            index += 2;
-            continue;
-        }
-        if byte == quote as u8 {
-            return Some(index);
-        }
-        index += 1;
-    }
-    None
-}
-
-/// Public wrapper: redact raw config values from an arbitrary config error
-/// text, for paths that render an error without typed `ConfigError` metadata
-/// (e.g. the merged-layer deserializer returning a plain `toml::de::Error`).
-pub fn redact_config_error_text(message: &str) -> String {
-    mask_type_error_values(message)
-}
-
-/// An error whose `Display` is a config error message with raw input values
-/// redacted.
-///
-/// Wrap value-carrying errors that have no `ConfigError` (so the exec/TUI
-/// `eprintln!` fallback and any `{err}` logging cannot bypass masking).
+/// An error that wraps a config error message for the exec/TUI `eprintln!`
+/// fallback. Values are printed as-is: these logs are only read by whoever runs
+/// the CLI, and masking them hides the field that broke.
 #[derive(Debug, Clone)]
 pub struct RedactedConfigError {
     text: String,
@@ -649,7 +579,7 @@ impl RedactedConfigError {
 
 impl fmt::Display for RedactedConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&mask_type_error_values(&self.text))
+        f.write_str(&self.text)
     }
 }
 
