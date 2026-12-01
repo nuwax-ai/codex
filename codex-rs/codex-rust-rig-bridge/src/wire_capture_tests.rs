@@ -233,3 +233,89 @@ fn capture_paths_are_never_reused() {
         "the seeded file must keep its contents"
     );
 }
+
+/// Windows has no mode bits, so the capture directory must have been narrowed
+/// to the current user through its DACL. Found the hard way: the first version
+/// of the ACL code type-checked and even ran without error on some paths, but
+/// a dangling SID pointer and a missing `DACL_SECURITY_INFORMATION` flag made
+/// `Capture::at` fail with os error 87 / 122 on a real Windows host.
+#[cfg(windows)]
+#[test]
+fn windows_capture_dir_is_readable_by_the_current_user_only() {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+        GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    /// `ACCESS_ALLOWED_ACE_TYPE` from `Win32::System::SystemServices` (0x0, a
+    /// fixed SDK value); spelled out here to avoid pulling that feature in.
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0x0;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    fn wide(path: &std::path::Path) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    let dir = temp_dir("acl");
+    let capture = Arc::new(Capture::at(dir.clone()).expect("capture"));
+    let run_dir = capture.dir.clone();
+    assert!(run_dir.is_dir(), "run dir exists");
+
+    // SAFETY: handles are closed on every path; buffers are sized from the
+    // length Win32 reports; the DACL pointer is not freed because it points
+    // into the descriptor `GetNamedSecurityInfoW` allocated and we leak that
+    // descriptor for the duration of the test.
+    unsafe {
+        // Current user SID.
+        let mut token: HANDLE = std::ptr::null_mut();
+        assert_ne!(
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token),
+            0
+        );
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+        let mut buffer = vec![0u8; len.max(24) as usize];
+        let ok =
+            GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), len, &mut len) != 0;
+        windows_sys::Win32::Foundation::CloseHandle(token);
+        assert!(ok, "GetTokenInformation");
+        let user_sid = (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid;
+
+        // DACL of the run directory.
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let status = GetNamedSecurityInfoW(
+            wide(&run_dir).as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(status, 0, "GetNamedSecurityInfoW: os error {status}");
+        assert!(!dacl.is_null(), "the directory has a DACL");
+
+        let ace_count = (*dacl).AceCount;
+        assert_eq!(ace_count, 1, "exactly one ACE: the current user");
+        let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+        assert_ne!(GetAce(dacl, 0, &mut ace), 0);
+        let header = &*(ace as *const ACE_HEADER);
+        assert_eq!(header.AceType, ACCESS_ALLOWED_ACE_TYPE);
+        let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
+        let mask = allowed.Mask;
+        let sid: PSID = (&allowed.SidStart as *const u32).cast_mut().cast();
+        assert_ne!(
+            EqualSid(sid, user_sid),
+            0,
+            "the ACE is for the current user"
+        );
+        // FILE_GENERIC_READ includes FILE_READ_DATA (1) and FILE_LIST_DIRECTORY is the same bit.
+        assert_ne!(mask & 1, 0, "the current user can read");
+    }
+}

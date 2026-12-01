@@ -218,14 +218,15 @@ fn restrict_to_current_user(path: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
-        EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE,
-        SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
-        TRUSTEE_W,
+        EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SetEntriesInAclW,
+        SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::{
-        ACL, GetTokenInformation, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
-        TOKEN_QUERY, TOKEN_USER, TokenUser,
+        ACL, DACL_SECURITY_INFORMATION, GetTokenInformation, OBJECT_INHERIT_ACE,
+        PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     fn wide(path: &Path) -> Vec<u16> {
         path.as_os_str()
@@ -237,61 +238,42 @@ fn restrict_to_current_user(path: &Path) -> std::io::Result<()> {
         if ok {
             Ok(())
         } else {
-            Err(std::io::Error::last_os_error())
-                .map_err(|error| std::io::Error::new(error.kind(), format!("{what}: {error}")))
-        }
-    }
-    unsafe fn free(ptr: *mut core::ffi::c_void) {
-        if !ptr.is_null() {
-            // SAFETY: `ptr` came from a Win32 `LocalAlloc`-backed out-parameter
-            // that its caller no longer needs.
-            unsafe { LocalFree(ptr as HLOCAL) };
+            let error = std::io::Error::last_os_error();
+            Err(std::io::Error::new(
+                error.kind(),
+                format!("{what}: {error}"),
+            ))
         }
     }
 
-    // SAFETY: every call below follows its documented contract: handles come
-    // from `GetCurrentProcess` and are closed on every path, buffers are sized
-    // from the length Win32 reports, and out-pointers are freed with LocalFree.
+    // SAFETY: each call follows its documented contract. The token handle is
+    // closed on every path; the SID buffer is sized from the length Win32
+    // reports and is kept alive until the ACE that points into it has been
+    // consumed; out-pointers are freed with `LocalFree`.
     unsafe {
-        let user_sid = {
-            let mut token: HANDLE = std::ptr::null_mut();
-            check(
-                windows_sys::Win32::System::Threading::OpenProcessToken(
-                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                    TOKEN_QUERY,
-                    &mut token,
-                ) != 0,
-                "OpenProcessToken",
-            )?;
-            let mut len = 0u32;
-            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
-            let mut buffer = vec![0u8; len.max(24) as usize];
-            let ok =
-                GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), len, &mut len)
-                    != 0;
-            windows_sys::Win32::Foundation::CloseHandle(token);
-            check(ok, "GetTokenInformation")?;
-            (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid
-        };
-
-        let mut existing: *mut ACL = std::ptr::null_mut();
+        // The current user's SID, owned by `sid_buffer` which must outlive
+        // `entry` below: `Trustee.ptstrName` points into it.
+        let mut token: HANDLE = std::ptr::null_mut();
         check(
-            GetNamedSecurityInfoW(
-                wide(path).as_ptr(),
-                SE_FILE_OBJECT,
-                PROTECTED_DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut existing,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            ) == 0,
-            "GetNamedSecurityInfoW",
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0,
+            "OpenProcessToken",
         )?;
-        free(existing as *mut core::ffi::c_void);
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+        let mut sid_buffer = vec![0u8; len.max(24) as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            sid_buffer.as_mut_ptr().cast(),
+            len,
+            &mut len,
+        ) != 0;
+        windows_sys::Win32::Foundation::CloseHandle(token);
+        check(ok, "GetTokenInformation")?;
+        let user_sid = (*(sid_buffer.as_ptr() as *const TOKEN_USER)).User.Sid;
 
         let entry = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS,
+            grfAccessPermissions: FILE_ALL_ACCESS,
             grfAccessMode: GRANT_ACCESS,
             grfInheritance: OBJECT_INHERIT_ACE,
             Trustee: TRUSTEE_W {
@@ -303,20 +285,29 @@ fn restrict_to_current_user(path: &Path) -> std::io::Result<()> {
             },
         };
         let mut acl: *mut ACL = std::ptr::null_mut();
-        check(
-            SetEntriesInAclW(1, &entry, std::ptr::null(), &mut acl) == 0,
-            "SetEntriesInAclW",
-        )?;
+        let status = SetEntriesInAclW(1, &entry, std::ptr::null(), &mut acl);
+        if status != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("SetEntriesInAclW: os error {status}"),
+            ));
+        }
+        // PROTECTED_DACL_* is a modifier, not a selector: on its own Win32
+        // rejects the call with ERROR_INSUFFICIENT_BUFFER (122). It must be
+        // combined with DACL_SECURITY_INFORMATION, which is what says "set the DACL".
         let status = SetNamedSecurityInfoW(
             wide(path).as_ptr(),
             SE_FILE_OBJECT,
-            PROTECTED_DACL_SECURITY_INFORMATION,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             acl,
             std::ptr::null_mut(),
         );
-        free(acl as *mut core::ffi::c_void);
+        if !acl.is_null() {
+            // SAFETY: `acl` is the `LocalAlloc`-backed out-parameter just returned.
+            unsafe { LocalFree(acl as HLOCAL) };
+        }
         check(status == 0, "SetNamedSecurityInfoW")
     }
 }
