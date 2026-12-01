@@ -1255,3 +1255,44 @@ fn vendor_429_checks_the_media_type_before_the_content_type_parameters() {
         );
     }
 }
+
+/// A JSON body prefixed with a UTF-8 BOM fails `serde_json::from_str`, and the
+/// first byte is not `{` / `[` / `"` — so the "json-shaped" guard missed it and
+/// the raw body (which may echo the request) fell through to the user.
+#[test]
+fn bom_prefixed_structured_rejection_is_not_echoed() {
+    let body = format!("\u{FEFF}{}", r#"{"error":{"message":"quota","requestEcho":"SECRET-PROMPT-TEXT"}}"#);
+    let err = map_api_error(ApiError::Transport(TransportError::Http {
+        status: http::StatusCode::TOO_MANY_REQUESTS,
+        url: None,
+        headers: None,
+        body: Some(body),
+        retry_after: None,
+    }));
+    let text = err.to_string();
+    assert!(
+        !text.contains("SECRET-PROMPT-TEXT"),
+        "a BOM-prefixed JSON body must not be echoed: {text}"
+    );
+    // The provider's own sentence is still surfaced: the BOM is stripped before parsing.
+    assert!(
+        text.ends_with(": quota"),
+        "the provider message survives the BOM: {text}"
+    );
+}
+
+/// Whitespace before the opening brace also hid the JSON shape from the guard.
+#[test]
+fn leading_whitespace_structured_rejection_is_not_echoed_as_raw_text() {
+    let body = format!("  \n\t{}", r#"{"error":{"code":"1302","requestEcho":"SECRET-PROMPT-TEXT"}}"#);
+    let err = map_api_error(ApiError::Transport(TransportError::Http {
+        status: http::StatusCode::TOO_MANY_REQUESTS,
+        url: None,
+        headers: None,
+        body: Some(body),
+        retry_after: None,
+    }));
+    let text = err.to_string();
+    assert!(!text.contains("SECRET-PROMPT-TEXT"), "{text}");
+    assert!(text.ends_with(": code: 1302"), "{text}");
+}

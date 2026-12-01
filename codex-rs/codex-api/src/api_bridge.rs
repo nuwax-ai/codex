@@ -104,7 +104,11 @@ const TRUNCATION_MARKER: &str = "[Response body truncated after 64 KiB]";
 fn provider_error_message(body_text: &str, headers: Option<&HeaderMap>) -> Option<String> {
     let truncated = body_text.contains(TRUNCATION_MARKER);
     let body = body_text.replace(TRUNCATION_MARKER, "");
-    let trimmed = body.trim();
+    // Some gateways prefix the JSON body with a UTF-8 BOM. `serde_json` rejects
+    // it, so without stripping the BOM the body would fail the structured
+    // branch and the whole raw body — including any echoed request — could fall
+    // through to the user (review 2026-12-01).
+    let trimmed = body.trim().trim_start_matches('\u{FEFF}').trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -165,7 +169,7 @@ fn provider_error_message(body_text: &str, headers: Option<&HeaderMap>) -> Optio
     let json_shaped = matches!(
         trimmed.as_bytes().first(),
         Some(b'{') | Some(b'[') | Some(b'"')
-    );
+    ) || trimmed.starts_with('\u{FEFF}');
     if declared_json || truncated || json_shaped {
         return None;
     }
