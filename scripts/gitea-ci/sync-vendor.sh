@@ -171,6 +171,9 @@ staging="$(mktemp -d "${parent}/.vendor-staging.XXXXXX")"
 cleanup() { rm -rf "${staging}"; rm -f "${lock}"; }
 trap cleanup EXIT
 staging_vendor="${staging}/${name}"
+# The vendor output is captured with a redirect into this dir, so it has to exist
+# before cargo runs: the shell creates the redirect target first.
+mkdir -p "${staging_vendor}"
 
 export RUSTUP_TOOLCHAIN="${toolchain}"
 export CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
