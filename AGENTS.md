@@ -61,6 +61,10 @@ CARGO_TARGET_DIR="$PWD/target" cargo install --path cli --bin codex \
 ln -sf ~/.nuwax-cargo/bin/codex ~/.cargo/bin/nuwax-harness
 ```
 
+跨平台/发布前自查用 `scripts/verify-cross-platform.sh`：等价 CI 的
+`codex-cli` + `codex-code-mode-host` 编译，加 `codex-core` 测试编译与 bridge 套件；
+`--workspace` 会额外检查整个 workspace（需要 gstreamer 等系统库）。
+
 装到独立 root 再软链成 `nuwax-harness`,**不要**把 fork 的 `codex` 装进
 `~/.cargo/bin`(会与 homebrew 官方 codex 冲突)。源码构建版本恒为 `0.0.0`,
 可用来区分 npm 版。发布流程见 [FORK.md §8](FORK.md)。
