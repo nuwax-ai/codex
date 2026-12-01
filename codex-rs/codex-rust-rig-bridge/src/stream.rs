@@ -472,8 +472,15 @@ fn stream_via_rig_attempt(
         let catalog_levels = (api_provider.reasoning_effort_levels.is_none()
             && !codex_model_provider_info::ignores_catalog_defaults(&api_provider.name))
         .then(|| {
-            codex_models_manager::vendor_catalog::effective_effort_table_for(model.as_str())
-                .map(|table| table.levels)
+            // Prefer the tiers the session resolved with its own `models.d`
+            // snapshot; the process-global overlay is only a fallback for
+            // callers that did not supply one. Reading the global value here
+            // while the skill switch used the session snapshot let a single
+            // request mix two `models.d` versions.
+            context.effort_tiers.clone().or_else(|| {
+                codex_models_manager::vendor_catalog::effective_effort_table_for(model.as_str())
+                    .map(|table| table.levels)
+            })
         })
         .flatten();
         let (declared_words, tiers_source) = match api_provider.reasoning_effort_levels.as_deref() {

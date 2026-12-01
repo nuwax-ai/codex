@@ -3858,6 +3858,16 @@ async fn dispatch_model_bridge(
                 auth_domain: source.auth_domain.clone(),
                 auth_domain_kind: source.auth_domain_kind.clone(),
                 context_window_tokens: model_info.usable_context_window(),
+                // The resolved model already carries this session's
+                // `[effort.<slug>]` narrowing, so the outbound gate checks the
+                // same snapshot the skills switch used.
+                effort_tiers: (!model_info.supported_reasoning_levels.is_empty()).then(|| {
+                    model_info
+                        .supported_reasoning_levels
+                        .iter()
+                        .map(|preset| preset.effort.to_string())
+                        .collect()
+                }),
             },
         )
         .await
