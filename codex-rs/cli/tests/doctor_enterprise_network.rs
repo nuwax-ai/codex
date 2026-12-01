@@ -461,3 +461,78 @@ fn doctor_report(codex_home: &Path) -> Result<Value> {
 
     serde_json::from_slice(&output.stdout).context("doctor did not emit a valid json report")
 }
+
+/// 反馈附件由内部子进程自动生成，必须完全本地：即使存在企业登录态、mock 云配置
+/// 服务可用，也不得拉取远端策略（`--feedback` 内部用 `CloudConfigPolicy::Local`）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn feedback_attachment_never_fetches_cloud_config() -> Result<()> {
+    let server = MockServer::start().await;
+    let codex_home = TempDir::new()?;
+    let workspace = TempDir::new()?;
+    let workspace_key = serde_json::to_string(workspace.path())?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        format!(
+            r#"
+cli_auth_credentials_store = "ephemeral"
+chatgpt_base_url = "{}/backend-api"
+model_provider = "local"
+[model_providers.local]
+name = "local"
+base_url = "{}/v1"
+wire_api = "responses"
+[projects.{workspace_key}]
+trust_level = "trusted"
+"#,
+            server.uri(),
+            server.uri(),
+        ),
+    )?;
+    std::fs::create_dir(workspace.path().join(".codex"))?;
+    std::fs::write(
+        workspace.path().join(".codex/config.toml"),
+        "cli_auth_credentials_store = \"file\"\n",
+    )?;
+    write_chatgpt_auth(
+        codex_home.path(),
+        ChatGptAuthFixture::new("doctor-test-token")
+            .account_id("doctor-workspace")
+            .chatgpt_account_id("doctor-workspace")
+            .chatgpt_user_id("doctor-user")
+            .plan_type("enterprise"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    // The whole point: zero calls are allowed on the managed bundle route.
+    Mock::given(method("GET"))
+        .and(path("/backend-api/wham/config/bundle"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "requirements_toml": { "enterprise_managed": [] },
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let output = Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
+        .current_dir(codex_home.path())
+        .env("CODEX_HOME", codex_home.path())
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .env_remove("CODEX_ACCESS_TOKEN")
+        .env_remove("CODEX_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .arg("--cd")
+        .arg(workspace.path())
+        .args(["doctor", "--json", "--feedback"])
+        .stdin(Stdio::null())
+        .output()?;
+
+    // `expect(0)` is asserted when the mock server drops; verify the report shape
+    // too so a crash cannot masquerade as "no request happened".
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["schemaVersion"], 1, "{report:#}");
+    assert!(
+        report["checks"]["config.load"].is_object() || report["checks"]["config"].is_object(),
+        "local config diagnostics still run: {report:#}"
+    );
+    Ok(())
+}

@@ -38,6 +38,8 @@ pub(super) async fn checks(
         interactive,
         arg0_paths,
         codex_utils_cli::nuwax_env_from_process(),
+        // Manual network diagnostics keep the full managed path.
+        crate::cloud_config::CloudConfigPolicy::Managed,
     )
     .await
     {

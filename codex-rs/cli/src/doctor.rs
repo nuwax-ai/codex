@@ -418,11 +418,22 @@ async fn build_report(
     progress.begin("config");
     let config_started = Instant::now();
     let nuwax_input = codex_utils_cli::nuwax_env_from_process();
+    // The feedback attachment must never leave the machine: its internal
+    // subprocess runs with no managed-config resolution at all, so a leftover
+    // enterprise login cannot make an automatically generated attachment fetch
+    // cloud policy. Manual diagnostics keep the full managed path — the operator
+    // asked for them, and an enterprise deployment's policy belongs in the report.
+    let cloud_policy = if command.feedback {
+        crate::cloud_config::CloudConfigPolicy::Local
+    } else {
+        crate::cloud_config::CloudConfigPolicy::Managed
+    };
     let config_result = load_config(
         root_config_overrides.clone(),
         interactive,
         arg0_paths,
         nuwax_input.clone(),
+        cloud_policy,
     )
     .await;
     let config_duration = config_started.elapsed();
@@ -797,6 +808,7 @@ async fn load_config(
     interactive: &TuiCli,
     arg0_paths: &Arg0DispatchPaths,
     nuwax_input: codex_utils_cli::NuwaxEnvInput,
+    cloud_policy: crate::cloud_config::CloudConfigPolicy,
 ) -> anyhow::Result<Config> {
     if interactive.web_search {
         root_config_overrides
@@ -820,6 +832,7 @@ async fn load_config(
         launch_overrides,
         LoaderOverrides::default(),
         overrides,
+        cloud_policy,
     )
     .await?
     .build()

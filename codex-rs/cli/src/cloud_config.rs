@@ -7,6 +7,7 @@ use codex_config::ConfigLoadOptions;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigOverrides;
+use codex_core::config::ConfigTomlLoadResult;
 use codex_core::config::LoaderOverrides;
 use codex_core::config::bootstrap_auth_config;
 use codex_core::config::find_codex_home;
@@ -32,6 +33,23 @@ pub async fn load_config(
     Ok(config)
 }
 
+/// How the config builder may reach managed (remote) configuration.
+///
+/// Fork (2026-12-02): `doctor` used to resolve the managed bundle unconditionally,
+/// and `managed_config_bundle_loader_for_storage` falls back to the ChatGPT
+/// backend whenever a stored ChatGPT login exists — so a leftover login made a
+/// "local" diagnostic contact chatgpt.com. Diagnostics now choose explicitly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloudConfigPolicy {
+    /// Full managed configuration: remote config service and the ChatGPT backend.
+    Managed,
+    /// Diagnostics: only a `config_server` the deployment actually configured is
+    /// contacted; a leftover ChatGPT login is ignored.
+    ExplicitOnly,
+    /// Feedback attachments: never leave the machine.
+    Local,
+}
+
 pub async fn config_builder(
     config_overrides: &CliConfigOverrides,
     loader_overrides: LoaderOverrides,
@@ -44,6 +62,7 @@ pub async fn config_builder(
         codex_config::LaunchOverrides::from_cli(cli_overrides),
         loader_overrides,
         harness_overrides,
+        CloudConfigPolicy::Managed,
     )
     .await
 }
@@ -52,6 +71,7 @@ pub async fn config_builder_from_parsed_overrides(
     launch_overrides: codex_config::LaunchOverrides,
     loader_overrides: LoaderOverrides,
     harness_overrides: ConfigOverrides,
+    cloud_policy: CloudConfigPolicy,
 ) -> Result<ConfigBuilder> {
     let codex_config::LaunchOverrides {
         cli_overrides,
@@ -77,16 +97,13 @@ pub async fn config_builder_from_parsed_overrides(
     )
     .await
     .context("failed to load bootstrap configuration")?;
-    let cloud_config_bundle = managed_config_bundle_loader_for_storage(
-        network_policy.bind_bootstrap_auth(
-            bootstrap_auth_config(codex_home.as_path(), &bootstrap_config)
-                .context("failed to resolve cloud configuration authentication")?,
-        ),
-        bootstrap_config.config_layer_stack.requirements_toml(),
-        /*enable_codex_api_key_env*/ false,
+    let cloud_config_bundle = cloud_bundle_for_policy(
+        cloud_policy,
+        &network_policy,
+        codex_home.as_path(),
+        &bootstrap_config,
     )
-    .await
-    .context("failed to initialize cloud configuration authentication")?;
+    .await?;
 
     Ok(ConfigBuilder::default()
         .codex_home(codex_home.to_path_buf())
@@ -96,4 +113,36 @@ pub async fn config_builder_from_parsed_overrides(
         .harness_overrides(harness_overrides)
         .cloud_config_bundle(cloud_config_bundle)
         .fallback_cwd(Some(cwd.to_path_buf())))
+}
+
+/// Resolves the managed-config bundle according to the caller's policy.
+async fn cloud_bundle_for_policy(
+    policy: CloudConfigPolicy,
+    network_policy: &EmbeddedNetworkPolicy,
+    codex_home: &std::path::Path,
+    bootstrap_config: &ConfigTomlLoadResult,
+) -> Result<CloudConfigBundleLoader> {
+    let requirements = bootstrap_config.config_layer_stack.requirements_toml();
+    let configured_service = requirements.config_server.is_some();
+    // `Local` and the leftover-login case of `ExplicitOnly` both read nothing
+    // remote: `CloudConfigBundleLoader::default()` only serves whatever is
+    // already on disk.
+    let allow_remote = match policy {
+        CloudConfigPolicy::Managed => true,
+        CloudConfigPolicy::ExplicitOnly => configured_service,
+        CloudConfigPolicy::Local => false,
+    };
+    if !allow_remote {
+        return Ok(CloudConfigBundleLoader::default());
+    }
+    managed_config_bundle_loader_for_storage(
+        network_policy.bind_bootstrap_auth(
+            bootstrap_auth_config(codex_home, bootstrap_config)
+                .context("failed to resolve cloud configuration authentication")?,
+        ),
+        requirements,
+        /*enable_codex_api_key_env*/ false,
+    )
+    .await
+    .context("failed to initialize cloud configuration authentication")
 }
