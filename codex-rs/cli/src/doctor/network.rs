@@ -13,7 +13,7 @@ use codex_http_client::RouteAwareRequestError;
 use codex_http_client::RouteFailureClass;
 #[cfg(target_os = "macos")]
 use codex_http_client::macos_system_proxy_configuration;
-use codex_login::default_client::create_client_without_request_logging;
+use codex_login::default_client::create_client_without_redirects_or_request_logging;
 use codex_tui::Cli as TuiCli;
 use codex_utils_cli::CliConfigOverrides;
 use http::HeaderMap;
@@ -185,7 +185,9 @@ pub(super) async fn probe_status(
     headers: HeaderMap,
 ) -> Result<u16, String> {
     let response = if env::var("CODEX_SANDBOX").as_deref() == Ok("seatbelt") {
-        create_client_without_request_logging()
+        // Same no-follow contract as the pooled client below: a probe must not
+        // chase a redirect into a target nobody named.
+        create_client_without_redirects_or_request_logging()
             .request(method, url)
             .headers(headers)
             .timeout(Duration::from_secs(8))

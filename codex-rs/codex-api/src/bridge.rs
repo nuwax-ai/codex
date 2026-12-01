@@ -62,11 +62,6 @@ pub struct ModelBridgeOptions {
     pub auth_domain_kind: Option<String>,
     /// Usable model context window for conservative transport budgeting.
     pub context_window_tokens: Option<i64>,
-    /// Tier names the session accepts for this model, already narrowed by any
-    /// `models.d` `[effort.<slug>]` document. The request-time gate consumes
-    /// this instead of re-reading a process-global overlay, so one request can
-    /// never mix the session's skill switch with another snapshot's tier rules.
-    pub effort_tiers: Option<Vec<String>>,
 }
 
 /// A model bridge: sends a Codex `ResponsesApiRequest` on the given wire and

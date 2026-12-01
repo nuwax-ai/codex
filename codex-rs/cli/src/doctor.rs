@@ -59,6 +59,7 @@ use codex_login::default_client::create_client_without_request_logging;
 use codex_login::default_client::default_headers;
 use codex_login::load_auth_dot_json;
 use codex_model_provider::create_model_provider;
+use codex_model_provider_info::WireApi;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::protocol::AskForApproval;
 use codex_terminal_detection::Multiplexer;
@@ -201,7 +202,7 @@ pub struct DoctorCommand {
     ///
     /// The feedback attachment is produced by an internal subprocess and must
     /// stay local; it cannot be combined with the explicit network modes.
-    #[arg(long, hide = true, default_value_t = false, conflicts_with_all = ["network_only", "check_updates"])]
+    #[arg(long, hide = true, default_value_t = false, conflicts_with_all = ["network_only", "check_updates", "probe"])]
     feedback: bool,
 
     /// Only show grouped check rows and the final count summary.
@@ -2843,6 +2844,7 @@ fn provider_reachability_plan(config: &Config) -> ReachabilityPlan {
         query_params.as_ref(),
         config.model_provider.is_amazon_bedrock(),
         &config.chatgpt_base_url,
+        config.model_provider.wire_api,
     );
     plan.http_client_factory = config.http_client_factory();
     plan
@@ -2891,6 +2893,7 @@ fn provider_reachability_plan_from_parts(
     provider_query_params: Option<&HashMap<String, String>>,
     is_amazon_bedrock: bool,
     chatgpt_base_url: &str,
+    wire_api: WireApi,
 ) -> ReachabilityPlan {
     let provider_route_probe_url = provider_base_url
         .or_else(|| {
@@ -2900,27 +2903,41 @@ fn provider_reachability_plan_from_parts(
             should_probe_models_route(provider_name, url, is_amazon_bedrock)
                 .then(|| provider_url_for_path(url, "models", provider_query_params))
         });
+    // Probe the path the configured wire actually uses. Probing `/responses` on a
+    // Chat gateway reports a 404 as "unreachable", which is how a healthy
+    // internal gateway got diagnosed as down.
+    let inference_path = match wire_api {
+        WireApi::Responses => "responses",
+        WireApi::Chat => "chat/completions",
+        WireApi::Anthropic => "messages",
+    };
     let endpoints = match (mode, provider_base_url) {
         (ProviderAuthReachabilityMode::ApiKey, _) | (_, Some(_)) => vec![ReachabilityEndpoint {
             label: format!("{provider_id} API"),
             url: provider_url_for_path(
                 provider_base_url.unwrap_or("https://api.openai.com/v1"),
-                "responses",
+                inference_path,
                 provider_query_params,
             ),
             required: true,
             route_probe_url: provider_route_probe_url,
         }],
-        (ProviderAuthReachabilityMode::Chatgpt, None) => vec![ReachabilityEndpoint {
-            label: "ChatGPT".to_string(),
-            url: provider_url_for_path(
-                chatgpt_base_url,
-                "nuwax-harness/responses",
-                provider_query_params,
-            ),
-            required: true,
-            route_probe_url: None,
-        }],
+        // Only the built-in OpenAI provider has a knowable public target. A
+        // custom gateway that merely inherits `requires_openai_auth` has no base
+        // URL, so probing ChatGPT would be a guess at someone else's service.
+        (ProviderAuthReachabilityMode::Chatgpt, None) if provider_id == "openai" => {
+            vec![ReachabilityEndpoint {
+                label: "ChatGPT".to_string(),
+                url: provider_url_for_path(
+                    chatgpt_base_url,
+                    "nuwax-harness/responses",
+                    provider_query_params,
+                ),
+                required: true,
+                route_probe_url: None,
+            }]
+        }
+        (ProviderAuthReachabilityMode::Chatgpt, None) => Vec::new(),
         (ProviderAuthReachabilityMode::NotRequired, None) => Vec::new(),
     };
     ReachabilityPlan {
@@ -2964,11 +2981,32 @@ fn provider_url_for_path(
     url
 }
 
+/// Renders a probe URL for the report without echoing credentials.
+///
+/// Fork (2026-12-02): the URL is operator input and may carry `?api_key=…` or
+/// userinfo. Doctor output is saved to files and attached to feedback, so the
+/// query and any userinfo are redacted rather than printed verbatim.
+fn probe_url_label(url: &url::Url) -> String {
+    let host = url.host_str().unwrap_or("<unknown>");
+    let port = url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    let path = url.path();
+    let query = if url.query().is_some() {
+        "?<redacted>"
+    } else {
+        ""
+    };
+    format!("{}://{host}{port}{path}{query}", url.scheme())
+}
+
 /// Probes one operator-supplied URL. Local configuration is not consulted, so
 /// this works even when config loading failed.
 async fn probe_explicit_url(raw: &str) -> DoctorCheck {
     let url = raw.trim();
     let parsed = url::Url::parse(url);
+    let label = parsed.as_ref().ok().map(probe_url_label);
     let check = |status: CheckStatus, summary: String| {
         DoctorCheck::new("network.probe", "network", status, summary)
     };
@@ -2992,18 +3030,25 @@ async fn probe_explicit_url(raw: &str) -> DoctorCheck {
         ),
         ClientRouteClass::Api,
     );
+    // Report the redacted label, never the raw input: doctor output is written to
+    // files and attached to feedback reports.
+    let shown = label.unwrap_or_else(|| probe_url_label(&parsed));
     match network::probe_status(&client, url, Method::HEAD, default_headers()).await {
         Ok(status) => {
-            let mut details = vec![format!("probe target: {url}")];
+            let mut details = vec![format!("probe target: {shown}")];
             if let Some(host) = parsed.host_str() {
                 details.push(format!("origin: {host}"));
             }
             if (300..400).contains(&status) {
                 details.push("redirect: not followed (3xx returned as-is)".to_string());
             }
-            check(CheckStatus::Ok, format!("{url} reachable (HTTP {status})")).details(details)
+            check(
+                CheckStatus::Ok,
+                format!("{shown} reachable (HTTP {status})"),
+            )
+            .details(details)
         }
-        Err(err) => check(CheckStatus::Fail, format!("{url} unreachable: {err}"))
+        Err(err) => check(CheckStatus::Fail, format!("{shown} unreachable: {err}"))
             .remediation("Check DNS, the URL, and whether the runtime allows egress to this host."),
     }
 }
@@ -4161,6 +4206,7 @@ mod tests {
                 /*provider_query_params*/ None,
                 /*is_amazon_bedrock*/ false,
                 "https://chatgpt.com/backend-api/",
+                WireApi::Responses,
             ),
             ReachabilityPlan {
                 description: "provider auth".to_string(),
@@ -4192,6 +4238,7 @@ mod tests {
                     Some(&query_params),
                     /*is_amazon_bedrock*/ false,
                     "https://chatgpt.com/backend-api/",
+                    WireApi::Responses,
                 ),
                 ReachabilityPlan {
                     description: description.to_string(),
@@ -4223,6 +4270,7 @@ mod tests {
             /*provider_query_params*/ None,
             /*is_amazon_bedrock*/ true,
             "https://chatgpt.com/backend-api/",
+            WireApi::Responses,
         );
 
         assert_eq!(plan.endpoints[0].route_probe_url, None);
@@ -4238,6 +4286,7 @@ mod tests {
             /*provider_query_params*/ None,
             /*is_amazon_bedrock*/ false,
             "https://chatgpt.com/backend-api/",
+            WireApi::Responses,
         );
 
         assert_eq!(
@@ -4249,6 +4298,42 @@ mod tests {
                 route_probe_url: Some("https://api.openai.com/v1/models".to_string()),
             }]
         );
+    }
+
+    /// 探测 URL 里的凭据不能进报告：doctor 输出会落盘并随反馈附件上传。
+    #[test]
+    fn probe_url_label_redacts_query_and_userinfo() {
+        let url =
+            url::Url::parse("https://user:pw@gateway.internal:8443/v1/models?api_key=SECRET&x=1")
+                .expect("parses");
+        let label = probe_url_label(&url);
+        assert_eq!(label, "https://gateway.internal:8443/v1/models?<redacted>");
+        for leaked in ["SECRET", "pw", "api_key", "x=1"] {
+            assert!(!label.contains(leaked), "{leaked} leaked: {label}");
+        }
+    }
+
+    #[test]
+    fn probe_url_label_keeps_path_without_query() {
+        let url = url::Url::parse("http://127.0.0.1:8080/v1/models").expect("parses");
+        assert_eq!(probe_url_label(&url), "http://127.0.0.1:8080/v1/models");
+    }
+
+    /// 内部反馈附件绝不能联网：`--feedback` 与所有联网参数互斥。
+    #[test]
+    fn feedback_cannot_combine_with_network_modes() {
+        use clap::Parser;
+        for args in [
+            vec!["doctor", "--feedback", "--probe", "http://127.0.0.1/x"],
+            vec!["doctor", "--feedback", "--network-only"],
+            vec!["doctor", "--feedback", "--check-updates"],
+        ] {
+            assert!(
+                DoctorCommand::try_parse_from(args.clone()).is_err(),
+                "should reject: {args:?}"
+            );
+        }
+        assert!(DoctorCommand::try_parse_from(["doctor", "--feedback"]).is_ok());
     }
 
     /// 坏配置不再构造默认公网探测计划：整个 `default_reachability_plan` 已删除，
@@ -4300,6 +4385,7 @@ mod tests {
             /*provider_query_params*/ None,
             /*is_amazon_bedrock*/ false,
             "https://chatgpt.com/backend-api/",
+            WireApi::Responses,
         );
 
         let check = provider_reachability_check(plan).await;
@@ -4341,6 +4427,7 @@ mod tests {
             /*provider_query_params*/ None,
             /*is_amazon_bedrock*/ false,
             "https://chatgpt.com/backend-api/",
+            WireApi::Responses,
         );
 
         let check = provider_reachability_check(plan).await;

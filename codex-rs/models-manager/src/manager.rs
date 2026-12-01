@@ -1270,57 +1270,6 @@ mod overlay_precedence_tests {
         );
     }
 
-    /// 技能开关与档位必须来自同一份会话快照：此前技能开关读会话 overlay、
-    /// Rig 门卫读进程全局值，同一个请求可能混用两版 `models.d`。
-    #[test]
-    fn session_overlay_narrows_effort_and_skills_together() {
-        use crate::vendor_catalog::EffortTable;
-
-        let mut info = crate::model_info::model_info_from_slug("overlay-model");
-        let mut overlay = Overlay::default();
-        overlay.effort.insert(
-            "overlay-model".to_string(),
-            EffortTable {
-                levels: vec!["low".to_string()],
-                default: None,
-            },
-        );
-        overlay.defaults.include_skills_usage_instructions = Some(true);
-        let config = super::ModelsManagerConfig {
-            user_overlay: Some(overlay),
-            model_provider_id: Some("my-gateway".to_string()),
-            ..Default::default()
-        };
-
-        super::apply_user_overlay(&mut info, &config);
-
-        assert!(info.include_skills_usage_instructions);
-        assert_eq!(
-            info.supported_reasoning_levels
-                .iter()
-                .map(|preset| preset.effort.to_string())
-                .collect::<Vec<_>>(),
-            vec!["low".to_string()]
-        );
-    }
-
-    /// 未配置 `[effort]` 时不改动目录自带的档位表。
-    #[test]
-    fn absent_effort_entry_keeps_catalog_levels() {
-        let mut info = crate::model_info::model_info_from_slug("overlay-model");
-        let before = info.supported_reasoning_levels.clone();
-        let mut overlay = Overlay::default();
-        overlay.defaults.include_skills_usage_instructions = Some(true);
-        let config = super::ModelsManagerConfig {
-            user_overlay: Some(overlay),
-            ..Default::default()
-        };
-
-        super::apply_user_overlay(&mut info, &config);
-
-        assert_eq!(info.supported_reasoning_levels, before);
-    }
-
     /// No configuration leaves the catalog value untouched.
     #[test]
     fn unset_overlay_returns_none() {

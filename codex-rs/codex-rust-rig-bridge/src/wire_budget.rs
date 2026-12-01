@@ -12,8 +12,6 @@ pub(crate) struct RigCallContext {
     pub(crate) auth_domain: Option<String>,
     pub(crate) auth_domain_kind: Option<String>,
     pub(crate) context_window_tokens: Option<i64>,
-    /// Session-scoped tier names for this model (see `ModelBridgeOptions`).
-    pub(crate) effort_tiers: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

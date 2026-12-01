@@ -1,3 +1,4 @@
+use codex_model_provider_info::WireApi;
 use pretty_assertions::assert_eq;
 use wiremock::Mock;
 use wiremock::MockServer;
@@ -24,6 +25,7 @@ async fn provider_reachability_rejects_proxy_authentication_challenges() {
         /*provider_query_params*/ None,
         /*is_amazon_bedrock*/ false,
         &format!("{}/backend-api/", proxy.uri()),
+        WireApi::Responses,
     );
 
     let check = provider_reachability_check(plan).await;

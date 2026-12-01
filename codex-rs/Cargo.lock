@@ -2558,6 +2558,7 @@ dependencies = [
  "codex-mcp",
  "codex-memories-write",
  "codex-model-provider",
+ "codex-model-provider-info",
  "codex-models-manager",
  "codex-multi-env-copy-file",
  "codex-plugin",

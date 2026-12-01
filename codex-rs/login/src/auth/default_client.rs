@@ -252,6 +252,21 @@ pub fn create_client_without_request_logging() -> HttpClient {
     build_default_client(default_http_client_builder().without_request_logging())
 }
 
+/// Sandbox-safe client that returns redirect responses instead of following
+/// them.
+///
+/// Fork (2026-12-02): `doctor --probe <url>` takes an explicit target, so a 3xx
+/// must not silently move the request to an address the operator never named —
+/// which is what the seatbelt branch did while the non-sandbox branch already
+/// refused to follow.
+pub fn create_client_without_redirects_or_request_logging() -> HttpClient {
+    build_default_client(
+        default_http_client_builder()
+            .without_request_logging()
+            .without_redirects(),
+    )
+}
+
 /// Builds the default Codex HTTP client for a concrete outbound route.
 ///
 /// When route-aware proxy handling is disabled, or the client is running inside the Codex
