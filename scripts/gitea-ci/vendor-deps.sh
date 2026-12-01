@@ -56,8 +56,16 @@ python3 - "${out}" "${config}" <<'PY'
 import pathlib, sys
 vendor_dir, config_path = sys.argv[1], sys.argv[2]
 generated = pathlib.Path(vendor_dir, "config.generated.toml")
-text = generated.read_text() if generated.exists() else (
-    '[source.crates-io]\nreplace-with = "vendored-sources"\n')
+if not generated.exists():
+    # Falling back to a crates-io-only config silently drops every `git` source
+    # redirect, so the next build tries to clone them (rusty_v8 and its ~20
+    # submodules) instead of using the vendored copy. Refuse instead.
+    raise SystemExit(
+        "error: {} is missing; refusing to write a config without the git source "
+        "redirects. Re-run `cargo vendor` (or scripts/gitea-ci/sync-vendor.sh) "
+        "for this Cargo.lock first.".format(generated)
+    )
+text = generated.read_text()
 # Drop any previous directory block; rewrite it for this host.
 text = text.split("[source.vendored-sources]")[0].rstrip()
 text += f'\n\n[source.vendored-sources]\ndirectory = "{vendor_dir}"\n'
