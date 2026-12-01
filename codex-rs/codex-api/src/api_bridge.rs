@@ -166,10 +166,12 @@ fn provider_error_message(body_text: &str, headers: Option<&HeaderMap>) -> Optio
                     })
                 })
         });
+    // `trimmed` already had a BOM stripped above; a body that still starts with
+    // one of these is JSON that failed to parse (e.g. cut in half by rig).
     let json_shaped = matches!(
         trimmed.as_bytes().first(),
         Some(b'{') | Some(b'[') | Some(b'"')
-    ) || trimmed.starts_with('\u{FEFF}');
+    );
     if declared_json || truncated || json_shaped {
         return None;
     }
