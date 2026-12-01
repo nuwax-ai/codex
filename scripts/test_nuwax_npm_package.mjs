@@ -132,10 +132,17 @@ test("maps all seven release targets and rejects unsupported architectures", () 
   assert.deepEqual(runtime.requiredBundleFiles("win32"), ["nuwax-harness.exe", "codex-code-mode-host.exe", "codex-windows-sandbox-setup.exe", "codex-command-runner.exe"]);
 });
 
-test("fresh new command downloads the unchanged archive name and launches the renamed binary with its host", async () => {
+// Fork (2026-12-01): the archive is fetched during installation, never by a
+// normal command. A missing bundle must fail fast without any outbound request.
+test("postinstall downloads the unchanged archive name; launchers then reuse it", async () => {
   await bundle();
   const directory = await home();
   const start = requests.length;
+  const install = await invoke("postinstall.js", directory);
+  assert.equal(install.code, 0, install.stderr);
+  assert.match(install.stderr, /ready at/);
+  assert.deepEqual(requests.slice(start), [`/nuwax-codex/v${metadata.version}/nuwax-codex-${metadata.version}-aarch64-apple-darwin.tar.gz`]);
+
   const result = await invoke("nuwax-harness.js", directory);
   assert.equal(result.code, 0, result.stderr);
   const receipt = JSON.parse(result.stdout);
@@ -144,11 +151,22 @@ test("fresh new command downloads the unchanged archive name and launches the re
   assert.equal(receipt.source, "npm_nuwax");
   assert.equal(receipt.host, "fixture-host");
   assert.equal(receipt.hostStatus, 0);
-  assert.deepEqual(requests.slice(start), [`/nuwax-codex/v${metadata.version}/nuwax-codex-${metadata.version}-aarch64-apple-darwin.tar.gz`]);
   const oldAlias = await invoke("nuwax-codex.js", directory);
   assert.equal(oldAlias.code, 0, oldAlias.stderr);
   assert.equal(JSON.parse(oldAlias.stdout).binary, receipt.binary);
-  assert.equal(requests.length, start + 1, "old command reuses the complete new cache");
+  assert.equal(requests.length, start + 1, "launchers must not fetch: only postinstall did");
+});
+
+test("a launcher with no installed bundle fails fast without any network request", async () => {
+  await bundle();
+  const directory = await home();
+  const start = requests.length;
+  const result = await invoke("nuwax-harness.js", directory);
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, "", "must not run a missing binary");
+  assert.match(result.stderr, /incomplete/);
+  assert.match(result.stderr, /npm rebuild -g @nuwax-ai\/nuwax-harness/);
+  assert.equal(requests.length, start, "a normal command must not reach the CDN");
 });
 
 test("postinstall and launcher share a complete bundle and forward native exit status", async () => {
@@ -164,7 +182,7 @@ test("postinstall and launcher share a complete bundle and forward native exit s
   assert.equal(requests.length, start + 1);
 });
 
-test("both entry points reject a cache with only the main binary when download fails", async () => {
+test("an incomplete cache is never executed and the launcher stays offline", async () => {
   const directory = await home();
   await mkdir(cache(directory), { recursive: true });
   await writeFile(join(cache(directory), "nuwax-harness"), "#!/bin/sh\necho WRONG-PARTIAL-CACHE\n");
@@ -175,31 +193,38 @@ test("both entry points reject a cache with only the main binary when download f
   assert.equal(install.code, 0, "postinstall failure stays recoverable");
   assert.doesNotMatch(install.stderr, /ready at/);
   assert.match(install.stderr, /HTTP 503/);
+  assert.equal(requests.length, start + 1, "only postinstall attempted a download");
   const run = await invoke("nuwax-harness.js", directory);
   assert.equal(run.code, 1);
   assert.equal(run.stdout, "", "incomplete cache executable must never run");
-  assert.equal(requests.length, start + 2);
+  assert.match(run.stderr, /incomplete/);
+  assert.equal(requests.length, start + 1, "launcher must not retry the download");
 });
 
-test("a later valid download repairs an incomplete cache as a whole", async () => {
+test("a later postinstall repairs an incomplete cache as a whole", async () => {
   await bundle();
   const directory = await home();
   await mkdir(cache(directory), { recursive: true });
   await writeFile(join(cache(directory), "nuwax-harness"), "partial");
+  const install = await invoke("postinstall.js", directory);
+  assert.equal(install.code, 0, install.stderr);
   const result = await invoke("nuwax-codex.js", directory);
   assert.equal(result.code, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).host, "fixture-host");
   assert.equal((await readdir(dirname(cache(directory)))).filter((name) => name.includes(".stage-")).length, 0);
 });
 
-test("concurrent repairs serialize publication and both launch the same complete winner", async () => {
+// Two installers racing on the same cache must still publish exactly one
+// complete bundle. Repair now happens in postinstall, so the racers are
+// installers — a launcher never participates in publication.
+test("concurrent postinstalls serialize publication and leave one complete winner", async () => {
   await bundle();
   const directory = await home();
   await mkdir(cache(directory), { recursive: true });
   await writeFile(join(cache(directory), "nuwax-harness"), "incomplete-cache");
   const lock = `${cache(directory)}.publish-lock`;
   await mkdir(lock);
-  const pending = [invoke("nuwax-harness.js", directory), invoke("nuwax-codex.js", directory)];
+  const pending = [invoke("postinstall.js", directory), invoke("postinstall.js", directory)];
   let preparationError;
   try {
     // Hold our own lock until both real installers have extracted their bundles.
@@ -228,11 +253,18 @@ test("concurrent repairs serialize publication and both launch the same complete
   if (preparationError) throw preparationError;
   for (const result of results) {
     assert.equal(result.code, 0, result.stderr);
-    const receipt = JSON.parse(result.stdout);
+  }
+  // The published cache is complete and both launchers run it without fetching.
+  const before = requests.length;
+  for (const command of ["nuwax-harness.js", "nuwax-codex.js"]) {
+    const run = await invoke(command, directory);
+    assert.equal(run.code, 0, run.stderr);
+    const receipt = JSON.parse(run.stdout);
     assert.equal(receipt.binary, join(cache(directory), "nuwax-harness"));
     assert.equal(receipt.hostStatus, 0);
     assert.equal(receipt.host, "fixture-host");
   }
+  assert.equal(requests.length, before, "launchers must not fetch after installation");
   assert.deepEqual((await readdir(cache(directory))).sort(), runtime.requiredBundleFiles("darwin").sort());
   assert.deepEqual(await readdir(dirname(cache(directory))), ["aarch64-apple-darwin"]);
 });

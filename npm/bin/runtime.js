@@ -158,7 +158,37 @@ function cacheRoot() {
   return override;
 }
 
+/**
+ * Resolves the installed native bundle for a normal command.
+ *
+ * Fork (2026-12-01): this no longer downloads. Launching the CLI is not an
+ * approved egress point — an internal-gateway deployment must not reach the OSS
+ * CDN because a cache entry is missing or incomplete. Downloads happen in
+ * `installBundle`, which only `postinstall` calls.
+ */
 export async function ensureBinary() {
+  const target = getTargetTriple();
+  const directory = join(cacheRoot(), VERSION, target);
+  const binaryPath = join(directory, requiredBundleFiles()[0]);
+  const missing = missingBundleFiles(directory);
+  if (missing.length === 0) return binaryPath;
+  throw new Error(
+    `native bundle for ${VERSION} ${target} is incomplete` +
+      (missing.length > 0 ? ` (missing ${missing.join(", ")})` : "") +
+      `; cache: ${directory}. Reinstall or rebuild it without launching the CLI, e.g. ` +
+      `\`npm rebuild -g @nuwax-ai/nuwax-harness\` (online) or place the recovered ` +
+      `${VERSION} ${target} archive in that directory (offline).`,
+  );
+}
+
+/**
+ * Downloads and installs the native bundle for this platform.
+ *
+ * Called by `postinstall` only: installation is the single approved point for
+ * fetching the archive.
+ */
+export async function installBundle() {
+
   const target = getTargetTriple();
   const directory = join(cacheRoot(), VERSION, target);
   const binaryPath = join(directory, requiredBundleFiles()[0]);
