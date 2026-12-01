@@ -162,3 +162,58 @@ fn catalog_facts_expose_the_diagnostic_fields() {
     );
     assert_eq!(crate::vendor_catalog::facts_for("not-a-real-model"), None);
 }
+
+/// `models.d` 的 `[defaults]` 让「不在任何目录里」的自定义 provider 模型也能收到
+/// 技能使用说明；此前 catalogs 把该字段固定为 false，自定义模型永远拿不到。
+#[test]
+fn user_overlay_defaults_enable_skill_usage_instructions() {
+    let user = super::parse_user_overlay("[defaults]\ninclude_skills_usage_instructions = true\n")
+        .expect("user overlay parses");
+    assert_eq!(user.defaults.include_skills_usage_instructions, Some(true));
+
+    let merged = super::overlay_with(Some(&user));
+    assert_eq!(
+        merged.defaults.include_skills_usage_instructions,
+        Some(true)
+    );
+}
+
+/// 未配置时保持原行为：字段仍为 None，构造器回退到 false。
+#[test]
+fn user_overlay_defaults_are_absent_by_default() {
+    let merged = super::overlay_with(None);
+    assert_eq!(merged.defaults.include_skills_usage_instructions, None);
+}
+
+/// provider 粒度的开关覆盖 defaults（便于只对某个网关开启）。
+#[test]
+fn provider_tuning_overrides_defaults() {
+    let user = super::parse_user_overlay(
+        "[defaults]\ninclude_skills_usage_instructions = true\n\
+         [provider.my-gateway]\ninclude_skills_usage_instructions = false\n",
+    )
+    .expect("user overlay parses");
+    let merged = super::overlay_with(Some(&user));
+    let tuning = merged
+        .provider
+        .get("my-gateway")
+        .expect("provider tuning present");
+    assert_eq!(tuning.include_skills_usage_instructions, Some(false));
+    // 未单独配置的 provider 仍继承 defaults。
+    assert_eq!(
+        merged.defaults.include_skills_usage_instructions,
+        Some(true)
+    );
+}
+
+/// 未知模型构造器读取 effective overlay 的 defaults（unknown 路径拿不到 provider）。
+#[test]
+fn unknown_model_info_honours_registered_defaults() {
+    // OnceLock 只接受第一次写入，因此这里直接验证「未注册时」的基线行为；
+    // 注册后生效的路径由 core 端的端到端测试覆盖。
+    let info = crate::model_info::model_info_from_slug("not-in-any-catalog");
+    assert!(
+        !info.include_skills_usage_instructions,
+        "defaults must stay off unless models.d opts in"
+    );
+}

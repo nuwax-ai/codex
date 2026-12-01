@@ -4592,6 +4592,11 @@ impl Config {
         let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
         let model_catalog = load_model_catalog(cfg.model_catalog_json.clone())?;
         let user_overlay = load_user_models_overlay(&codex_home)?;
+        // Fork (2026-12-01): publish the models.d overlay so model lookups that
+        // run outside this Config (vendor/unknown model construction, effort
+        // tables) actually see it — previously it was parsed and stored but
+        // never consulted, leaving `models.d` without effect.
+        codex_models_manager::vendor_catalog::set_user_overlay(user_overlay.clone());
 
         let log_dir = cfg
             .log_dir

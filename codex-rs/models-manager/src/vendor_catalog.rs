@@ -52,6 +52,22 @@ pub struct Overlay {
     pub alias: BTreeMap<String, Alias>,
     #[serde(default)]
     pub provider: BTreeMap<String, ProviderTuning>,
+    /// Defaults applied to every model that the overlay reaches, used for
+    /// models that no catalog describes (no slug/provider pair to key on).
+    #[serde(default)]
+    pub defaults: ModelDefaults,
+}
+
+/// Model-wide defaults settable from `models.d` without replacing the whole
+/// `ModelInfo` (which would also swap capability fields such as the tool face).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ModelDefaults {
+    /// Inject the skill usage instructions (trigger rules, progressive
+    /// disclosure, "read SKILL.md completely") into the skills catalog prompt.
+    /// Catalogs leave this off for models whose remote model entry does not
+    /// opt in, which never happens for custom providers — hence this switch.
+    #[serde(default)]
+    pub include_skills_usage_instructions: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -70,6 +86,9 @@ pub struct Alias {
 pub struct ProviderTuning {
     #[serde(default)]
     pub effective_context_window_percent: Option<i64>,
+    /// Provider-level override of `ModelDefaults::include_skills_usage_instructions`.
+    #[serde(default)]
+    pub include_skills_usage_instructions: Option<bool>,
 }
 
 /// The committed overlay.
@@ -108,6 +127,7 @@ impl Overlay {
             effort: lower(&self.effort),
             alias: lower_alias(&self.alias),
             provider: lower_provider(&self.provider),
+            defaults: self.defaults.clone(),
         }
     }
 
@@ -142,11 +162,19 @@ impl Overlay {
                         base.effective_context_window_percent =
                             tuning.effective_context_window_percent;
                     }
+                    if tuning.include_skills_usage_instructions.is_some() {
+                        base.include_skills_usage_instructions =
+                            tuning.include_skills_usage_instructions;
+                    }
                 }
                 None => {
                     merged.provider.insert(provider.clone(), tuning.clone());
                 }
             }
+        }
+        if overlay.defaults.include_skills_usage_instructions.is_some() {
+            merged.defaults.include_skills_usage_instructions =
+                overlay.defaults.include_skills_usage_instructions;
         }
         merged
     }
@@ -166,6 +194,26 @@ pub(crate) fn overlay_with(user: Option<&Overlay>) -> Overlay {
         Some(user) => overlay().merged_with(user),
         None => overlay().clone(),
     }
+}
+
+/// The `$CODEX_HOME/models.d/*.toml` overlay registered at startup.
+///
+/// Fork (2026-12-01): the parsed user overlay used to be stored on `Config`
+/// but no consumer ever passed it down — every lookup called `overlay()` (the
+/// committed one) or `resolve_with(.., None)`, so `models.d` documents had no
+/// effect on model metadata. Registering it here lets every existing lookup
+/// pick it up without threading a new parameter through model construction.
+static USER_OVERLAY: OnceLock<Option<Overlay>> = OnceLock::new();
+
+/// Registers the startup user overlay. Later calls are ignored: the overlay is
+/// read from process-start config, matching how the committed overlay behaves.
+pub fn set_user_overlay(overlay: Option<Overlay>) {
+    let _ = USER_OVERLAY.set(overlay);
+}
+
+/// The effective overlay: committed ⊕ registered user document.
+pub(crate) fn effective_overlay() -> Overlay {
+    overlay_with(USER_OVERLAY.get().and_then(Option::as_ref))
 }
 
 /// The effective effort-tier table for a model slug, after merging the
@@ -417,9 +465,10 @@ pub(crate) fn resolve_with(slug: &str, user: Option<&Overlay>) -> Option<VendorM
     Some(winner.clone())
 }
 
-/// Resolves with the committed overlay alone.
+/// Resolves with the committed overlay merged with the registered user overlay.
 pub fn resolve(slug: &str) -> Option<VendorModel> {
-    resolve_with(slug, None)
+    let user = USER_OVERLAY.get().and_then(Option::as_ref);
+    resolve_with(slug, user)
 }
 
 /// The output cap the bundled catalog states for `slug` (`limit.output`).
@@ -455,12 +504,18 @@ mod tests;
 /// as a known model, and the fork's window policy takes explicit overrides in
 /// full (see `model_info::with_config_overrides`).
 pub fn vendor_model_info(entry: &VendorModel) -> CatalogModel {
-    let overlay = overlay();
+    let overlay = effective_overlay();
     let percent = overlay
         .provider
         .get(&entry.provider)
         .and_then(|tuning| tuning.effective_context_window_percent)
         .unwrap_or(95);
+    let include_skills_usage_instructions = overlay
+        .provider
+        .get(&entry.provider)
+        .and_then(|tuning| tuning.include_skills_usage_instructions)
+        .or(overlay.defaults.include_skills_usage_instructions)
+        .unwrap_or(false);
     let input_modalities = entry
         .modalities
         .iter()
@@ -496,7 +551,7 @@ pub fn vendor_model_info(entry: &VendorModel) -> CatalogModel {
         availability_nux: None,
         upgrade: None,
         model_messages: Some(crate::model_info::local_model_messages(&entry.slug)),
-        include_skills_usage_instructions: false,
+        include_skills_usage_instructions,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,
         supports_reasoning_summary_parameter: true,

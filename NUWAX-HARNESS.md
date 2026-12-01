@@ -819,7 +819,45 @@ Unix 系统策略优先读取 `/etc/nuwax-harness/requirements.toml`。读取时
 
 `~/.nuwax-harness/models.d/*.toml`：每个文件声明一个自定义模型（slug 匹配后逐字段
 深合并），用于给目录里查不到的模型补窗口/档位/能力声明。文件解析失败会 fail-fast
-点名文件。
+点名文件；多个文件按文件名排序合并。
+
+支持四类表：
+
+| 表 | 字段 | 作用 |
+|---|---|---|
+| `[effort.<slug>]` | `levels` / `default` | 推理档位 |
+| `[alias.<slug>]` | `provider` | 把 slug 固定到某个 provider |
+| `[provider.<名称>]` | `effective_context_window_percent`、`include_skills_usage_instructions` | provider 级调优 |
+| `[defaults]` | `include_skills_usage_instructions` | 全局默认 |
+
+#### 开启技能使用说明
+
+默认**关闭**：模型只拿到技能名 + 描述 + 短路径，没有「何时该用、必须完整读
+`SKILL.md`」的指引，也拿不到 `skills.*` 工具，只能自己用 shell 去读。这对国产模型
+（自定义 provider）尤其明显——内置目录里只有 `gpt-5.5` 等官方条目显式开了该开关。
+
+开启方式：
+
+```toml
+# ~/.nuwax-harness/models.d/skills.toml
+[defaults]
+include_skills_usage_instructions = true
+```
+
+只对某个网关开启（其余 provider 不受影响）：
+
+```toml
+[provider.my-gateway]
+include_skills_usage_instructions = true
+```
+
+生效后系统提示会多出 `### How to use skills` 段（Trigger rules、渐进披露、references
+挑选、scripts 优先复用、**不得把读技能委托给子 agent**），每轮约 +2.5 KB 提示。
+**不影响工具集**（对比 `model_catalog_json` 整体替换 `ModelInfo` 会连带丢掉
+`multi_agent_*` 等能力字段）。
+
+> 注意：显式点名（`$技能名` 或纯文本）本来就会注入 `SKILL.md` 正文，不依赖该开关；
+> 该开关补的是**隐式选择**（任务匹配描述时该不该用）与**读取方式**指引。
 
 ### 8.5 Hooks：项目 hook 随项目受信
 

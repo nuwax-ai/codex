@@ -247,6 +247,12 @@ pub fn model_info_from_slug_with_context_window(
     slug: &str,
     context_window: Option<i64>,
 ) -> ModelInfo {
+    // Fork (2026-12-01): models.d 的 [defaults] 可让「不在任何目录里」的自定义
+    // provider 模型也收到技能使用说明（见 FORK.md "技能使用说明"）。
+    let include_skills_usage_instructions = crate::vendor_catalog::effective_overlay()
+        .defaults
+        .include_skills_usage_instructions
+        .unwrap_or(false);
     // Fork (2026-11-19): 去重必须按"实际告警"登记，不能先登记再判断。
     // 否则 provider A 配了窗口（只写 debug）会把同名 slug 登记掉，后来
     // 未配窗口的 provider B 就再也不会 WARN。debug 与 warn 各自去重。
@@ -288,7 +294,7 @@ pub fn model_info_from_slug_with_context_window(
         availability_nux: None,
         upgrade: None,
         model_messages: Some(local_model_messages(slug)),
-        include_skills_usage_instructions: false,
+        include_skills_usage_instructions,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,
         supports_reasoning_summary_parameter: true,
