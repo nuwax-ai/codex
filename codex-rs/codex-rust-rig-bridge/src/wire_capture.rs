@@ -194,7 +194,132 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(path)
+    builder.create(path)?;
+    // Windows has no mode bits: a new directory inherits the ACL of its parent,
+    // which on a typical profile grants `Users` / `Authenticated Users` read
+    // access. Captures carry prompts and provider credentials, so the inherited
+    // ACEs are replaced with a DACL that grants only the current user (review
+    // 2026-12-01). On failure the directory is removed rather than left readable.
+    #[cfg(windows)]
+    {
+        if let Err(error) = restrict_to_current_user(path) {
+            let _ = std::fs::remove_dir(path);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Replaces a directory's DACL with a single access-granted ACE for the current
+/// user. Protected so the directory stops inheriting permissive ACEs from its
+/// parent.
+#[cfg(windows)]
+fn restrict_to_current_user(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
+        GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
+        TRUSTEE_W,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, GetTokenInformation, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
+        TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+    fn check(ok: bool, what: &str) -> std::io::Result<()> {
+        if ok {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+                .map_err(|error| std::io::Error::new(error.kind(), format!("{what}: {error}")))
+        }
+    }
+    unsafe fn free(ptr: *mut core::ffi::c_void) {
+        if !ptr.is_null() {
+            // SAFETY: `ptr` came from a Win32 `LocalAlloc`-backed out-parameter
+            // that its caller no longer needs.
+            unsafe { LocalFree(ptr as HLOCAL) };
+        }
+    }
+
+    // SAFETY: every call below follows its documented contract: handles come
+    // from `GetCurrentProcess` and are closed on every path, buffers are sized
+    // from the length Win32 reports, and out-pointers are freed with LocalFree.
+    unsafe {
+        let user_sid = {
+            let mut token: HANDLE = std::ptr::null_mut();
+            check(
+                windows_sys::Win32::System::Threading::OpenProcessToken(
+                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                    TOKEN_QUERY,
+                    &mut token,
+                ) != 0,
+                "OpenProcessToken",
+            )?;
+            let mut len = 0u32;
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+            let mut buffer = vec![0u8; len.max(24) as usize];
+            let ok = GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                len,
+                &mut len,
+            ) != 0;
+            windows_sys::Win32::Foundation::CloseHandle(token);
+            check(ok, "GetTokenInformation")?;
+            (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid
+        };
+
+        let mut existing: *mut ACL = std::ptr::null_mut();
+        check(
+            GetNamedSecurityInfoW(
+                wide(path).as_ptr(),
+                SE_FILE_OBJECT,
+                PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut existing,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) == 0,
+            "GetNamedSecurityInfoW",
+        )?;
+        free(existing as *mut core::ffi::c_void);
+
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: OBJECT_INHERIT_ACE,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_USER,
+                ptstrName: user_sid.cast(),
+            },
+        };
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        check(
+            SetEntriesInAclW(1, &entry, std::ptr::null(), &mut acl) == 0,
+            "SetEntriesInAclW",
+        )?;
+        let status = SetNamedSecurityInfoW(
+            wide(path).as_ptr(),
+            SE_FILE_OBJECT,
+            PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            acl,
+            std::ptr::null_mut(),
+        );
+        free(acl as *mut core::ffi::c_void);
+        check(status == 0, "SetNamedSecurityInfoW")
+    }
 }
 
 /// Creates a new file readable only by its owner.
