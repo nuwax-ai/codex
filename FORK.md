@@ -208,6 +208,35 @@ EOF 缺 `message_stop` 照旧判截断）。验收：
 `chat_wire_cut_before_finish_reason_is_retryable_truncation`（无 finish_reason →
 rig 截断、仍重试）。
 
+### 3.6 Chat 线把 system 收拢成唯一领先消息（2026-12-01）
+
+Chat 线没有顶层 `instructions`/`system` 字段，指令只能占 `messages[].role=system`。
+codex 有两处独立指令来源：`core/src/client.rs` 的 base instructions 与
+`core/src/session/mod.rs` 的 `developer_instructions`（含客户端 `_meta.systemPrompt`
+注入的会话人设）。桥原先逐条翻译成 `Message::System`，于是前缀是两条 system；运行期
+通知（如 `Approved command prefix saved`）还会作为 system 落在对话中间。
+
+严格模板的部署对此零容忍：Qwen3.6-35B-A3B-NVFP4（自建）的 `chat_template` 只要 system
+不在 `messages[0]` 就 `raise_exception('System message must be at the beginning.')`，
+网关回 `400 BadRequestError`，整轮一个 token 都不生成（2026-12-01 16:39 实测）。同日
+13:48 同款模型走 Anthropic 协议正常，因为那边 system 是顶层字段、没有位置概念。
+
+修法：`codex-rust-rig-bridge/src/request_messages.rs::convert_response_items` 在
+`RigProtocol::Chat` 下按历史顺序收集 system/developer 正文，循环结束后合并为唯一一条
+领先 `Message::System`（`\n\n` 连接，空片跳过）。Anthropic 线不变，仍逐条发出并由 rig 的
+`split_system` 提升到顶层 system（rig 0.47 已做，只在协议强制时才改写）。
+
+权衡：中途 system 被提到前缀会改变其生效位置，并使该轮缓存前缀失效；原样发出在严格
+模板下必然整轮 400，故取可用性。合并顺序即历史顺序，同一段历史重放稳定。
+
+不判给 rig：`rig-core` 的 Chat 编码器（`providers/openai/wire/chat.rs`）对
+`Message::System` 是 1:1 透传，`Message` 没有 instructions 语义位，也拿不到部署用的
+模板，合并属调用方职责。实测同一份双 system 请求：阿里云 compatible-mode 回 200、
+自建 Qwen3.6 回 400——合不合法取决于部署模板，不能指望网关兜底。
+
+验收：`request_messages_tests.rs` 四条——前缀合并成单 system 且出网形状为
+`["system","user"]`、中途 system 被提到前缀、Anthropic 保持原位、空片段不产空消息。
+
 ## 4. hosted（服务端）工具翻译（v0.18.8+）
 
 codex 以 Responses 形态声明 hosted 工具（`{"type":"web_search"}`）；官方在

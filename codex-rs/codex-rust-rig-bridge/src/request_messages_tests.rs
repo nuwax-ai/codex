@@ -211,3 +211,114 @@ fn legacy_and_foreign_payloads_do_not_replay_and_create_no_assistant() {
         );
     }
 }
+
+/// Chat 线没有顶层 instructions/system 字段，system 只能占 messages 里的角色。
+/// 严格模板（Qwen 的 chat_template）要求 system 只出现在 messages[0]，否则整轮 400
+/// `System message must be at the beginning.`。回归用例来自 2026-12-01 的真实请求：
+/// `[基础指令][会话人设][user]` 被发成两条 system。
+#[test]
+fn chat_merges_the_instruction_prefix_into_one_leading_system() {
+    let base =
+        "You are the Qwen3.6-35B-A3B-NVFP4 model, running as a coding agent in nuwax-harness";
+    let persona = "## Role\n\nYou are a professional personal assistant **equipped with a powerful computer**";
+    let items = serde_json::from_value::<Vec<ResponseItem>>(json!([
+        {"type":"message", "role":"developer", "content":[{"type":"input_text", "text": base}]},
+        {"type":"message", "role":"developer", "content":[{"type":"input_text", "text": persona}]},
+        {"type":"message", "role":"user", "content":[{"type":"input_text", "text":"你给test4群里发一个你好的消息"}]}
+    ]))
+    .expect("history");
+    let mut replay = Vec::new();
+    let messages = convert_response_items(&items, RigProtocol::Chat, "source", &mut replay)
+        .expect("convert history");
+
+    let systems: Vec<&str> = messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::System { content } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(systems, vec![format!("{base}\n\n{persona}")]);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(matches!(messages[0], Message::System { .. }));
+    assert!(matches!(messages[1], Message::User { .. }));
+
+    // 出网形状：role=system 只出现一次且位于首位。
+    let wire = serde_json::to_value(&messages).expect("serialize");
+    let roles: Vec<&str> = wire
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|message| message.get("role").and_then(Value::as_str))
+        .collect();
+    assert_eq!(roles, vec!["system", "user"]);
+}
+
+/// 运行期通知（如命令授权通过）会作为 developer 项插进对话中间；Chat 线同样收拢到
+/// 领先 system，否则严格模板一样拒绝。
+#[test]
+fn chat_hoists_mid_conversation_system_into_the_leading_one() {
+    let items = serde_json::from_value::<Vec<ResponseItem>>(json!([
+        {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":"base"}]},
+        {"type":"message", "role":"user", "content":[{"type":"input_text", "text":"q1"}]},
+        {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":"Approved command prefix saved"}]},
+        {"type":"message", "role":"user", "content":[{"type":"input_text", "text":"q2"}]}
+    ]))
+    .expect("history");
+    let mut replay = Vec::new();
+    let messages = convert_response_items(&items, RigProtocol::Chat, "source", &mut replay)
+        .expect("convert history");
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    let Some(Message::System { content }) = messages.first() else {
+        panic!("leading system");
+    };
+    assert_eq!(content, "base\n\nApproved command prefix saved");
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| matches!(message, Message::System { .. }))
+            .count(),
+        1
+    );
+}
+
+/// Anthropic 线不变：system 保持历史位置，由 SDK 提升为顶层 system 字段。
+#[test]
+fn anthropic_keeps_system_at_its_history_position() {
+    let items = serde_json::from_value::<Vec<ResponseItem>>(json!([
+        {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":"base"}]},
+        {"type":"message", "role":"user", "content":[{"type":"input_text", "text":"q1"}]},
+        {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":"notice"}]},
+        {"type":"message", "role":"user", "content":[{"type":"input_text", "text":"q2"}]}
+    ]))
+    .expect("history");
+    let mut replay = Vec::new();
+    let messages = convert_response_items(&items, RigProtocol::Anthropic, "source", &mut replay)
+        .expect("convert history");
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    let systems: Vec<&str> = messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::System { content } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(systems, vec!["base", "notice"]);
+    assert!(matches!(messages[0], Message::System { .. }));
+    assert!(matches!(messages[2], Message::System { .. }));
+}
+
+/// 空 system 片段不产生空消息，也不污染合并结果。
+#[test]
+fn chat_drops_empty_system_fragments() {
+    let items = serde_json::from_value::<Vec<ResponseItem>>(json!([
+        {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":""}]},
+        {"type":"message", "role":"user", "content":[{"type":"input_text", "text":"q"}]}
+    ]))
+    .expect("history");
+    let mut replay = Vec::new();
+    let messages = convert_response_items(&items, RigProtocol::Chat, "source", &mut replay)
+        .expect("convert history");
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(matches!(messages[0], Message::User { .. }));
+}

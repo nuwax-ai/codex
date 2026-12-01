@@ -16,6 +16,9 @@ pub(crate) fn convert_response_items(
     websearch_replay: &mut Vec<crate::hosted_replay::ReplayGroup>,
 ) -> Result<Vec<Message>, codex_api::ApiError> {
     let mut messages: Vec<Message> = Vec::new();
+    // Chat 线的 system 正文（见下方 system/developer 分支）先收集，最后收拢成唯一一条领先
+    // system 消息再插入；Anthropic 线仍按历史位置逐条发出，由 SDK 提升到顶层 system。
+    let mut leading_system: Vec<String> = Vec::new();
     // How many assistant rig messages have been emitted so far; persisted
     // web-search pairs attach to the message their call followed (count-1).
     let mut assistant_messages = 0usize;
@@ -166,9 +169,23 @@ pub(crate) fn convert_response_items(
                             _ => return Err(codex_api::ApiError::InvalidRequest { message: "Non-text system/developer content cannot be sent through the Rig bridge".into() }),
                         }
                     }
-                    messages.push(Message::System {
-                        content: text.join("\n"),
-                    });
+                    let joined = text.join("\n");
+                    if protocol == RigProtocol::Chat {
+                        // Chat 线没有顶层 instructions/system 字段，指令只能占用 messages 里的
+                        // system 角色，于是每条 system/developer 历史项都会变成一条 role=system
+                        // 消息。codex 的 `[基础指令][会话人设]` 前缀因此是两条，运行期插入的
+                        // 通知（如 "Approved command prefix saved"）还会落在对话中间。
+                        // 严格模板的模型对此不容忍：Qwen 的 chat_template 只要 system 不在
+                        // messages[0] 就 raise "System message must be at the beginning."，
+                        // 整轮 400 且一个 token 都不生成。这里收拢成唯一一条领先 system，与
+                        // Anthropic 侧 SDK 把中途 system 提升到顶层 system 的行为对齐
+                        // （见 my-docs/rig-protocol-audit-2026-09-27.md §3.3）。
+                        if !joined.is_empty() {
+                            leading_system.push(joined);
+                        }
+                    } else {
+                        messages.push(Message::System { content: joined });
+                    }
                 } else if role == "user" {
                     let parts = convert_user_content(content, protocol)?;
                     if !parts.is_empty() {
@@ -554,6 +571,18 @@ pub(crate) fn convert_response_items(
                     });
             }
         }
+    }
+    // Chat 线：把收集到的 system 正文合并成唯一一条领先 system。顺序按历史出现次序，
+    // 保证同一段历史每次转换得到相同前缀（重复请求、重试、恢复都稳定）。
+    // 代价：中途插入的 system 会被提到前缀，既改变其生效位置，也会让该轮的缓存前缀失效；
+    // 严格模板下原样发出必然整轮 400，所以这里取可用性。
+    if !leading_system.is_empty() {
+        messages.insert(
+            0,
+            Message::System {
+                content: leading_system.join("\n\n"),
+            },
+        );
     }
     for group in websearch_replay {
         for (ordinal, response) in group.responses.iter_mut().enumerate() {
