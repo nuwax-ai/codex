@@ -724,12 +724,14 @@ nuwax-harness；目录内官方模型（gpt-\*）保持上游身份声明。
 
 ### 8.1 Skills（技能）
 
-- **用户技能**：`~/.nuwax-harness/skills/<技能名>/SKILL.md`。一个技能一个目录；
-  SKILL.md 带 frontmatter 元数据（名称/描述），正文是技能指令。
+- **用户技能**可放在 `~/.agents/skills/<技能名>/SKILL.md`，也可放在 Harness 配置根的
+  `skills/<技能名>/SKILL.md`（默认 `~/.nuwax-harness/skills/`）。每个技能一个目录，
+  `SKILL.md` 的 frontmatter 提供名称和描述，正文是技能指令。
 - **内置技能**（`skills/.system/`，如 skill-creator、imagegen）由启动器按指纹自动
   安装/刷新——**手工修改会被覆盖**，自定义一律放 `skills/` 直下自己的子目录。
-- **项目/插件来源**：插件可在 manifest 声明 `./skills` 目录，随插件加载。
-- `config.toml` 可控开关（`[skills]` 表）：
+- **项目技能**放在 `.agents/skills/`，扫描范围见 §8.3。插件可在 manifest 声明
+  `./skills` 目录，随插件加载。
+- 以下是用户级 `config.toml` 的技能配置示例。
 
 ```toml
 [skills]
@@ -803,11 +805,12 @@ Unix 系统策略优先读取 `/etc/nuwax-harness/requirements.toml`。读取时
 
 - **信任**：目录被显式标记 untrusted 时，这些层"加载但禁用"（AGENTS.md 同样跳过）；
   没有信任决策的目录按 fork 新默认加载为 workspace-write（见 FORK.md 2026-11-13）。
-- **能放什么**：任何 config 字段都可在项目层覆盖——`[agents]` 角色、`[skills]`、
-  `[model_providers]`、模型档位等，与用户层按 layer 顺序合并。
-- **skills 无项目级目录自动发现**：项目内技能要么经插件 manifest 的 `./skills`
-  提供，要么在项目 `.codex/config.toml` 的 `[[skills.config]]` 用 `path` 选择器
-  指向项目内路径。
+- **项目配置**可覆盖受支持的字段，并按配置层顺序与用户配置合并。
+- **项目技能自动发现**覆盖当前工作目录及其到项目根之间各级目录的
+  `.agents/skills/<技能名>/SKILL.md`。Harness 也会扫描所选项目配置目录下的
+  `skills/`，即 `.nuwax-harness/skills/` 或兼容的 `.codex/skills/`。
+- **逐技能启停**由用户级 `config.toml` 和会话配置覆盖参数中的 `[[skills.config]]`
+  控制。`name` 或 `path` 选择器匹配已发现的技能，`path` 填 `SKILL.md` 的绝对路径。
 - **AGENTS.md（项目指令）**：从 cwd 沿目录树向上找 `AGENTS.override.md` >
   `AGENTS.md`（可配 `project_doc_fallback_filenames` 追加候选名），与用户级指令
   拼接注入；`project_doc_max_bytes` 限大小。
