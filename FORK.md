@@ -272,7 +272,7 @@ fork 明确每个跨协议字段在三条线（Responses passthrough / Chat / An
 
 | 字段/能力 | Responses passthrough | Chat 桥 | Anthropic 桥 |
 |---|---|---|---|
-| `max_output_tokens` | 请求值 → provider 值 → **模型目录 `limit.output`** → 窗口一半（后两级是 2026-11-23 起的推导顺序，见 §10） | 映射 `max_tokens`（Rig 可按模型转为 `max_completion_tokens`），同样按上面的顺序取上限 | 映射 `max_tokens`；未配置默认 16384 |
+| `max_output_tokens` | 请求值 → provider 值 → **模型目录 `limit.output`** → 窗口一半（后两级是 2026-11-23 起的推导顺序，见 §10）；最终值不足 **32** 时抬到 32 并告警（2026-12-01 起，见 §10） | 映射 `max_tokens`（Rig 可按模型转为 `max_completion_tokens`），同样按上面的顺序取上限 | 映射 `max_tokens`；未配置默认 16384 |
 | `hosted_results_replay` | 不适用（无桥回放） | 不适用 | false 时整体关闭回放（含旧格式） |
 | reasoning effort/summary | 同协议字段保留 | effort 映射 `reasoning_effort`；summary/context 无等价字段，不转发 | 按 Messages 的 thinking/effort 语义映射；不承诺 OpenAI summary/context |
 | structured output | 同协议字段保留 | `response_format.json_schema` 保留 schema/name/strict | `output_config.format` 保留 schema；无 name/strict 等价字段 |
@@ -944,6 +944,13 @@ chatgpt.com/cyber」告警。这是为 OpenAI 自己的后端写的：账号被�
   判定后 4 例转红、OpenAI 两例与同名用例保持通过。
 - 顺带发现：上游自带的桥端到端用例（如 `rig_output_cap.rs`）用的是第三方 provider +
   `"model": "cap-test"`，此前每条都在向事件流里塞这条告警，只是没有断言。
+
+**输出下限 32**（2026-12-01 起）：`wire_output_cap` 在应用窗口裁剪之后，若最终
+`max_output_tokens` 小于 32，抬到 32 并打 `warn`（带 requested/floor 字段）。原因是网关
+对下限的校验是硬拒绝而非截断——DeepSeek 返回 `Invalid 'max_output_tokens': must be
+greater than or equal to 16, got 1.`，一个探测请求或把模型存成 1 的配置会让「能用的模型」
+看起来不可用。32 只是下限，正常配置（4096/8192/384000）不受影响；Chat/Anthropic 共享
+同一个函数，所以三条协议一致。
 
 **provider 级输出预算**（2026-10-01 起）：`model_providers.*.max_output_tokens`
 （正整数）→ 桥线输出 cap（Anthropic `max_tokens` 覆盖默认 16384；Chat 可选，

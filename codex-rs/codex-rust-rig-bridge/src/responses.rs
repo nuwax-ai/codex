@@ -646,11 +646,36 @@ pub(crate) fn wire_output_cap(
     requested: Option<u64>,
     context_window_tokens: Option<i64>,
 ) -> Option<u64> {
-    let Some(window) = context_window_tokens.filter(|window| *window > 0) else {
-        return requested;
+    let capped = match context_window_tokens.filter(|window| *window > 0) {
+        Some(window) => {
+            let half = u64::try_from(window).unwrap_or(u64::MAX) / 2;
+            Some(requested.map_or(half.max(1), |cap| cap.min(half).max(1)))
+        }
+        None => requested,
     };
-    let half = u64::try_from(window).unwrap_or(u64::MAX) / 2;
-    Some(requested.map_or(half.max(1), |cap| cap.min(half).max(1)))
+    capped.map(floor_output_tokens)
+}
+
+/// Smallest output cap we are willing to put on the wire.
+///
+/// Gateways enforce provider-specific lower bounds and reject the whole request
+/// otherwise: DeepSeek answers `Invalid 'max_output_tokens': must be greater than
+/// or equal to 16, got 1.` A probe or a misconfigured model would therefore look
+/// like a broken model. 32 leaves room for a real token while still being cheap.
+pub(crate) const MIN_WIRE_OUTPUT_TOKENS: u64 = 32;
+
+fn floor_output_tokens(cap: u64) -> u64 {
+    if cap < MIN_WIRE_OUTPUT_TOKENS {
+        // Observable rather than silent: the caller asked for something upstream
+        // will refuse, and the value we send is the one that actually applies.
+        tracing::warn!(
+            requested = cap,
+            floor = MIN_WIRE_OUTPUT_TOKENS,
+            "max_output_tokens is below the provider-safe floor; raising it"
+        );
+        return MIN_WIRE_OUTPUT_TOKENS;
+    }
+    cap
 }
 
 #[cfg(test)]
