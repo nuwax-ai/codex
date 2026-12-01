@@ -218,8 +218,8 @@ fn restrict_to_current_user(path: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
-        EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
-        GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
+        EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE,
+        SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
         TRUSTEE_W,
     };
     use windows_sys::Win32::Security::{
@@ -228,7 +228,10 @@ fn restrict_to_current_user(path: &Path) -> std::io::Result<()> {
     };
 
     fn wide(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
     fn check(ok: bool, what: &str) -> std::io::Result<()> {
         if ok {
@@ -263,13 +266,9 @@ fn restrict_to_current_user(path: &Path) -> std::io::Result<()> {
             let mut len = 0u32;
             GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
             let mut buffer = vec![0u8; len.max(24) as usize];
-            let ok = GetTokenInformation(
-                token,
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                len,
-                &mut len,
-            ) != 0;
+            let ok =
+                GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), len, &mut len)
+                    != 0;
             windows_sys::Win32::Foundation::CloseHandle(token);
             check(ok, "GetTokenInformation")?;
             (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid
