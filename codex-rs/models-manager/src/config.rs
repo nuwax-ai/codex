@@ -19,4 +19,10 @@ pub struct ModelsManagerConfig {
     /// Fork (nuwax-codex): parsed `$CODEX_HOME/models.d/*.toml` documents,
     /// merged field-by-field over the committed overlay (Spec §7).
     pub user_overlay: Option<crate::vendor_catalog::Overlay>,
+    /// Fork (nuwax-codex): the provider id this session actually requests with
+    /// (`config.model_provider_id`), used to match `[provider.<id>]` overlay
+    /// entries. Model resolution itself is slug-only, so the id has to ride
+    /// along here; matching on the catalog's vendor id would bind the switch to
+    /// an id the operator never writes.
+    pub model_provider_id: Option<String>,
 }

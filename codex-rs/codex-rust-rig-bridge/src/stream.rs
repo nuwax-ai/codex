@@ -472,7 +472,7 @@ fn stream_via_rig_attempt(
         let catalog_levels = (api_provider.reasoning_effort_levels.is_none()
             && !codex_model_provider_info::ignores_catalog_defaults(&api_provider.name))
         .then(|| {
-            codex_models_manager::vendor_catalog::effort_table_for(model.as_str(), None)
+            codex_models_manager::vendor_catalog::effective_effort_table_for(model.as_str())
                 .map(|table| table.levels)
         })
         .flatten();

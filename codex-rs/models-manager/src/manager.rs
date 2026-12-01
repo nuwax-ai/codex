@@ -1108,8 +1108,49 @@ fn construct_model_info(
     });
     let mut metadata = Arc::unwrap_or_clone(resolved.model);
     metadata.slug = model.to_owned();
+    // Fork (2026-12-01): apply `models.d` overrides here — the one place every
+    // resolution path (catalog entry, vendor catalog, unknown placeholder) goes
+    // through. Applying them inside each constructor left catalog hits with the
+    // catalog's own value, so `[defaults]` silently did nothing there.
+    apply_user_overlay(&mut metadata, config);
     resolved.model = model_info::with_config_overrides(metadata, &resolved.origin, config).into();
     resolved
+}
+
+/// Applies `models.d` model-level overrides to resolved metadata.
+///
+/// Precedence: `[provider.<session provider id>]` > `[provider.<catalog vendor id>]`
+/// > `[defaults]` > the catalog's own field. The vendor-id fallback keeps older
+/// `models.d` documents working, but the session provider id is what an operator
+/// writes, because that is the name in `config.model_provider_id`.
+fn apply_user_overlay(metadata: &mut ModelInfo, config: &ModelsManagerConfig) {
+    // Per-step snapshots carry neither field (they only patch request values),
+    // so fall back to the overlay registered at config load. Without this the
+    // switch would silently stop working on the step path.
+    let registered = crate::vendor_catalog::registered_user_overlay();
+    let overlay = config.user_overlay.as_ref().or(registered.as_ref());
+    let Some(overlay) = overlay else {
+        return;
+    };
+    if let Some(value) = overlay_skills_usage_value(overlay, config.model_provider_id.as_deref()) {
+        metadata.include_skills_usage_instructions = value;
+    }
+}
+
+/// Resolves the `include_skills_usage_instructions` override from an overlay.
+///
+/// Precedence: `[provider.<session provider id>]` > `[defaults]`. Nothing here
+/// consults the catalog's own field — the caller applies this over whatever the
+/// resolution path produced, which is why a catalog hit can be overridden too.
+fn overlay_skills_usage_value(
+    overlay: &crate::vendor_catalog::Overlay,
+    provider_id: Option<&str>,
+) -> Option<bool> {
+    let from_provider = provider_id
+        .map(str::to_ascii_lowercase)
+        .and_then(|id| overlay.provider.get(&id))
+        .and_then(|tuning| tuning.include_skills_usage_instructions);
+    from_provider.or(overlay.defaults.include_skills_usage_instructions)
 }
 
 /// Fork: the catalog entry for a user-declared slug, carrying its true origin
@@ -1138,3 +1179,68 @@ fn declared_catalog_model(slug: &str) -> CatalogModel {
 #[cfg(test)]
 #[path = "manager_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod overlay_precedence_tests {
+    use super::overlay_skills_usage_value;
+    use crate::vendor_catalog::Overlay;
+    use crate::vendor_catalog::ProviderTuning;
+
+    fn provider(value: Option<bool>) -> ProviderTuning {
+        ProviderTuning {
+            effective_context_window_percent: None,
+            include_skills_usage_instructions: value,
+        }
+    }
+
+    /// `[provider.<id>]` wins over `[defaults]`.
+    #[test]
+    fn provider_entry_wins_over_defaults() {
+        let mut overlay = Overlay::default();
+        overlay.defaults.include_skills_usage_instructions = Some(true);
+        overlay
+            .provider
+            .insert("my-gateway".into(), provider(Some(false)));
+        assert_eq!(
+            overlay_skills_usage_value(&overlay, Some("my-gateway")),
+            Some(false)
+        );
+    }
+
+    /// A provider without its own entry inherits `[defaults]`.
+    #[test]
+    fn other_providers_inherit_defaults() {
+        let mut overlay = Overlay::default();
+        overlay.defaults.include_skills_usage_instructions = Some(true);
+        overlay
+            .provider
+            .insert("my-gateway".into(), provider(Some(false)));
+        assert_eq!(
+            overlay_skills_usage_value(&overlay, Some("another-gateway")),
+            Some(true)
+        );
+    }
+
+    /// Provider matching is case-insensitive, like the rest of the overlay.
+    #[test]
+    fn provider_match_ignores_case() {
+        let mut overlay = Overlay::default();
+        overlay
+            .provider
+            .insert("my-gateway".into(), provider(Some(true)));
+        assert_eq!(
+            overlay_skills_usage_value(&overlay, Some("My-Gateway")),
+            Some(true)
+        );
+    }
+
+    /// No configuration leaves the catalog value untouched.
+    #[test]
+    fn unset_overlay_returns_none() {
+        assert_eq!(
+            overlay_skills_usage_value(&Overlay::default(), Some("my-gateway")),
+            None
+        );
+        assert_eq!(overlay_skills_usage_value(&Overlay::default(), None), None);
+    }
+}

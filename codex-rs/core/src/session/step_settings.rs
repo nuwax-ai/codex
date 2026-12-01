@@ -199,6 +199,12 @@ pub(crate) struct ModelInfoOverrides {
     /// resume/model switches silently restore catalog-driven deferral.
     pub(crate) tool_search_enabled: Option<bool>,
     pub(crate) base_instructions: Option<String>,
+    /// Fork (2026-12-01): carried through the round-trip so `models.d` stays
+    /// effective on the step path. Dropping it here silently disabled the
+    /// overlay for every request that rebuilt its manager config per step.
+    pub(crate) user_overlay: Option<codex_models_manager::vendor_catalog::Overlay>,
+    /// The session's provider id, needed to match `[provider.<id>]`.
+    pub(crate) model_provider_id: Option<String>,
 }
 
 impl From<ModelsManagerConfig> for ModelInfoOverrides {
@@ -210,6 +216,8 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
             tool_output_token_limit: config.tool_output_token_limit,
             tool_search_enabled: config.tool_search_enabled,
             base_instructions: config.base_instructions,
+            user_overlay: config.user_overlay,
+            model_provider_id: config.model_provider_id,
         }
     }
 }
@@ -227,9 +235,12 @@ impl ModelInfoOverrides {
             tool_search_enabled: self.tool_search_enabled,
             base_instructions: self.base_instructions.clone(),
             personality,
-            // The models manager already owns its catalog.
+            // The models manager already owns its catalog; the overlay and the
+            // provider id still ride along so model-level `models.d` overrides
+            // keep applying when a step rebuilds this config.
             model_catalog: None,
-            user_overlay: None,
+            user_overlay: self.user_overlay.clone(),
+            model_provider_id: self.model_provider_id.clone(),
         }
     }
 }

@@ -1901,6 +1901,7 @@ impl Config {
             personality: self.personality,
             model_catalog: self.model_catalog.clone(),
             user_overlay: self.user_overlay.clone(),
+            model_provider_id: Some(self.model_provider_id.clone()),
         }
     }
 

@@ -827,8 +827,18 @@ Unix 系统策略优先读取 `/etc/nuwax-harness/requirements.toml`。读取时
 |---|---|---|
 | `[effort.<slug>]` | `levels` / `default` | 推理档位 |
 | `[alias.<slug>]` | `provider` | 把 slug 固定到某个 provider |
-| `[provider.<名称>]` | `effective_context_window_percent`、`include_skills_usage_instructions` | provider 级调优 |
+| `[provider.<名称>]` | `effective_context_window_percent`；技能开关 | provider 级调优 |
 | `[defaults]` | `include_skills_usage_instructions` | 全局默认 |
+
+`[provider.<名称>]` 的 `<名称>` 有两种含义，注意区分：
+
+- `effective_context_window_percent` 按**模型目录里的厂商 ID**匹配（如 `zai-coding-plan`）
+- `include_skills_usage_instructions` 按**会话实际请求用的 provider**匹配，也就是
+  `config.toml` 里 `model_provider` 的取值（如 `model_provider = "my-gateway"` 就写
+  `[provider.my-gateway]`）
+
+优先级：`[provider.<会话 provider>]` > `[defaults]` > 模型目录自带的字段。所以目录里
+把该开关写成 `false` 的模型，也能被 `[defaults]` 或 `[provider.*]` 覆盖。
 
 #### 开启技能使用说明
 
@@ -844,9 +854,10 @@ Unix 系统策略优先读取 `/etc/nuwax-harness/requirements.toml`。读取时
 include_skills_usage_instructions = true
 ```
 
-只对某个网关开启（其余 provider 不受影响）：
+只对某个网关开启（其余 provider 不受影响）。这里的名字就是 `model_provider` 的值：
 
 ```toml
+# config.toml: model_provider = "my-gateway"
 [provider.my-gateway]
 include_skills_usage_instructions = true
 ```

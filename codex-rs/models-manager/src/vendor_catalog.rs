@@ -203,17 +203,27 @@ pub(crate) fn overlay_with(user: Option<&Overlay>) -> Overlay {
 /// committed one) or `resolve_with(.., None)`, so `models.d` documents had no
 /// effect on model metadata. Registering it here lets every existing lookup
 /// pick it up without threading a new parameter through model construction.
-static USER_OVERLAY: OnceLock<Option<Overlay>> = OnceLock::new();
+static USER_OVERLAY: std::sync::RwLock<Option<Overlay>> = std::sync::RwLock::new(None);
 
-/// Registers the startup user overlay. Later calls are ignored: the overlay is
-/// read from process-start config, matching how the committed overlay behaves.
+/// Registers the user overlay for subsequent lookups.
+///
+/// Fork (2026-12-01): this used to be a `OnceLock`, so the first registration
+/// froze the value for the whole process — an App Server that started without
+/// `models.d` kept ignoring a document created later, and a first `None` could
+/// not be replaced. The overlay now tracks the most recent config load.
 pub fn set_user_overlay(overlay: Option<Overlay>) {
-    let _ = USER_OVERLAY.set(overlay);
+    if let Ok(mut current) = USER_OVERLAY.write() {
+        *current = overlay;
+    }
+}
+
+pub(crate) fn registered_user_overlay() -> Option<Overlay> {
+    USER_OVERLAY.read().ok().and_then(|guard| guard.clone())
 }
 
 /// The effective overlay: committed ⊕ registered user document.
 pub(crate) fn effective_overlay() -> Overlay {
-    overlay_with(USER_OVERLAY.get().and_then(Option::as_ref))
+    overlay_with(registered_user_overlay().as_ref())
 }
 
 /// The effective effort-tier table for a model slug, after merging the
@@ -223,6 +233,16 @@ pub fn effort_table_for(slug: &str, user: Option<&Overlay>) -> Option<EffortTabl
         .effort
         .get(&slug.to_ascii_lowercase())
         .cloned()
+}
+
+/// The effective effort-tier table for a slug: committed ⊕ registered
+/// `models.d` overlay.
+///
+/// Fork (2026-12-01): the request-side gate called `effort_table_for(slug, None)`,
+/// so a `[effort.<slug>]` document never narrowed the accepted tiers — the
+/// request went out with a tier the document excluded.
+pub fn effective_effort_table_for(slug: &str) -> Option<EffortTable> {
+    effort_table_for(slug, registered_user_overlay().as_ref())
 }
 
 #[derive(Debug, Deserialize)]
@@ -467,8 +487,7 @@ pub(crate) fn resolve_with(slug: &str, user: Option<&Overlay>) -> Option<VendorM
 
 /// Resolves with the committed overlay merged with the registered user overlay.
 pub fn resolve(slug: &str) -> Option<VendorModel> {
-    let user = USER_OVERLAY.get().and_then(Option::as_ref);
-    resolve_with(slug, user)
+    resolve_with(slug, registered_user_overlay().as_ref())
 }
 
 /// The output cap the bundled catalog states for `slug` (`limit.output`).
@@ -510,12 +529,6 @@ pub fn vendor_model_info(entry: &VendorModel) -> CatalogModel {
         .get(&entry.provider)
         .and_then(|tuning| tuning.effective_context_window_percent)
         .unwrap_or(95);
-    let include_skills_usage_instructions = overlay
-        .provider
-        .get(&entry.provider)
-        .and_then(|tuning| tuning.include_skills_usage_instructions)
-        .or(overlay.defaults.include_skills_usage_instructions)
-        .unwrap_or(false);
     let input_modalities = entry
         .modalities
         .iter()
@@ -551,7 +564,9 @@ pub fn vendor_model_info(entry: &VendorModel) -> CatalogModel {
         availability_nux: None,
         upgrade: None,
         model_messages: Some(crate::model_info::local_model_messages(&entry.slug)),
-        include_skills_usage_instructions,
+        // Applied once in `manager::construct_model_info::apply_user_overlay`,
+        // which sees the session provider id this constructor cannot.
+        include_skills_usage_instructions: false,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,
         supports_reasoning_summary_parameter: true,
