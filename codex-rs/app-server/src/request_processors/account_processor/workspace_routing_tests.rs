@@ -274,7 +274,7 @@ async fn deferred_startup_skips_leftover_chatgpt_routing_until_explicit_auth_upd
     assert_eq!(loads.load(Ordering::SeqCst), initial_loads);
 
     manager.update_managed_config_loader(Arc::clone(&auth_manager), &config);
-    assert!(!manager.provider_selection_is_deferred(&config));
+    assert!(!manager.provider_selection_is_deferred());
     assert!(
         processor
             .read_account_for_background_workspace_routing()

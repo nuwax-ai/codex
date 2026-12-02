@@ -484,9 +484,7 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
             TransportError::Connection(source) => {
                 CodexErr::ConnectionFailed(ConnectionFailedError { source })
             }
-            TransportError::Redirect => {
-                CodexErr::InvalidRequest("cross-origin redirect refused".to_string())
-            }
+            TransportError::Redirect(message) => CodexErr::InvalidRequest(message),
             TransportError::Network(msg) | TransportError::Build(msg) => CodexErr::Stream(msg),
             error @ TransportError::ResponseTooLarge { .. } => {
                 CodexErr::InvalidRequest(error.to_string())

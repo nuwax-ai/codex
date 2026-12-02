@@ -13,10 +13,13 @@ fn map_api_error_maps_server_overloaded() {
 
 #[test]
 fn redirect_failures_are_terminal() {
-    let err = map_api_error(ApiError::Transport(TransportError::Redirect));
+    let message = "too many redirects";
+    let err = map_api_error(ApiError::Transport(TransportError::Redirect(
+        message.into(),
+    )));
     assert!(matches!(
         err.details(),
-        CodexErrorDetails::InvalidRequest(message) if message == "cross-origin redirect refused"
+        CodexErrorDetails::InvalidRequest(actual) if actual == message
     ));
     let retry = codex_client::RetryOn {
         retry_429: true,
@@ -24,7 +27,7 @@ fn redirect_failures_are_terminal() {
         retry_transport: true,
     };
     assert!(!retry.should_retry(
-        &TransportError::Redirect,
+        &TransportError::Redirect(message.into()),
         /*attempt*/ 1,
         /*max_attempts*/ 6
     ));

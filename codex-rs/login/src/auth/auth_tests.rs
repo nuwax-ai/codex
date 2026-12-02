@@ -96,6 +96,7 @@ async fn cancelled_refresh_marks_only_started_exchanges_as_unsettled() -> anyhow
             .await,
             /*enable_codex_api_key_env*/ false,
             /*allowed_auth_modes*/ None,
+            /*defer_stored_codex_auth*/ false,
         )
         .await,
     );
@@ -2198,12 +2199,41 @@ async fn shared_without_external_auth_does_not_activate_workload_identity() {
     let _rule_guard = EnvVarGuard::set(OPENAI_FEDERATION_RULE_ID_ENV_VAR, "rule-one");
     let _assertion_file_guard = EnvVarGuard::remove(OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR);
 
-    let manager = AuthManager::shared_from_config_without_external_auth(
+    let manager = AuthManager::shared_for_deferred_provider_selection(
         &config, /*enable_codex_api_key_env*/ false,
     )
     .await;
 
     assert!(!manager.is_workload_identity_selected());
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn deferred_provider_hides_saved_codex_auth_until_login_is_selected() -> anyhow::Result<()> {
+    let codex_home = tempdir()?;
+    let _access_token_guard = remove_access_token_env_var();
+    let mut config = TestAuthManagerConfig(build_config(codex_home.path(), None, None).await);
+    config.0.chatgpt_base_url = Some("https://chatgpt.example.invalid/backend-api".to_string());
+    write_auth_file(
+        AuthFileParams {
+            openai_api_key: None,
+            chatgpt_plan_type: Some("enterprise".into()),
+            chatgpt_account_id: None,
+        },
+        codex_home.path(),
+    )?;
+    let manager = AuthManager::shared_for_deferred_provider_selection(
+        &config, /*enable_codex_api_key_env*/ false,
+    )
+    .await;
+    assert!(manager.auth_cached().is_none());
+    manager.reload().await;
+    assert!(manager.auth().await.is_none());
+
+    manager.enable_stored_codex_auth();
+    assert!(manager.reload().await);
+    assert_eq!(manager.get_api_auth_mode(), Some(AuthMode::Chatgpt));
+    Ok(())
 }
 
 #[tokio::test]

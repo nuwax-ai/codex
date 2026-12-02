@@ -149,7 +149,7 @@ impl SamplingExecution {
             | LunaSamplerError::Api(
                 ApiError::Transport(
                     TransportError::Build(_)
-                    | TransportError::Redirect
+                    | TransportError::Redirect(_)
                     | TransportError::ResponseTooLarge { .. }
                     | TransportError::Policy(_),
                 )

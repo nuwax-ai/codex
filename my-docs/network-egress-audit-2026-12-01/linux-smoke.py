@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import select
@@ -16,6 +17,29 @@ model_urls = []
 response_requests = 0
 proxy_attempts = 0
 notifications = []
+
+
+def saved_chatgpt_login():
+    claims = {
+        "email": "synthetic@example.invalid",
+        "https://api.openai.com/auth": {
+            "chatgpt_plan_type": "enterprise",
+            "chatgpt_user_id": "synthetic-user",
+            "user_id": "synthetic-user",
+        },
+    }
+    encoded_claims = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return {
+        "auth_mode": "chatgpt",
+        "OPENAI_API_KEY": None,
+        "tokens": {
+            "id_token": f"eyJhbGciOiJub25lIn0.{encoded_claims}.c2ln",
+            "access_token": "synthetic-access",
+            "refresh_token": "synthetic-refresh",
+            "account_id": "synthetic-workspace",
+        },
+        "last_refresh": "2020-01-01T00:00:00Z",
+    }
 
 
 def sse(payload):
@@ -154,24 +178,7 @@ def run_protocol(protocol_version, mock_port, proxy_port, workload_identity=Fals
             "remote_plugin = true\n"
         )
     with open(os.path.join(codex_home, "auth.json"), "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "auth_mode": "chatgptAuthTokens",
-                "OPENAI_API_KEY": None,
-                "tokens": {
-                    "id_token": {
-                        "email": "synthetic@example.invalid",
-                        "chatgpt_plan_type": "enterprise",
-                        "raw_jwt": "e30.e30.c2ln",
-                    },
-                    "access_token": "e30.e30.c2ln",
-                    "refresh_token": "synthetic-refresh-token",
-                    "account_id": "synthetic-workspace",
-                },
-                "last_refresh": "2020-01-01T00:00:00Z",
-            },
-            f,
-        )
+        json.dump(saved_chatgpt_login(), f)
 
     env = {
         **os.environ,
@@ -191,6 +198,8 @@ def run_protocol(protocol_version, mock_port, proxy_port, workload_identity=Fals
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        # select() observes the pipe, not bytes already read into a buffer.
+        bufsize=0,
         env=env,
         cwd=workspace,
     )

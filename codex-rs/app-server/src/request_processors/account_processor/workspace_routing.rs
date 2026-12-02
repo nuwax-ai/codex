@@ -217,10 +217,7 @@ impl AccountRequestProcessor {
     ) -> Result<Option<AccountRead>, AccountReadError> {
         // Deferred startup has not selected an OpenAI auth route yet. Explicit
         // auth and managed-config updates clear this state and retain normal discovery.
-        if self
-            .config_manager
-            .provider_selection_is_deferred(&self.config)
-        {
+        if self.config_manager.provider_selection_is_deferred() {
             return Ok(None);
         }
         if !self.config.model_provider.requires_openai_auth {

@@ -178,13 +178,8 @@ impl ConfigManager {
         self
     }
 
-    pub(crate) fn provider_selection_is_deferred(&self, config: &Config) -> bool {
+    pub(crate) fn provider_selection_is_deferred(&self) -> bool {
         self.provider_selection_deferred.load(Ordering::SeqCst)
-            && config
-                .config_layer_stack
-                .requirements_toml()
-                .config_server
-                .is_none()
     }
 
     pub(crate) fn user_config_path(&self) -> std::io::Result<AbsolutePathBuf> {
@@ -224,17 +219,7 @@ impl ConfigManager {
         auth_manager: Arc<AuthManager>,
         config: &Config,
     ) {
-        if self.provider_selection_is_deferred(config) {
-            if let Ok(mut guard) = self.cloud_config_bundle.write() {
-                guard.retire_ema_policy();
-                *guard = CloudConfigBundleLoader::default();
-            } else {
-                warn!("failed to clear deferred ChatGPT config loader");
-            }
-            self.revoke_mcp_ema();
-            return;
-        }
-        self.update_managed_config_loader(auth_manager, config);
+        self.install_managed_config_loader(auth_manager, config);
     }
 
     pub(crate) fn update_managed_config_loader(
@@ -244,6 +229,10 @@ impl ConfigManager {
     ) {
         self.provider_selection_deferred
             .store(false, Ordering::SeqCst);
+        self.install_managed_config_loader(auth_manager, config);
+    }
+
+    fn install_managed_config_loader(&self, auth_manager: Arc<AuthManager>, config: &Config) {
         // Keep config-server settings and their refresh worker when only
         // ChatGPT/API-key credentials change.
         if self
@@ -261,7 +250,10 @@ impl ConfigManager {
         // auth.openai.com. Keep the managed path only when the deployment configured
         // a config server, or when the session actually authenticates through OpenAI.
         let requirements = config.config_layer_stack.requirements_toml();
-        let uses_openai_auth = config.model_provider.requires_openai_auth;
+        // A company config server has its own authentication and does not select
+        // the otherwise deferred OpenAI account.
+        let uses_openai_auth =
+            !self.provider_selection_is_deferred() && config.model_provider.requires_openai_auth;
         let loader = if requirements.config_server.is_none() && !uses_openai_auth {
             CloudConfigBundleLoader::default()
         } else {
@@ -520,8 +512,8 @@ impl ConfigManager {
         &self,
         config: &Config,
     ) -> std::io::Result<Arc<AuthManager>> {
-        if self.provider_selection_is_deferred(config) {
-            Ok(AuthManager::shared_from_config_without_external_auth(
+        if self.provider_selection_is_deferred() {
+            Ok(AuthManager::shared_for_deferred_provider_selection(
                 config, /*enable_codex_api_key_env*/ false,
             )
             .await)

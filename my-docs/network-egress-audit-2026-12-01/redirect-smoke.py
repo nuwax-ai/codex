@@ -89,16 +89,7 @@ def run_redirect_case(bridge, status, proxy_port):
     with open(os.path.join(codex_home, "config.toml"), "w", encoding="utf-8") as handle:
         handle.write('model = "gpt-5.5"\nweb_search = "disabled"\n')
     with open(os.path.join(codex_home, "auth.json"), "w", encoding="utf-8") as handle:
-        json.dump({
-            "auth_mode": "chatgptAuthTokens",
-            "OPENAI_API_KEY": None,
-            "tokens": {
-                "access_token": "synthetic-access",
-                "refresh_token": "synthetic-refresh",
-                "account_id": "synthetic-workspace",
-            },
-            "last_refresh": "2020-01-01T00:00:00Z",
-        }, handle)
+        json.dump(smoke.saved_chatgpt_login(), handle)
     wire = "responses" if bridge in ("native", "rig") else "chat"
     env = {
         **os.environ,
@@ -115,7 +106,15 @@ def run_redirect_case(bridge, status, proxy_port):
         "ALL_PROXY": f"http://127.0.0.1:{proxy_port}",
         "NO_PROXY": "127.0.0.1,localhost",
     }
-    proc = subprocess.Popen([smoke.ACP_BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=workspace)
+    proc = subprocess.Popen(
+        [smoke.ACP_BIN],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+        env=env,
+        cwd=workspace,
+    )
     stderr_chunks = []
     threading.Thread(target=lambda: stderr_chunks.append(proc.stderr.read()), daemon=True).start()
     prompt_error = None

@@ -2747,7 +2747,7 @@ fn websocket_error_detail(err: &ApiError) -> String {
                 TransportError::Connection(_) => "connection failed: [redacted]".to_string(),
                 TransportError::Network(_) => "network error: [redacted]".to_string(),
                 TransportError::Build(_) => "request build error: [redacted]".to_string(),
-                TransportError::Redirect => "cross-origin redirect refused".to_string(),
+                TransportError::Redirect(message) => message.clone(),
                 TransportError::ResponseTooLarge { max_bytes } => {
                     format!("response body exceeds the {max_bytes} byte limit")
                 }

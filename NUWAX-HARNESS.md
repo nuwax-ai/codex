@@ -536,6 +536,11 @@ GLM-5.3 全系仅 `max`/`high`/`low`，GLM-5.2 为七档（`low`/`medium` 均映
 app-server 子进程读取，与 CLI 语义相同。无前缀的 `MODEL_PROVIDER`、
 `INITIAL_AGENT_MODE`、`NO_BROWSER`、`APP_SERVER_LOGS` 不设别名。
 
+ACP 等待选择认证路由期间只用本地默认模型目录，并在显式登录前跳过已保存的 Codex 后端凭据、
+后台 OpenAI workspace 查询和令牌交换。
+已配置的企业 `requirements.config_server` 独立加载。切换网关若触发 app-server 重启，适配器
+在新进程核对出站策略，校验失败时用此前的网关恢复会话。
+
 其中 `NUWAX_UPDATE_PLAN`（`true`/`false`，见 §4 变量表）**不在**适配器消费清单里，
 会原样透传给 app-server，所以在 pod / ACP 场景只要把变量放进 agent 进程环境即可，
 不需要改适配器或客户端：

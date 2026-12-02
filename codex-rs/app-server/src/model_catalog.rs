@@ -134,6 +134,15 @@ impl ModelCatalog {
         self.config_manager
             .check_thread_model_provider(&config)
             .await?;
+        // The startup provider is a placeholder until ACP selects its auth
+        // route. Online catalog refresh would resolve and refresh saved auth.
+        let refresh_strategy = if self.config_manager.provider_selection_is_deferred()
+            && config.model_provider.requires_openai_auth
+        {
+            RefreshStrategy::InMemory
+        } else {
+            refresh_strategy
+        };
         Ok(models_manager
             .list_models(refresh_strategy, config.http_client_factory())
             .await)

@@ -33,7 +33,7 @@ impl RetryOn {
             | TransportError::Connection(_)
             | TransportError::Network(_) => self.retry_transport,
             TransportError::Build(_)
-            | TransportError::Redirect
+            | TransportError::Redirect(_)
             | TransportError::RetryLimit
             | TransportError::Policy(_)
             | TransportError::ResponseTooLarge { .. } => false,

@@ -33,6 +33,38 @@ async fn deferred_provider_startup_does_not_fetch_chatgpt_managed_config() -> Re
 }
 
 #[tokio::test]
+async fn company_config_server_keeps_acp_provider_selection_deferred() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let requirements = home.path().join("requirements.toml");
+    std::fs::write(
+        &requirements,
+        "[config_server]\nbase_url = 'https://company.example/team/'\n",
+    )?;
+    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
+    overrides.system_requirements_path = Some(requirements);
+    let manager = ConfigManager::new_for_tests(
+        home.path().to_path_buf(),
+        Vec::new(),
+        overrides,
+        CloudConfigBundleLoader::default(),
+    )
+    .with_provider_selection_deferred(true);
+    let config = manager.load_startup_config(None).await?.config;
+    let auth = manager.auth_manager_for_startup(&config).await?;
+
+    manager.update_managed_startup_config_loader(auth, &config);
+
+    assert!(
+        manager
+            .current_managed_config_loader()
+            .config_server()
+            .is_some()
+    );
+    assert!(manager.provider_selection_is_deferred());
+    Ok(())
+}
+
+#[tokio::test]
 async fn startup_config_fallback_preserves_environment_provider_seeds() -> Result<()> {
     let home = tempfile::tempdir()?;
     let config_path = home.path().join("config.toml");

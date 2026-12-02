@@ -29,6 +29,7 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::sync::Weak;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -2220,8 +2221,30 @@ pub struct AuthManager {
     agent_identity_bootstrap_cooldown: Mutex<AgentIdentityBootstrapCooldown>,
     external_auth: RwLock<Option<Arc<dyn ExternalAuth>>>,
     workload_identity_selected: bool,
+    stored_codex_auth_deferred: AtomicBool,
     auth_route_config: AuthRouteConfig,
     allowed_auth_modes: RwLock<Option<Vec<AuthMode>>>,
+}
+
+fn allowed_stored_auth_modes(
+    modes: Option<Vec<AuthMode>>,
+    defer_codex_auth: bool,
+) -> Option<Vec<AuthMode>> {
+    if !defer_codex_auth {
+        return modes;
+    }
+    let direct = [
+        AuthMode::ApiKey,
+        AuthMode::BedrockApiKey,
+        AuthMode::BedrockAccessKeys,
+    ];
+    Some(match modes {
+        Some(modes) => modes
+            .into_iter()
+            .filter(|mode| !mode.uses_codex_backend())
+            .collect(),
+        None => direct.to_vec(),
+    })
 }
 
 /// Configuration view required to construct a shared [`AuthManager`].
@@ -2334,6 +2357,7 @@ impl AuthManager {
             },
             enable_codex_api_key_env,
             /*allowed_auth_modes*/ None,
+            /*defer_stored_codex_auth*/ false,
         )
         .await
     }
@@ -2342,9 +2366,12 @@ impl AuthManager {
         auth_config: AuthConfig,
         enable_codex_api_key_env: bool,
         allowed_auth_modes: Option<Vec<AuthMode>>,
+        defer_stored_codex_auth: bool,
     ) -> Self {
+        let startup_modes =
+            allowed_stored_auth_modes(allowed_auth_modes.clone(), defer_stored_codex_auth);
         let managed_auth = auth_config
-            .load_auth_with_modes(enable_codex_api_key_env, allowed_auth_modes.as_deref())
+            .load_auth_with_modes(enable_codex_api_key_env, startup_modes.as_deref())
             .await
             .ok()
             .flatten();
@@ -2384,6 +2411,7 @@ impl AuthManager {
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(None),
             workload_identity_selected: false,
+            stored_codex_auth_deferred: AtomicBool::new(defer_stored_codex_auth),
             auth_route_config,
             allowed_auth_modes: RwLock::new(allowed_auth_modes),
         }
@@ -2422,6 +2450,7 @@ impl AuthManager {
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(None),
             workload_identity_selected: false,
+            stored_codex_auth_deferred: AtomicBool::new(false),
             allowed_auth_modes: RwLock::new(None),
             auth_route_config: crate::test_support::transport_default_auth_route_config(),
         })
@@ -2454,6 +2483,7 @@ impl AuthManager {
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(None),
             workload_identity_selected: false,
+            stored_codex_auth_deferred: AtomicBool::new(false),
             allowed_auth_modes: RwLock::new(None),
             auth_route_config: crate::test_support::transport_default_auth_route_config(),
         })
@@ -2494,6 +2524,7 @@ impl AuthManager {
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(None),
             workload_identity_selected: false,
+            stored_codex_auth_deferred: AtomicBool::new(false),
             allowed_auth_modes: RwLock::new(None),
             auth_route_config: crate::test_support::transport_default_auth_route_config(),
         })
@@ -2533,6 +2564,7 @@ impl AuthManager {
             agent_identity_bootstrap_cooldown: Mutex::default(),
             external_auth: RwLock::new(Some(Arc::new(BearerTokenRefresher::new(config, env)))),
             workload_identity_selected: false,
+            stored_codex_auth_deferred: AtomicBool::new(false),
             allowed_auth_modes: RwLock::new(None),
             // External bearer auth refreshes by running the provider's command and never makes
             // auth-owned HTTP requests, so this route is intentionally inert.
@@ -3001,6 +3033,10 @@ impl AuthManager {
             .read()
             .map_err(|_| std::io::Error::other("credential policy is unavailable"))?
             .clone();
+        let allowed_auth_modes = allowed_stored_auth_modes(
+            allowed_auth_modes,
+            self.stored_codex_auth_deferred.load(Ordering::SeqCst),
+        );
         let allowed_login_methods = self.allowed_login_methods();
         let effective_chatgpt_workspaces = self.effective_chatgpt_workspaces();
         let auth = load_auth(
@@ -3223,15 +3259,27 @@ impl AuthManager {
         )
     }
 
-    /// Builds a shared manager without activating process-configured external auth.
-    pub async fn shared_from_config_without_external_auth(
+    /// Starts with direct credentials while ACP has yet to select an auth route.
+    /// Saved Codex-backend credentials and process-configured external auth are deferred.
+    pub async fn shared_for_deferred_provider_selection(
         config: &impl AuthManagerConfig,
         enable_codex_api_key_env: bool,
     ) -> Arc<Self> {
         Arc::new(
-            Self::new_from_auth_config(auth_config_from(config), enable_codex_api_key_env, None)
-                .await,
+            Self::new_from_auth_config(
+                auth_config_from(config),
+                enable_codex_api_key_env,
+                /*allowed_auth_modes*/ None,
+                /*defer_stored_codex_auth*/ true,
+            )
+            .await,
         )
+    }
+
+    /// Allow the newly selected Codex login to be read from storage.
+    pub fn enable_stored_codex_auth(&self) {
+        self.stored_codex_auth_deferred
+            .store(false, Ordering::SeqCst);
     }
 
     /// Builds a shared manager and activates process-configured workload identity when selected.
@@ -3289,9 +3337,13 @@ impl AuthManager {
         allowed_auth_modes: Option<Vec<AuthMode>>,
     ) -> Result<Arc<Self>, AuthManagerInitializationError> {
         let external_auth = WorkloadIdentityExternalAuth::from_process_config(&auth_config)?;
-        let mut manager =
-            Self::new_from_auth_config(auth_config, enable_codex_api_key_env, allowed_auth_modes)
-                .await;
+        let mut manager = Self::new_from_auth_config(
+            auth_config,
+            enable_codex_api_key_env,
+            allowed_auth_modes,
+            /*defer_stored_codex_auth*/ false,
+        )
+        .await;
         manager.workload_identity_selected = external_auth.is_some();
         let manager = Arc::new(manager);
         if let Some(external_auth) = external_auth {

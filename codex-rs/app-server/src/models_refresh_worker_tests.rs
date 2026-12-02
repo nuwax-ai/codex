@@ -92,6 +92,37 @@ impl ModelsEndpointClient for TestModelsEndpoint {
 }
 
 #[tokio::test]
+async fn deferred_acp_catalog_uses_local_models_for_background_and_explicit_reads()
+-> anyhow::Result<()> {
+    let home = tempdir()?;
+    let config_manager =
+        crate::config_manager::ConfigManager::without_managed_config_for_tests(home.path().into())
+            .with_provider_selection_deferred(true);
+    let config = Arc::new(config_manager.load_non_project_config().await?);
+    assert!(config.model_provider.requires_openai_auth);
+    let endpoint = TestModelsEndpoint::new();
+    let models_manager: SharedModelsManager = Arc::new(OpenAiModelsManager::new(
+        home.path().to_path_buf(),
+        endpoint.clone(),
+        /*auth_manager*/ None,
+    ));
+    let auth_manager = config_manager.auth_manager_for_startup(&config).await?;
+    let catalog = ModelCatalog::new(
+        config_manager,
+        Some(config.cwd.to_path_buf()),
+        config,
+        models_manager,
+        auth_manager,
+    );
+
+    for strategy in [RefreshStrategy::Online, RefreshStrategy::OnlineIfUncached] {
+        assert!(!catalog.list_models(strategy).await?.is_empty());
+    }
+    assert_eq!(endpoint.fetch_count.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn refreshes_immediately_periodically_and_stops_when_dropped() {
     let codex_home = tempdir().expect("temp dir");
     let endpoint = TestModelsEndpoint::new();

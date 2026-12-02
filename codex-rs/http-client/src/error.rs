@@ -28,8 +28,8 @@ pub enum TransportError {
     Network(String),
     #[error("request build error: {0}")]
     Build(String),
-    #[error("cross-origin redirect refused")]
-    Redirect,
+    #[error("{0}")]
+    Redirect(String),
     #[error("response body exceeds the {max_bytes} byte limit")]
     ResponseTooLarge { max_bytes: usize },
 }
@@ -45,7 +45,7 @@ impl TransportError {
             | Self::Connection(_)
             | Self::Network(_)
             | Self::Build(_)
-            | Self::Redirect
+            | Self::Redirect(_)
             | Self::ResponseTooLarge { .. } => None,
         }
     }

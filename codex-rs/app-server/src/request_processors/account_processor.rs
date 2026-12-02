@@ -1006,6 +1006,7 @@ impl AccountRequestProcessor {
         mut payload_v2: AccountLoginCompletedNotification,
     ) {
         if payload_v2.success {
+            self.auth_manager.enable_stored_codex_auth();
             self.auth_manager.reload().await;
             let auth_changes = self.auth_manager.auth_change_state_receiver();
             let owner_generation = auth_changes.borrow().owner_generation;
