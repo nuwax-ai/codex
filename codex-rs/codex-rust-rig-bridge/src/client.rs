@@ -91,10 +91,35 @@ pub(crate) fn request_headers(headers: &HeaderMap, protocol: RigProtocol) -> Hea
     merged
 }
 
+/// Refuses redirects that leave the origin the request was addressed to.
+///
+/// Fork (2026-12-02): reqwest follows 3xx by default, so a gateway answering 307
+/// replayed the identical model request body — including provider credentials —
+/// to whatever host the `Location` named. Nothing here ever needs to cross an
+/// origin: the endpoint came from configuration, and a redirect elsewhere is
+/// either misconfiguration or an exfiltration attempt. Same-origin hops (path
+/// rewrites, trailing-slash fixes) stay allowed.
+fn redirect_policy() -> reqwest13::redirect::Policy {
+    reqwest13::redirect::Policy::custom(|attempt| {
+        let same_origin = attempt.previous().last().is_some_and(|previous| {
+            previous.scheme() == attempt.url().scheme()
+                && previous.host_str() == attempt.url().host_str()
+                && previous.port_or_known_default() == attempt.url().port_or_known_default()
+        });
+        if same_origin {
+            attempt.follow()
+        } else {
+            attempt.error("cross-origin redirect refused")
+        }
+    })
+}
+
 // One policy owner: protocol-level resends inside reqwest would bypass the
 // provider budget and final-request recorder, even with zero configured retries.
 fn http_client_builder() -> reqwest13::ClientBuilder {
-    reqwest13::Client::builder().retry(reqwest13::retry::never())
+    reqwest13::Client::builder()
+        .retry(reqwest13::retry::never())
+        .redirect(redirect_policy())
 }
 
 /// A client whose TLS roots are the Mozilla bundle compiled into this binary.

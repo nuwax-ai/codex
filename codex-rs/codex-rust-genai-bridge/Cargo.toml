@@ -15,3 +15,6 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 http = { workspace = true }
 reqwest = { workspace = true }
+# genai 0.7 embeds a reqwest 0.13 transport while the workspace pins 0.12, so
+# the injected client must come from the same major genai was built against.
+reqwest-rig = { package = "reqwest", version = "0.13", default-features = false }

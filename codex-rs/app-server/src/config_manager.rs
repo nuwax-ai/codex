@@ -215,15 +215,27 @@ impl ConfigManager {
             self.revoke_mcp_ema();
             return;
         }
-        let loader = managed_config_bundle_loader(
-            auth_manager,
-            config.chatgpt_base_url.clone(),
-            self.codex_home.clone(),
-            config
-                .http_client_factory()
-                .with_network_policy(self.local_network_policy.policy()),
-            config.config_layer_stack.requirements_toml(),
-        );
+        // Fork (2026-12-02): a custom gateway must not reach the ChatGPT backend
+        // just because a leftover enterprise login exists. `managed_config_bundle_loader`
+        // falls back to `chatgpt_base_url` whenever no `config_server` is configured,
+        // so an ACP launch with a custom provider still contacted chatgpt.com and
+        // auth.openai.com. Keep the managed path only when the deployment configured
+        // a config server, or when the session actually authenticates through OpenAI.
+        let requirements = config.config_layer_stack.requirements_toml();
+        let uses_openai_auth = config.model_provider.requires_openai_auth;
+        let loader = if requirements.config_server.is_none() && !uses_openai_auth {
+            CloudConfigBundleLoader::default()
+        } else {
+            managed_config_bundle_loader(
+                auth_manager,
+                config.chatgpt_base_url.clone(),
+                self.codex_home.clone(),
+                config
+                    .http_client_factory()
+                    .with_network_policy(self.local_network_policy.policy()),
+                requirements,
+            )
+        };
         if let Ok(mut guard) = self.cloud_config_bundle.write() {
             guard.retire_ema_policy();
             *guard = loader;

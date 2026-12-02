@@ -54,9 +54,32 @@ pub fn build_genai_client(
         "Building genai client"
     );
 
+    // Fork (2026-12-02): refuse redirects that leave the configured origin. The
+    // genai default follows 3xx, which replays the identical request body —
+    // provider credentials included — to whatever host `Location` names.
+    let http_client = {
+        use reqwest_rig as reqwest13;
+        reqwest13::Client::builder()
+            .redirect(reqwest13::redirect::Policy::custom(|attempt| {
+                let same_origin = attempt.previous().last().is_some_and(|previous| {
+                    previous.scheme() == attempt.url().scheme()
+                        && previous.host_str() == attempt.url().host_str()
+                        && previous.port_or_known_default() == attempt.url().port_or_known_default()
+                });
+                if same_origin {
+                    attempt.follow()
+                } else {
+                    attempt.error("cross-origin redirect refused")
+                }
+            }))
+            .build()
+            .map_err(|e| AuthError::Build(format!("failed to build genai HTTP client: {e}")))?
+    };
+
     // The builder chain already yields `Result<Client, genai::Error>` —
     // map the error so this function returns `Result<Client, AuthError>`.
     genai::Client::builder()
+        .with_reqwest(http_client)
         .with_adapter_kind(adapter_kind)
         .with_auth_resolver_fn(move |_model_iden| {
             let token = auth_headers
