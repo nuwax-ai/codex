@@ -384,17 +384,17 @@ fn opaque_authorization_remains_passthrough_without_an_invented_model_key() {
 }
 
 async fn assert_cross_origin_redirect_refused(status: &'static str) {
-    use rig_core::http_client::HttpClientExt;
     use std::io::Read;
     use std::io::Write;
     use std::net::TcpListener;
     use std::time::Instant;
 
+    let inner = super::http_client_builder().no_proxy().build().unwrap();
     let second = TcpListener::bind("127.0.0.1:0").unwrap();
     second.set_nonblocking(true).unwrap();
     let second_address = second.local_addr().unwrap();
     let observer = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_millis(500);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let mut connections = 0;
         while Instant::now() < deadline {
             match second.accept() {
@@ -411,39 +411,79 @@ async fn assert_cross_origin_redirect_refused(status: &'static str) {
         connections
     });
     let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    first.set_nonblocking(true).unwrap();
     let first_address = first.local_addr().unwrap();
     let redirector = std::thread::spawn(move || {
-        let (mut stream, _) = first.accept().unwrap();
-        let mut request = Vec::new();
-        let mut chunk = [0; 1024];
-        loop {
-            let read = stream.read(&mut chunk).unwrap();
-            assert_ne!(read, 0);
-            request.extend_from_slice(&chunk[..read]);
-            if request.windows(4).any(|part| part == b"\r\n\r\n") {
-                break;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut requests = 0;
+        while Instant::now() < deadline {
+            let (mut stream, _) = match first.accept() {
+                Ok(accepted) => accepted,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Err(error) => panic!("redirector accept failed: {error}"),
+            };
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            loop {
+                let read = stream.read(&mut chunk).unwrap();
+                assert_ne!(read, 0);
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    break;
+                }
             }
-        }
-        stream
-            .write_all(
-                format!(
-                    "HTTP/1.1 {status}\r\nLocation: http://{second_address}/stolen\r\nContent-Length: 0\r\n\r\n"
+            requests += 1;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nLocation: http://{second_address}/stolen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
                 )
-                .as_bytes(),
-            )
-            .unwrap();
+                .unwrap();
+        }
+        requests
     });
     let client = crate::transport::RigHttpClient {
-        inner: crate::client::http_client(crate::RigProtocol::Chat).unwrap(),
+        inner,
         network_permit: None,
+        retry: Some(codex_api::RetryConfig {
+            max_attempts: 2,
+            base_delay: Duration::ZERO,
+            retry_429: false,
+            retry_5xx: false,
+            retry_transport: true,
+        }),
         ..Default::default()
     };
     let request = http::Request::post(format!("http://{first_address}/v1/chat/completions"))
         .body(bytes::Bytes::new())
         .unwrap();
 
-    assert!(client.send(request).await.is_err());
-    redirector.join().unwrap();
+    let error = match crate::request_retry::send_streaming(
+        &client.inner,
+        request,
+        client.retry.as_ref(),
+        &client.final_request_recorder,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(_) => panic!("redirect must fail"),
+        Err(error) => error,
+    };
+    assert!(crate::request_retry::is_redirect_error(&error));
+    assert!(matches!(
+        crate::stream::map_provider_error(rig_core::error::ProviderError::Http(std::sync::Arc::new(
+            error
+        ))),
+        codex_api::ApiError::InvalidRequest { message } if message == "rig redirect refused"
+    ));
+    assert_eq!(redirector.join().unwrap(), 1, "redirect must fail once");
     assert_eq!(observer.join().unwrap(), 0);
 }
 

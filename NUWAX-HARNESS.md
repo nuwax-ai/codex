@@ -720,7 +720,7 @@ nuwax-harness；目录内官方模型（gpt-\*）保持上游身份声明。
 | 命令 | 联网行为 |
 | --- | --- |
 | `doctor [--json]` | 读取明确配置的托管服务，默认跳过模型和版本连通性探测。 |
-| `doctor --network-only [--json]` | 加载并激活与运行时相同的有效应用网络策略；策略不可用时停止，拒绝目标在 DNS/建连前失败。普通与 seatbelt 探测共用该策略。按实际 OSS provider 选择 Ollama 等端点并保留 base URL 查询参数；HTTP 重定向原样报告。 |
+| `doctor --network-only [--json]` | 加载并激活与运行时相同的有效应用网络策略；策略不可用时停止，拒绝目标在 DNS/建连前失败。普通与 seatbelt 探测共用该策略。OSS provider 与运行入口同优先级：`--local-provider` > 配置层 `oss_provider`；裸 `--oss` 不再固定选择 Ollama，未配置 provider 时明确报错。端点保留 base URL 查询参数，HTTP 重定向原样报告。 |
 | `doctor --check-updates [--json]` | 本地诊断加一次 npm dist-tags 查询。 |
 | `doctor --probe <url> [--json]` | 对指定的 HTTP(S) URL 发起 HEAD。配置不可用时也可使用，HTTP 重定向原样报告。 |
 | `doctor --feedback --json`（内部） | 本地诊断，跳过托管配置和认证初始化，与所有联网参数互斥。 |

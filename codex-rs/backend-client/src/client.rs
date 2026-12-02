@@ -120,6 +120,7 @@ impl From<codex_http_client::HttpError> for RequestError {
             error @ (codex_http_client::HttpError::Request(_)
             | codex_http_client::HttpError::Route(_)
             | codex_http_client::HttpError::Build(_)
+            | codex_http_client::HttpError::CrossOriginRedirect
             | codex_http_client::HttpError::UnsupportedRedirectScheme(_)
             | codex_http_client::HttpError::TooManyRedirects
             | codex_http_client::HttpError::Timeout) => Self::Other(error.into()),

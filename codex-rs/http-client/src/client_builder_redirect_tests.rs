@@ -9,7 +9,17 @@ use crate::HttpClientBuilder;
 use crate::HttpClientFactory;
 use crate::OutboundProxyPolicy;
 
-async fn assert_model_builder_cross_origin_redirect_refused(status: &'static str) {
+fn managed_model_client_factory() -> HttpClientFactory {
+    let controller = crate::NetworkPolicyController::default();
+    let policy = controller.policy();
+    assert!(controller.publish(policy.revision(), crate::DestinationPolicy::Unrestricted));
+    HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault).with_network_policy(policy)
+}
+
+async fn assert_model_builder_cross_origin_redirect_refused(
+    status: &'static str,
+    http_client_factory: HttpClientFactory,
+) {
     let second = TcpListener::bind("127.0.0.1:0").unwrap();
     second.set_nonblocking(true).unwrap();
     let second_address = second.local_addr().unwrap();
@@ -56,24 +66,52 @@ async fn assert_model_builder_cross_origin_redirect_refused(status: &'static str
     let url = format!("http://{first_address}/v1/responses");
     let client = HttpClientBuilder::new()
         .with_same_origin_redirects()
-        .build_respecting_outbound_proxy_policy(
-            &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
-            &url,
-            ClientRouteClass::Api,
-        )
+        .build_respecting_outbound_proxy_policy(&http_client_factory, &url, ClientRouteClass::Api)
         .unwrap();
 
-    assert!(client.get(&url).send().await.is_err());
+    let error = client
+        .post(&url)
+        .body("synthetic model request")
+        .send()
+        .await
+        .expect_err("cross-origin redirect must fail");
+    assert!(error.is_redirect(), "redirect refusal must be terminal");
     redirector.join().unwrap();
     assert_eq!(observer.join().unwrap(), 0);
 }
 
 #[tokio::test]
 async fn model_client_builder_refuses_cross_origin_307() {
-    assert_model_builder_cross_origin_redirect_refused("307 Temporary Redirect").await;
+    assert_model_builder_cross_origin_redirect_refused(
+        "307 Temporary Redirect",
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn model_client_builder_refuses_cross_origin_308() {
-    assert_model_builder_cross_origin_redirect_refused("308 Permanent Redirect").await;
+    assert_model_builder_cross_origin_redirect_refused(
+        "308 Permanent Redirect",
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_aware_model_client_refuses_cross_origin_307_before_connecting() {
+    assert_model_builder_cross_origin_redirect_refused(
+        "307 Temporary Redirect",
+        managed_model_client_factory(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn route_aware_model_client_refuses_cross_origin_308_before_connecting() {
+    assert_model_builder_cross_origin_redirect_refused(
+        "308 Permanent Redirect",
+        managed_model_client_factory(),
+    )
+    .await;
 }

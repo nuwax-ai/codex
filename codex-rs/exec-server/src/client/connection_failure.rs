@@ -55,6 +55,7 @@ impl ExecServerError {
                 RouteAwareRequestError::Request(_)
                 | RouteAwareRequestError::Route(_)
                 | RouteAwareRequestError::Build(_)
+                | RouteAwareRequestError::CrossOriginRedirect
                 | RouteAwareRequestError::UnsupportedRedirectScheme(_)
                 | RouteAwareRequestError::TooManyRedirects
                 | RouteAwareRequestError::Timeout,

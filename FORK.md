@@ -956,7 +956,9 @@ Analytics 不在此闸内：仍由 `[analytics] enabled` / `--analytics-default-
 **ACP 出站与模型发现（2026-12-02）**。ACP 以隐藏参数
 `app-server --acp-provider-selection-deferred` 启动引擎，并在 supervisor 重启时复用；没有显式
 可信 `requirements.config_server` 时不构造默认 ChatGPT 托管 loader，磁盘旧登录态不能触发
-启动拉取。显式 OpenAI 登录和企业 config server 保留原路径。会话内隐式 Apps MCP、远程插件与
+启动拉取；认证管理器也只加载本地凭据，不在该默认路由阶段激活 Workload Identity 或交换令牌。
+连接初始化的后台 workspace 查询在同一延迟状态直接跳过；显式认证/托管配置更新结束该状态后，
+主动 `account/read` 与后台发现恢复原路径。显式 OpenAI 登录和企业 config server 保留原路径。会话内隐式 Apps MCP、远程插件与
 Git attribution 同时要求当前 provider 使用第一方认证路径且 `NUWAX_OPENAI_EGRESS` 显式开启；
 用户显式 MCP、自建镜像与可托管服务不受影响。Git attribution 在读取或刷新认证前禁用。
 
@@ -965,16 +967,21 @@ ACP `providers/set` 的候选网关目录不再由 Node `fetch`：新增
 禁用重定向的 HTTP 客户端，结构化追加 `/models` 并保留 base query；4xx 返回 `models: null`，
 策略拒绝、3xx、5xx、坏响应和策略变更均明确失败且不回退旧路由或 Node 直连。目录缓存键同时
 包含 provider 配置与有效策略指纹，凭据轮换、策略更新和 supervisor 重启均重新校验。旧引擎
-缺少 RPC 时返回升级 `nuwax-harness` 的错误。
+缺少 RPC 时返回升级 `nuwax-harness` 的错误。`providers/set` 只有候选 `/models` 在当前连接或
+重启后的新连接校验成功才提交到 `providers/list` 与后续会话；失败保留旧路由。旧目录刷新仅在
+发起时的路由对象仍是当前对象时回写，晚返回结果不能覆盖新 provider。
 
 Native、Rig、genai 的模型传输只允许同 scheme/host/port 的重定向，最多 10 跳；原本 Reject 的
 路由仍拒绝。Rig/genai 每次 SDK HTTP 请求及 SSE body 持有 `NetworkPermit`，策略撤销或认证
 所有者切换会终止旧请求/流，不把会话策略固化进共享 TLS 客户端。Native 使用同一
-`ClientRedirectPolicy::SameOrigin` 语义（实现为模型路由的 Default builder）与可撤销 body。
+`ClientRedirectPolicy::SameOrigin` 语义（实现为模型路由的 Default builder）与可撤销 body；受管传输
+关闭 reqwest 自动回调、由连接池手动逐跳处理时，在下一跳建连前执行同一同源判断。三条传输的跨源
+重定向拒绝都按终止错误处理，不触发对首地址的重试。
 
 **Doctor 探测范围（2026-12-02）**。手动诊断允许读取明确配置的托管服务。
 `--network-only` 激活已加载配置中的有效应用网络策略，普通与 seatbelt 均用同一策略 client，
-拒绝在 DNS/建连前发生；`--oss` 显式选择 `oss` provider，探测 URL 用 URL 组件保留 base query
+拒绝在 DNS/建连前发生；`--oss` 复用运行入口的 `resolve_oss_provider`，优先级为
+`--local-provider` > 配置层 `oss_provider`，两者都未配置时明确报错。探测 URL 用 URL 组件保留 base query
 并编码配置参数。`--probe` 只探测给定 URL，两类探测均不跟随重定向。反馈附件的内部诊断跳过
 云配置及可发起令牌交换的认证初始化。详见 [诊断与外联](NUWAX-HARNESS.md#诊断与外联)。
 

@@ -380,13 +380,28 @@ async fn assert_genai_cross_origin_redirect_refused(status: &'static str) {
     let auth: SharedAuthProvider = Arc::new(FixtureAuth);
     let client = build_genai_client(&provider, &auth, AdapterKind::OpenAI).unwrap();
     let result = client
-        .exec_chat(
+        .exec_chat_stream(
             "fixture-model",
             genai::chat::ChatRequest::new(vec![genai::chat::ChatMessage::user("hello")]),
             None,
         )
         .await;
-    assert!(result.is_err());
+    let error = match result {
+        Ok(mut response) => loop {
+            match response.stream.next().await {
+                Some(Err(error)) => break error,
+                Some(Ok(_)) => continue,
+                None => panic!("stream ended before the redirect error"),
+            }
+        },
+        Err(error) => error,
+    };
+    let detail = format!("{error:?}");
+    let mapped = crate::stream::map_genai_error(error);
+    assert!(
+        matches!(mapped, codex_api::ApiError::InvalidRequest { .. }),
+        "error={detail}; mapped={mapped:?}"
+    );
     redirector.join().unwrap();
     assert_eq!(observer.join().unwrap(), 0);
 }

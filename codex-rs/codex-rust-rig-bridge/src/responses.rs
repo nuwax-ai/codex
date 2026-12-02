@@ -576,7 +576,12 @@ pub(crate) fn project_cross_protocol_history(
 /// responses arrive as `InvalidStatusCodeWithDetails` carrying status,
 /// headers, and body; preserving them keeps codex-core's 401-recovery loop
 /// and Retry-After handling working.
-fn map_http_error(error: rig_core::http_client::Error) -> ApiError {
+pub(crate) fn map_http_error(error: rig_core::http_client::Error) -> ApiError {
+    if crate::request_retry::is_redirect_error(&error) {
+        return ApiError::InvalidRequest {
+            message: "rig redirect refused".into(),
+        };
+    }
     if let Some(error) =
         crate::wire_budget::api_error(&error).or_else(|| crate::request_capture::api_error(&error))
     {

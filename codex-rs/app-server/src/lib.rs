@@ -9,7 +9,6 @@ use codex_config::NoopThreadConfigLoader;
 use codex_core::config::Config;
 use codex_core::config::UnsupportedUntrustedApprovalPolicyError;
 use codex_core::resolve_installation_id;
-use codex_login::AuthManager;
 #[cfg(debug_assertions)]
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cli::CliConfigOverrides;
@@ -620,10 +619,7 @@ pub async fn run_main_with_transport_options(
     };
     config.validate_windows_mxc_requirement()?;
     config.auth_config().validate()?;
-    let auth_manager =
-        AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false)
-            .await
-            .map_err(std::io::Error::other)?;
+    let auth_manager = config_manager.auth_manager_for_startup(&config).await?;
     config_manager.update_managed_startup_config_loader(auth_manager.clone(), &config);
     config_manager
         .sync_default_client_residency_requirement()

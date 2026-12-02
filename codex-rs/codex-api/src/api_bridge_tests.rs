@@ -11,6 +11,25 @@ fn map_api_error_maps_server_overloaded() {
     assert!(matches!(err.details(), CodexErrorDetails::ServerOverloaded));
 }
 
+#[test]
+fn redirect_failures_are_terminal() {
+    let err = map_api_error(ApiError::Transport(TransportError::Redirect));
+    assert!(matches!(
+        err.details(),
+        CodexErrorDetails::InvalidRequest(message) if message == "cross-origin redirect refused"
+    ));
+    let retry = codex_client::RetryOn {
+        retry_429: true,
+        retry_5xx: true,
+        retry_transport: true,
+    };
+    assert!(!retry.should_retry(
+        &TransportError::Redirect,
+        /*attempt*/ 1,
+        /*max_attempts*/ 6
+    ));
+}
+
 #[tokio::test(start_paused = true)]
 async fn http_policy_capacity_preserves_retry_advice_and_terminal_behavior() {
     use std::time::Duration;

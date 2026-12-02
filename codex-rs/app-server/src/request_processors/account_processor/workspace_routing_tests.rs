@@ -168,6 +168,130 @@ async fn background_routing_skips_config_until_chatgpt_sign_in(
     Ok(())
 }
 
+#[tokio::test]
+async fn deferred_startup_skips_leftover_chatgpt_routing_until_explicit_auth_update()
+-> anyhow::Result<()> {
+    use app_test_support::ChatGptAuthFixture;
+    use app_test_support::write_chatgpt_auth;
+    use codex_config::CloudConfigBundleLoader;
+    use codex_config::LoaderOverrides;
+    use codex_config::types::AuthCredentialsStoreMode;
+    use codex_exec_server::EnvironmentManager;
+    use codex_login::AuthKeyringBackendKind;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    let home = tempfile::tempdir()?;
+    let backend = wiremock::MockServer::start().await;
+    app_test_support::mount_workspace_routing(&backend).await;
+    let loads = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&loads);
+    let loader = CloudConfigBundleLoader::from_getter(move || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        async { Ok(None) }
+    });
+    let manager = ConfigManager::new_for_tests(
+        home.path().to_path_buf(),
+        vec![(
+            "chatgpt_base_url".into(),
+            format!("{}/backend-api", backend.uri()).into(),
+        )],
+        LoaderOverrides::without_managed_config_for_tests(),
+        loader,
+    )
+    .with_provider_selection_deferred(true);
+    let config = Arc::new(
+        manager
+            .load_latest_config(Some(home.path().to_path_buf()))
+            .await?,
+    );
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("access-chatgpt").account_id("account-123"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    let auth_manager = Arc::new(
+        AuthManager::new(
+            home.path().to_path_buf(),
+            false,
+            AuthCredentialsStoreMode::File,
+            None,
+            Some(config.chatgpt_base_url.clone()),
+            AuthKeyringBackendKind::default(),
+            config.auth_config().auth_route_config,
+        )
+        .await,
+    );
+    assert!(
+        auth_manager
+            .auth_cached()
+            .is_some_and(|auth| auth.is_chatgpt_auth())
+    );
+    let threads = Arc::new(
+        codex_core::test_support::thread_manager_with_models_provider_and_home(
+            CodexAuth::from_api_key("dummy"),
+            config.model_provider.clone(),
+            config.codex_home.to_path_buf(),
+            Arc::new(EnvironmentManager::default_for_tests()),
+        ),
+    );
+    let (sender, _receiver) = tokio::sync::mpsc::channel(16);
+    let outgoing = Arc::new(OutgoingMessageSender::new(
+        sender,
+        codex_analytics::AnalyticsEventsClient::disabled(),
+    ));
+    let model_catalog = Arc::new(crate::model_catalog::ModelCatalog::new(
+        manager.clone(),
+        Some(config.cwd.to_path_buf()),
+        Arc::clone(&config),
+        threads.get_models_manager(),
+        Arc::clone(&auth_manager),
+    ));
+    let processor = AccountRequestProcessor::new(
+        Arc::clone(&auth_manager),
+        threads,
+        outgoing,
+        Arc::clone(&config),
+        manager.clone(),
+        model_catalog,
+    );
+    let initial_loads = loads.load(Ordering::SeqCst);
+    for _ in 0..3 {
+        assert!(
+            processor
+                .read_account_for_background_workspace_routing()
+                .await?
+                .is_none()
+        );
+    }
+    assert!(
+        backend
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    );
+    assert_eq!(loads.load(Ordering::SeqCst), initial_loads);
+
+    manager.update_managed_config_loader(Arc::clone(&auth_manager), &config);
+    assert!(!manager.provider_selection_is_deferred(&config));
+    assert!(
+        processor
+            .read_account_for_background_workspace_routing()
+            .await?
+            .is_some()
+    );
+    assert!(
+        !backend
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    );
+    assert!(loads.load(Ordering::SeqCst) > 0);
+    Ok(())
+}
+
 #[test_case(Some("https://gov.chatgpt.com/backend-api/"), "NO_CONSTRAINT", "https://gov.chatgpt.com"; "configured_only")]
 #[test_case(None, "https://gov.chatgpt.com", "https://gov.chatgpt.com"; "discovered_only")]
 #[test_case(Some("https://GOV.chatgpt.com:443/backend-api/"), "https://gov.chatgpt.com", "https://gov.chatgpt.com"; "matching_effective_port")]

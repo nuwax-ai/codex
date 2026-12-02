@@ -31,6 +31,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::RwLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use tokio_util::sync::CancellationToken;
 use toml::Value as TomlValue;
 use tracing::instrument;
@@ -59,7 +61,7 @@ pub(crate) struct ConfigManager {
     local_network_policy: codex_http_client::NetworkPolicyController,
     network_policy_reload: Arc<tokio::sync::Semaphore>,
     network_policy_snapshot: Arc<RwLock<Option<Arc<ApplicationPolicySnapshot>>>>,
-    provider_selection_deferred: bool,
+    provider_selection_deferred: Arc<AtomicBool>,
     /// Captured before config loading so a reload also revokes pending startups.
     mcp_ema_cancellation: Arc<Mutex<EmaCancellationRoots>>,
 }
@@ -124,7 +126,7 @@ impl ConfigManager {
             local_network_policy: Default::default(),
             network_policy_reload: Arc::new(tokio::sync::Semaphore::new(/*permits*/ 1)),
             network_policy_snapshot: Arc::default(),
-            provider_selection_deferred: false,
+            provider_selection_deferred: Arc::new(AtomicBool::new(false)),
             mcp_ema_cancellation: Arc::default(),
         }
     }
@@ -172,8 +174,17 @@ impl ConfigManager {
     }
 
     pub(crate) fn with_provider_selection_deferred(mut self, deferred: bool) -> Self {
-        self.provider_selection_deferred = deferred;
+        self.provider_selection_deferred = Arc::new(AtomicBool::new(deferred));
         self
+    }
+
+    pub(crate) fn provider_selection_is_deferred(&self, config: &Config) -> bool {
+        self.provider_selection_deferred.load(Ordering::SeqCst)
+            && config
+                .config_layer_stack
+                .requirements_toml()
+                .config_server
+                .is_none()
     }
 
     pub(crate) fn user_config_path(&self) -> std::io::Result<AbsolutePathBuf> {
@@ -213,13 +224,7 @@ impl ConfigManager {
         auth_manager: Arc<AuthManager>,
         config: &Config,
     ) {
-        if self.provider_selection_deferred
-            && config
-                .config_layer_stack
-                .requirements_toml()
-                .config_server
-                .is_none()
-        {
+        if self.provider_selection_is_deferred(config) {
             if let Ok(mut guard) = self.cloud_config_bundle.write() {
                 guard.retire_ema_policy();
                 *guard = CloudConfigBundleLoader::default();
@@ -237,6 +242,8 @@ impl ConfigManager {
         auth_manager: Arc<AuthManager>,
         config: &Config,
     ) {
+        self.provider_selection_deferred
+            .store(false, Ordering::SeqCst);
         // Keep config-server settings and their refresh worker when only
         // ChatGPT/API-key credentials change.
         if self
@@ -509,6 +516,22 @@ impl ConfigManager {
         Ok(())
     }
 
+    pub(crate) async fn auth_manager_for_startup(
+        &self,
+        config: &Config,
+    ) -> std::io::Result<Arc<AuthManager>> {
+        if self.provider_selection_is_deferred(config) {
+            Ok(AuthManager::shared_from_config_without_external_auth(
+                config, /*enable_codex_api_key_env*/ false,
+            )
+            .await)
+        } else {
+            AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ false)
+                .await
+                .map_err(std::io::Error::other)
+        }
+    }
+
     /// Load local policy before auth, then fetch the account's cloud configuration.
     /// Callers choose their error/recovery policy before initializing any runtimes.
     pub(crate) async fn load_managed_startup_config(
@@ -516,10 +539,7 @@ impl ConfigManager {
         cwd: Option<PathBuf>,
     ) -> std::io::Result<CloudStartupConfig> {
         let bootstrap = self.load_startup_config(cwd.clone()).await?.config;
-        let auth =
-            AuthManager::shared_from_config(&bootstrap, /*enable_codex_api_key_env*/ false)
-                .await
-                .map_err(std::io::Error::other)?;
+        let auth = self.auth_manager_for_startup(&bootstrap).await?;
         self.update_managed_startup_config_loader(auth, &bootstrap);
         let config = self.load_latest_config(cwd).await;
         Ok(CloudStartupConfig { bootstrap, config })

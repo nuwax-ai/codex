@@ -2192,6 +2192,22 @@ async fn shared_from_config_prefers_workload_identity_to_explicit_access_token()
 
 #[tokio::test]
 #[serial(codex_auth_env)]
+async fn shared_without_external_auth_does_not_activate_workload_identity() {
+    let codex_home = tempdir().expect("tempdir");
+    let config = test_auth_manager_config(codex_home.path());
+    let _rule_guard = EnvVarGuard::set(OPENAI_FEDERATION_RULE_ID_ENV_VAR, "rule-one");
+    let _assertion_file_guard = EnvVarGuard::remove(OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR);
+
+    let manager = AuthManager::shared_from_config_without_external_auth(
+        &config, /*enable_codex_api_key_env*/ false,
+    )
+    .await;
+
+    assert!(!manager.is_workload_identity_selected());
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
 async fn load_auth_reads_access_token_from_env() {
     let codex_home = tempdir().unwrap();
     let mut expected_record = agent_identity_record(WORKSPACE_ID_ALLOWED);

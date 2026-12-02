@@ -95,6 +95,30 @@ pub(crate) async fn send_streaming(
     Err(Error::transient(TransportError::RetryLimit))
 }
 
+pub(crate) fn is_redirect_error(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if let Some(error) = error.downcast_ref::<reqwest_rig::Error>() {
+            return error.is_redirect();
+        }
+        if let Some(Error::Transient(inner) | Error::Permanent(inner)) =
+            error.downcast_ref::<Error>()
+        {
+            error = inner.as_ref();
+            continue;
+        }
+        if let Some(rig_core::error::ProviderError::Http(inner)) =
+            error.downcast_ref::<rig_core::error::ProviderError>()
+        {
+            error = &**inner;
+            continue;
+        }
+        let Some(source) = error.source() else {
+            return false;
+        };
+        error = source;
+    }
+}
+
 fn classify(error: &Error) -> Option<TransportError> {
     match error {
         Error::InvalidStatusCodeWithDetails { status, .. } => Some(TransportError::Http {
@@ -111,7 +135,9 @@ fn classify(error: &Error) -> Option<TransportError> {
         // wraps, instead of being re-judged from the reqwest error inside.
         Error::Transient(source) => {
             let error = source.downcast_ref::<reqwest_rig::Error>()?;
-            if error.is_timeout() {
+            if error.is_redirect() {
+                None
+            } else if error.is_timeout() {
                 Some(TransportError::Timeout)
             } else if error.is_connect() || error.is_request() || error.is_body() {
                 Some(TransportError::Network("Rig HTTP request failed".into()))

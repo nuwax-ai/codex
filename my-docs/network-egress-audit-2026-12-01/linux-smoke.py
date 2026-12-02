@@ -125,7 +125,7 @@ def request(proc, msg_id, method, params, timeout=30):
     raise TimeoutError(f"no response for {method}")
 
 
-def run_protocol(protocol_version, mock_port, proxy_port):
+def run_protocol(protocol_version, mock_port, proxy_port, workload_identity=False):
     global model_urls, response_requests, proxy_attempts
     model_urls = []
     response_requests = 0
@@ -135,8 +135,12 @@ def run_protocol(protocol_version, mock_port, proxy_port):
     root = tempfile.mkdtemp(prefix="acp-egress-linux-")
     workspace = os.path.join(root, "workspace")
     codex_home = os.path.join(root, "codex-home")
+    identity_token = os.path.join(root, "synthetic-identity-assertion")
     os.makedirs(workspace)
     os.makedirs(codex_home)
+    if workload_identity:
+        with open(identity_token, "w", encoding="utf-8") as handle:
+            handle.write("synthetic-identity-assertion")
 
     with open(os.path.join(codex_home, "config.toml"), "w", encoding="utf-8") as f:
         f.write(
@@ -177,6 +181,10 @@ def run_protocol(protocol_version, mock_port, proxy_port):
         "HTTPS_PROXY": f"http://127.0.0.1:{proxy_port}",
         "ALL_PROXY": f"http://127.0.0.1:{proxy_port}",
         "NO_PROXY": "127.0.0.1,localhost",
+        **({
+            "OPENAI_FEDERATION_RULE_ID": "synthetic-rule",
+            "OPENAI_IDENTITY_TOKEN_FILE": identity_token,
+        } if workload_identity else {}),
     }
     proc = subprocess.Popen(
         [ACP_BIN],
@@ -259,6 +267,7 @@ def run_protocol(protocol_version, mock_port, proxy_port):
 
         print(json.dumps({
             "protocol": f"v{protocol_version}",
+            "workloadIdentity": workload_identity,
             "modelListUrls": model_urls,
             "responseRequests": response_requests,
             "proxyAttempts": proxy_attempts,

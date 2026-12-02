@@ -43,7 +43,7 @@ ACP `dev@cabb4cf4fcd54d5bc7cdf7f3bfe7f106475154c7`。设计与验收目标见
 
 - `doctor --network-only` 激活已加载配置的有效应用网络策略；普通与 seatbelt 使用同一策略 client。
 - 策略不可用或目标被拒绝时停止，错误明确说明 application network policy。
-- `--oss` 默认使用实际生效的 `ollama` provider。
+- `--oss` 复用运行入口的 OSS provider 解析：`--local-provider` > 配置层 `oss_provider`；无配置时明确报错。
 - 探测 URL 通过 URL 组件构造，保留 base query 并编码配置参数；仍不跟随重定向。
 - 显式 `doctor --probe` 保持配置无关；反馈内部诊断保持本地。
 
@@ -77,6 +77,26 @@ Linux 制品在 `python:3.13-slim`（aarch64）容器内用同一套合成凭据
 `/v1/models?tenant=synthetic`、1 次 `/responses`、0 次计数代理尝试，v1 `stopReason=end_turn`，
 v2 收到 idle 状态。复现脚本见 [linux-smoke.py](linux-smoke.py)。
 
+## 第二轮复审修复（2026-12-02）
+
+- Native 受管传输的手动逐跳路径在下一跳建连前执行同源检查；Rig/genai 的跨源重定向错误映射为终止错误，不再重试首地址。
+- 延迟 provider 启动只加载本地 AuthManager，不激活 Workload Identity；同一默认路由状态跳过后台 workspace 查询，显式认证/托管更新后恢复。
+- ACP 候选 provider 仅在当前或替换连接的 `/models` 校验成功后提交；旧目录刷新按路由对象身份回写，不能覆盖新路由。
+- doctor 从同一配置层解析 OSS provider：`--local-provider` > `oss_provider`，无配置时报错。
+
+| 验证 | 结果 |
+| --- | --- |
+| HTTP client + codex-api + Rig/genai（含重定向、撤销） | 921 passed / 1 failed / 1 skipped；唯一失败为 `map_http_error_classifies_provider_codes` 的 404 重试断言，本轮未改该路径 |
+| app-server 模型发现/延迟/workspace + doctor 路由 | 25/25 |
+| ACP providers + discovery 定向 | 54/54 |
+| ACP 默认全量 | 2633 passed / 39 skipped / 0 failed |
+| ACP 真进程：v1/v2 × 旧 ChatGPT 登录/Workload Identity | 源码入口 4/4，npm tarball 入口 4/4，第一方代理尝试均为 0 |
+| 发布形态反例：Native/Rig/genai × 307/308 | 6/6；首地址均 1 次、第二地址均 0 次、第一方代理均 0 次，代理阳性对照 1 次 |
+| Harness workspace | `cargo check --workspace --all-targets` 通过 |
+| doctor 隔离实跑 | 配置 lmstudio 选择 lmstudio；显式 flag 选择 ollama |
+
+默认 npm 阻塞仍存在：复查时 `@nuwax-ai/nuwax-harness` 的 latest 仍为 `0.18.82`。因此本轮 npm 真进程证据显式使用当前本地 Harness，不能替代默认安装验收；须先发布新 Harness，再更新 ACP dependencies/lock 并复验默认入口。
+
 ## 真实 MiMo 补充验收（2026-12-02）
 
 使用账号实际可用的 `mimo-v2.6-flash` 与 `mimo-v2.6-pro`，密钥仅经进程环境变量/
@@ -100,30 +120,30 @@ v2 收到 idle 状态。复现脚本见 [linux-smoke.py](linux-smoke.py)。
 
 | 制品 | SHA-256 |
 | --- | --- |
-| ACP Linux x64 `dist/bin/codex-acp-x64-linux` | `663631fa0551868ef9364ff43e1b9dc0a423de870c6c5ad30b53b7d5f8f2f713` |
-| ACP Linux x64 zip | `cd7c96324f95014707793899879b49d3ce265d7687850c5743aba913a133173c` |
-| ACP Linux arm64 `dist/bin/codex-acp-arm64-linux` | `dbdf13abfcbd5f015e7ceb25895ef363c5b398d89ad65e9ab9901ab8d7d4eca2` |
-| ACP Linux arm64 zip | `08634bd3460b7247908e33f28c45529510d83738702873b9d8c01a432f36f2e2` |
-| npm tarball `nuwax-ai-nuwax-harness-acp-ts-1.2.68.tgz` | `780b32cefcc86e57db8aad1cccbc844704b17d15b2e8bf6ff976e49c7adf97e8` |
-| Harness Linux arm64 `nuwax-harness-linux-arm64`（405 MB，`--version` 输出 `0.0.0`） | `165ea964c2c5363cac637f0ee2199d2762af5ff819ea5a9f11b2b5140cf6f7c7` |
-| Harness Linux arm64 tar.gz（136 MB） | `bf29417004a5dbb6ead2783273797cbecb403d85372a5f53ef76f6931ca71e85` |
+| ACP Linux arm64 `dist/bin/codex-acp-arm64-linux` | `b3300a06e476573a730843c002fb9bfaa718c0c6e518548ed66fb521ee0d68e8` |
+| ACP Linux arm64 zip | `9200c7c2aaad851a25f200a74d39ccf27a73ddacb815908c4a0f1e1cc21b2633` |
+| npm tarball `nuwax-ai-nuwax-harness-acp-ts-1.2.68.tgz` | `c3d8e7488ed95be03524155e2f093cd44b4cdee6c073eee16773ccff3183ba6b` |
+| Harness Linux arm64 `nuwax-harness-linux-arm64` | `d62525e70a135d9c31d727bb3aa1fffc12fa9ed959ce451fc6b579b331f6455e` |
+| Harness Linux arm64 tar.gz | `11a4d8910231755936feb2dd43f7cd574998af433599184de6a8e76b109a9b0d` |
 
-npm 打包自身打印的 shasum 为 `5ac2bfc5eb4e7ad68afb8fd6fa580636a3d81fdc`（SHA-1），
+npm 打包自身打印的 shasum 为 `18128d125b58ff20248b81235cef8bcaa552f0e0`（SHA-1），
 上表为对 tarball 计算的 SHA-256。Harness Linux 候选使用容器内 `rust:1.99.1`（aarch64）
-与预取受信任的 `rusty-v8-v152.2.0` 制品构建，release 首次编译耗时 25m09s，复核修复后增量重建耗时 15m02s；下表为最终制品。
+与预取受信任的 `rusty-v8-v152.2.0` 制品构建，最终增量编译耗时 18m08s；Linux x64 本轮未重建。
+
+最终 Linux arm64 发布包运行 [redirect-smoke.py](redirect-smoke.py)：v1/v2 Workload Identity 正常路径均通过；
+Native/Rig/genai × 307/308 共 6/6 通过，首地址均 1 次、第二地址均 0 次，第一方代理尝试为 0，代理阳性对照为 1。
+`strace -f -e trace=connect,sendto` 记录 11 次 INET connect，全部为 `127.0.0.1`，非回环连接 0；
+本组未观察到 DNS sendto。原始摘要在 `/tmp/nuwax-second-review-evidence-20261202/strace.log` 与
+`strace-summary.json`。
 
 ## 验收边界
 
-- 本轮的真进程证据采集于应用层：隔离 `CODEX_HOME` + 合成旧登录 + 回环 mock + 计数代理，
-  统计的是进程实际发出的 HTTP/HTTPS 代理尝试；没有在宿主机上做 system-wide DNS 抓包、
-  `connect()` 系统调用跟踪或 IPv4/IPv6 pcap。因此“零出站”指计数代理观测到的零次应用层
-  尝试，而不是内核层抓包结论。
-- 真进程矩阵覆盖冷启动、遗留企业登录、首轮、`session/close` + `session/resume` 与退出；
-  环境变量网关、磁盘自定义 provider、显式 OpenAI 登录/企业 `config_server` 正对照和
-  supervisor 强制重启没有全部纳入同一真进程矩阵。其中 supervisor 重启参数由恢复测试覆盖，
-  显式 OpenAI 与企业配置路径由代码路径和既有测试保证，本轮未新增真进程正对照。
+- 真进程证据以隔离 `CODEX_HOME` + 合成登录/Workload Identity + 回环 mock + 计数代理为主；最终 Linux arm64
+  另有容器内 `strace connect/sendto`。没有做宿主 system-wide DNS 抓包或 IPv4/IPv6 pcap，因此“零出站”指上述观测范围内为零。
+- 真进程矩阵覆盖冷启动、旧 ChatGPT 登录、Workload Identity、首轮、`session/close` + `session/resume`、退出，
+  以及 Native/Rig/genai 的 307/308。显式 OpenAI 登录、企业 config server 正对照未新增真进程用例；supervisor
+  重启参数由恢复测试覆盖。重定向用例先设置显式会话标题，避免异步标题生成被误计为模型重试。
 - 制品验收同时覆盖 macOS arm64（npm tarball 真实入口 + 本机源码 Harness）和 Linux arm64
-  容器（ACP arm64 单文件包 + Harness arm64 候选）。Linux x64 单文件包只做了构建与摘要记录，
-  未在 x64 容器内跑运行期用例。
+  容器（ACP arm64 单文件包 + Harness arm64 候选）。Linux x64 单文件包本轮未重建、未运行。
 - 默认 ACP 套件排除了 `src/__tests__/integration/**` 与 e2e 目录；本轮的
   `acp-egress.test.ts` 是单独执行的 2 项真进程用例。

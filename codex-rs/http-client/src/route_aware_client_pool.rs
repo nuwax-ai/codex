@@ -101,6 +101,8 @@ pub enum RouteAwareRequestError {
     Route(#[from] RouteAwareClientPoolError),
     #[error("failed to build route-aware request: {0}")]
     Build(String),
+    #[error("cross-origin redirect refused")]
+    CrossOriginRedirect,
     #[error("redirect target uses unsupported URL scheme: {0}")]
     UnsupportedRedirectScheme(String),
     #[error("too many redirects")]
@@ -151,6 +153,7 @@ impl RouteAwareRequestError {
             | Self::Request(_)
             | Self::Policy(_)
             | Self::Build(_)
+            | Self::CrossOriginRedirect
             | Self::UnsupportedRedirectScheme(_)
             | Self::TooManyRedirects
             | Self::Timeout => None,
@@ -163,6 +166,7 @@ impl RouteAwareRequestError {
             Self::Route(_)
             | Self::Policy(_)
             | Self::Build(_)
+            | Self::CrossOriginRedirect
             | Self::UnsupportedRedirectScheme(_)
             | Self::TooManyRedirects
             | Self::Timeout => None,
@@ -187,6 +191,11 @@ impl RouteAwareRequestError {
 
     pub fn is_request(&self) -> bool {
         matches!(self, Self::Request(error) if error.is_request())
+    }
+
+    pub fn is_redirect(&self) -> bool {
+        matches!(self, Self::Request(error) if error.is_redirect())
+            || matches!(self, Self::CrossOriginRedirect)
     }
 
     pub fn url_mut(&mut self) -> Option<&mut reqwest::Url> {

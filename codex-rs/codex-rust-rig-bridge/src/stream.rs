@@ -686,6 +686,11 @@ fn stream_via_rig_attempt(
 /// triggers.
 pub(crate) fn map_provider_error(e: rig_core::error::ProviderError) -> ApiError {
     use rig_core::error::ProviderError;
+    if crate::request_retry::is_redirect_error(&e) {
+        return ApiError::InvalidRequest {
+            message: "rig redirect refused".into(),
+        };
+    }
     if let Some(error) =
         crate::wire_budget::api_error(&e).or_else(|| crate::request_capture::api_error(&e))
     {

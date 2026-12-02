@@ -3223,6 +3223,17 @@ impl AuthManager {
         )
     }
 
+    /// Builds a shared manager without activating process-configured external auth.
+    pub async fn shared_from_config_without_external_auth(
+        config: &impl AuthManagerConfig,
+        enable_codex_api_key_env: bool,
+    ) -> Arc<Self> {
+        Arc::new(
+            Self::new_from_auth_config(auth_config_from(config), enable_codex_api_key_env, None)
+                .await,
+        )
+    }
+
     /// Builds a shared manager and activates process-configured workload identity when selected.
     pub async fn shared_from_config(
         config: &impl AuthManagerConfig,

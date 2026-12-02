@@ -118,6 +118,9 @@ impl ReqwestTransport {
     }
 
     fn map_error(err: crate::HttpError) -> TransportError {
+        if err.is_redirect() {
+            return TransportError::Redirect;
+        }
         let err = err.without_url();
         if let crate::HttpError::Policy(denied) = err {
             TransportError::Policy(denied)
@@ -137,6 +140,7 @@ impl ReqwestTransport {
             RouteAwareRequestError::Timeout => TransportError::Timeout,
             RouteAwareRequestError::Route(error) => TransportError::Build(error.to_string()),
             RouteAwareRequestError::Build(error) => TransportError::Build(error),
+            RouteAwareRequestError::CrossOriginRedirect => TransportError::Redirect,
             error @ (RouteAwareRequestError::UnsupportedRedirectScheme(_)
             | RouteAwareRequestError::TooManyRedirects) => {
                 TransportError::Network(error.to_string())

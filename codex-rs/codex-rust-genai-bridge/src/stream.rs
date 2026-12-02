@@ -31,10 +31,40 @@ const RESPONSE_STREAM_CHANNEL_CAPACITY: usize = 256;
 /// status when genai surfaced one (WebCallFailed → webc::Error::
 /// ResponseFailedStatus) so codex-core's 401-recovery loop triggers for the
 /// genai bridge exactly as it does for rig.
-fn map_genai_error(e: genai::Error) -> ApiError {
+pub(crate) fn map_genai_error(e: genai::Error) -> ApiError {
+    let redirect = match &e {
+        genai::Error::WebModelCall { webc_error, .. }
+        | genai::Error::WebAdapterCall { webc_error, .. } => {
+            matches!(webc_error, genai::webc::Error::Reqwest(error) if error.is_redirect())
+        }
+        genai::Error::WebStream { error, .. } => {
+            if let Some(genai::webc::Error::Reqwest(error)) =
+                error.downcast_ref::<genai::webc::Error>()
+            {
+                error.is_redirect()
+            } else {
+                error
+                    .downcast_ref::<reqwest_rig::Error>()
+                    .is_some_and(|error| error.is_redirect())
+            }
+        }
+        _ => false,
+    };
+    if redirect {
+        return ApiError::InvalidRequest {
+            message: "genai redirect refused".into(),
+        };
+    }
     // Walk the error chain looking for the webc status error.
     let mut source: Option<&dyn std::error::Error> = Some(&e);
     while let Some(err) = source {
+        if let Some(genai::webc::Error::Reqwest(error)) = err.downcast_ref::<genai::webc::Error>()
+            && error.is_redirect()
+        {
+            return ApiError::InvalidRequest {
+                message: "genai redirect refused".into(),
+            };
+        }
         if let Some(webc_err) = err.downcast_ref::<genai::webc::Error>()
             && let genai::webc::Error::ResponseFailedStatus { status, .. } = webc_err
             && let Ok(code) = http::StatusCode::from_u16(status.as_u16())

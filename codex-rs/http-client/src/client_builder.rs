@@ -141,6 +141,10 @@ impl HttpClientBuilder {
         self.follow_redirects
     }
 
+    pub(crate) fn same_origin_redirects_only(&self) -> bool {
+        self.same_origin_redirects_only
+    }
+
     pub(crate) fn request_logging_enabled(&self) -> bool {
         self.request_logging == RequestLogging::Enabled
     }
