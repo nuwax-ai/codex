@@ -149,6 +149,11 @@ nuwax-harness exec '请只回复 OK'
 Responses 为 `https://open.bigmodel.cn/api/v1`，Anthropic 为
 `https://open.bigmodel.cn/api/anthropic`；实际以你账号所属套餐提供的地址和模型为准。
 
+注意：`genai` 备用桥的 Anthropic 适配器把 base 当作 Messages 前缀，直接在后面拼
+`messages`；主 `rig` 桥会补 `/v1/messages`。以 MiMo 为例，rig 填
+`https://token-plan-cn.xiaomimimo.com/anthropic`，genai 则要填
+`https://token-plan-cn.xiaomimimo.com/anthropic/v1`，否则会 404。
+
 切换到原生 Responses：
 
 ```bash

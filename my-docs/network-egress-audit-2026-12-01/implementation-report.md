@@ -77,6 +77,25 @@ Linux 制品在 `python:3.13-slim`（aarch64）容器内用同一套合成凭据
 `/v1/models?tenant=synthetic`、1 次 `/responses`、0 次计数代理尝试，v1 `stopReason=end_turn`，
 v2 收到 idle 状态。复现脚本见 [linux-smoke.py](linux-smoke.py)。
 
+## 真实 MiMo 补充验收（2026-12-02）
+
+使用账号实际可用的 `mimo-v2.6-flash` 与 `mimo-v2.6-pro`，密钥仅经进程环境变量/
+`providers/set` 请求头注入，未写入仓库、配置或日志。
+
+- API 实际 `/v1/models` 返回 `mimo-v2.6-flash`、`mimo-v2.6-pro`、
+  `mimo-v2.6-pro-ultraspeed` 等；文档中的 `mimo-v2.6` 在当前账号返回
+  `Unsupported model`，`mimo-v2.6-pro-ultraspeed` 在 Chat 线同样返回不支持。
+- `codex exec` 经 rig：Chat、Responses、Anthropic 三线 × flash/pro 均正常回复“收到”。
+- 工具往返：Chat、Responses、Anthropic 三线均执行 `printf mimo-tool-ok` 并把输出回传。
+- 多轮恢复：三线 `exec resume` 后均正确回答首轮记住的数字 `42`。
+- genai Chat 正常；genai Anthropic 需把 base 填到 `.../anthropic/v1`（rig 填
+  `.../anthropic`），已在 `NUWAX-HARNESS.md` 说明。
+- Native Responses 对 MiMo 返回
+  `responses_feature_not_supported / custom tools require MiMo freeform Responses lite mode`，
+  与 `FORK.md` 已记录的厂商限制一致；默认 rig Responses 正常。
+- ACP 真进程 v1/v2 以 `mimo-v2.6-pro` 跑 `openai`（Chat）、`openai-responses`、
+  `anthropic` 三种 `providers/set`，6/6 回复“收到”，覆盖新的策略化 `/models` RPC。
+
 ## 制品
 
 | 制品 | SHA-256 |
