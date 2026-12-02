@@ -63,6 +63,17 @@ Completions(或 Anthropic Messages)协议发给厂商,再把流式响应转回 c
 
 ## 三、核心设计决策(审查时请验证合理性)
 
+### ACP 出站收口（2026-12-02）
+
+ACP 首次 spawn 与 supervisor 重启均使用延迟 provider 引导模式，无显式 config server 时不加载
+默认 ChatGPT 托管配置。Apps、远程插件与 Git attribution 按当前会话路由及第一方出站开关授权。
+候选网关 `/models` 由 app-server 的 `modelProvider/models/list` 在有效网络策略下发送；
+`modelProvider/models/context` 为目录缓存提供策略指纹，ACP 不允许 Node 直连回退。Native、Rig、
+genai 仅允许同源最多 10 跳，Rig/genai 的实际请求与 SSE 全程持有可撤销 NetworkPermit。审查时重点
+检查：启动/重启无隐式第一方请求、托管 deny 在 DNS/建连前失败、跨源第二目标零连接、旧流随撤销
+终止、doctor 的普通/seatbelt 路径使用同一策略。方案与验收见
+`my-docs/network-egress-audit-2026-12-01/acp-remediation-plan.md`。
+
 1. **分派策略**(core/src/client.rs)——以 2026-09-30 HEAD 为准:
    - `wire_api = "chat"` → 桥的 Chat Completions 路由(显式协议,不按 URL 推断;URL 启发式仅存在于 live 测试 harness 的桥级直连辅助)
    - `wire_api = "anthropic"` → 显式走桥的 Anthropic Messages 路由(StepFun 类网关)

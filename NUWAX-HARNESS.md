@@ -687,15 +687,19 @@ MCP 工具应返回 image 内容块，Code Mode 使用图片输出接口。图�
 3. `nuwax-harness doctor --json` 的 provider、wire 和 bridge 是否符合选择。
 4. 是否有 CLI `-c`、本地配置或 ACP 的显式 provider/auth 选择覆盖了环境入口。
 5. 上下文窗口、输出上限和模型实际能力是否一致。
-6. 抓包看到 `chatgpt.com`，或日志里出现本机 hostname 与 `installation_id`：说明 OpenAI
-   第一方出站总闸被打开了。它默认**关闭**，只有 `NUWAX_OPENAI_EGRESS=1` 才打开（其他
-   非空值按"写错"处理：报一次并保持关闭）。fork 面向经自有网关访问厂商模型的部署，
-   这类自行联网的启动行为（app-server 远程控制、插件目录/已装态同步、curated 同步）
-   不应在默认配置下发生。**版本注意**：引擎 `0.18.59` 及更早版本的 `codex exec`
-   （含 `--ephemeral`）不经过这道闸，每次运行都会自行请求
-   `chatgpt.com/backend-api/plugins/featured` 与 `github.com`（curated 同步）；之后的
-   版本里 `exec`、TUI、app-server 全部受闸。内网部署不要用 `0.18.59` 及更早版本
-   直接跑 `exec`。自建的插件目录镜像（非 OpenAI 域名）在闸关时照常可用。
+6. 抓包看到 `chatgpt.com`，或日志里出现本机 hostname 与 `installation_id`：先核对目标与
+   发起路径。OpenAI 第一方出站总闸默认**关闭**，只有 `NUWAX_OPENAI_EGRESS=1` 才打开
+   （其他非空值按“写错”处理：报一次并保持关闭）。但旧版托管配置 loader、认证刷新与
+   Git attribution 曾独立于该开关，不能仅凭目标域名断言开关已打开。2026-12-02 起，ACP
+   延迟 provider 引导不加载默认 ChatGPT 托管配置；Apps、远程插件与 Git attribution 还要求
+   当前会话 provider 使用第一方认证路径。默认自定义网关的启动、首轮、恢复和重启均不应
+   因遗留登录态连接第一方服务。fork 面向经自有网关访问厂商模型的部署，这类自行联网的
+   启动行为（app-server 远程控制、插件目录/已装态同步、curated 同步）不应在默认配置下
+   发生。**版本注意**：引擎 `0.18.59` 及更早版本的 `codex exec`（含 `--ephemeral`）不经过
+   这道闸，每次运行都会自行请求 `chatgpt.com/backend-api/plugins/featured` 与
+   `github.com`（curated 同步）；之后的版本里 `exec`、TUI、app-server 全部受闸。内网部署
+   不要用 `0.18.59` 及更早版本直接跑 `exec`。自建的插件目录镜像（非 OpenAI 域名）在闸关时
+   照常可用。
 
 自定义/未知模型收到的身份声明会注入**实际模型名**（"You are the {模型} model
 … running in nuwax-harness"），因此询问"你是什么模型"应回答真实型号与
@@ -711,7 +715,7 @@ nuwax-harness；目录内官方模型（gpt-\*）保持上游身份声明。
 | 命令 | 联网行为 |
 | --- | --- |
 | `doctor [--json]` | 读取明确配置的托管服务，默认跳过模型和版本连通性探测。 |
-| `doctor --network-only [--json]` | 探测已配置的模型端点及适用的模型目录。空配置或无法确定模型端点时报错；无凭据的默认配置不会探测 ChatGPT。HTTP 重定向原样报告。 |
+| `doctor --network-only [--json]` | 加载并激活与运行时相同的有效应用网络策略；策略不可用时停止，拒绝目标在 DNS/建连前失败。普通与 seatbelt 探测共用该策略。按实际 OSS provider 选择 Ollama 等端点并保留 base URL 查询参数；HTTP 重定向原样报告。 |
 | `doctor --check-updates [--json]` | 本地诊断加一次 npm dist-tags 查询。 |
 | `doctor --probe <url> [--json]` | 对指定的 HTTP(S) URL 发起 HEAD。配置不可用时也可使用，HTTP 重定向原样报告。 |
 | `doctor --feedback --json`（内部） | 本地诊断，跳过托管配置和认证初始化，与所有联网参数互斥。 |
