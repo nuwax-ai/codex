@@ -73,6 +73,22 @@ pub async fn config_builder_from_parsed_overrides(
     harness_overrides: ConfigOverrides,
     cloud_policy: CloudConfigPolicy,
 ) -> Result<ConfigBuilder> {
+    config_builder_and_config_toml_from_parsed_overrides(
+        launch_overrides,
+        loader_overrides,
+        harness_overrides,
+        cloud_policy,
+    )
+    .await
+    .map(|(builder, _)| builder)
+}
+
+pub async fn config_builder_and_config_toml_from_parsed_overrides(
+    launch_overrides: codex_config::LaunchOverrides,
+    loader_overrides: LoaderOverrides,
+    harness_overrides: ConfigOverrides,
+    cloud_policy: CloudConfigPolicy,
+) -> Result<(ConfigBuilder, ConfigTomlLoadResult)> {
     let codex_config::LaunchOverrides {
         cli_overrides,
         env_seed_overrides,
@@ -105,14 +121,17 @@ pub async fn config_builder_from_parsed_overrides(
     )
     .await?;
 
-    Ok(ConfigBuilder::default()
-        .codex_home(codex_home.to_path_buf())
-        .cli_overrides(cli_overrides)
-        .env_seed_overrides(env_seed_overrides)
-        .loader_overrides(loader_overrides)
-        .harness_overrides(harness_overrides)
-        .cloud_config_bundle(cloud_config_bundle)
-        .fallback_cwd(Some(cwd.to_path_buf())))
+    Ok((
+        ConfigBuilder::default()
+            .codex_home(codex_home.to_path_buf())
+            .cli_overrides(cli_overrides)
+            .env_seed_overrides(env_seed_overrides)
+            .loader_overrides(loader_overrides)
+            .harness_overrides(harness_overrides)
+            .cloud_config_bundle(cloud_config_bundle)
+            .fallback_cwd(Some(cwd.to_path_buf())),
+        bootstrap_config,
+    ))
 }
 
 /// Resolves the managed-config bundle according to the caller's policy.

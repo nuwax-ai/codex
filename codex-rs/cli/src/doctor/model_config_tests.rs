@@ -1,5 +1,6 @@
 use super::model_cli_overrides;
 use super::model_routing;
+use super::resolve_interactive_oss_provider;
 use super::routing_sources;
 use clap::Parser;
 use codex_core::config::ConfigBuilder;
@@ -30,6 +31,7 @@ async fn doctor_resolves_environment_provider_and_reports_scope_aware_compact_li
                 api_key: Some("private-key".into()),
                 ..Default::default()
             },
+            None,
         )
         .expect("doctor model overrides");
         // Credentials in the URL userinfo are rejected at seed time and
@@ -43,6 +45,7 @@ async fn doctor_resolves_environment_provider_and_reports_scope_aware_compact_li
                 api_key: Some("private-key".into()),
                 ..Default::default()
             },
+            None,
         )
         .expect_err("userinfo URLs must fail the group");
         assert!(
@@ -110,6 +113,7 @@ async fn doctor_reports_the_environment_bridge_selection() -> anyhow::Result<()>
                 bridge: bridge.map(std::ffi::OsString::from),
                 ..Default::default()
             },
+            None,
         )
         .expect("environment group seeds");
         let config = ConfigBuilder::default()
@@ -154,6 +158,61 @@ async fn doctor_reports_the_environment_bridge_selection() -> anyhow::Result<()>
 }
 
 #[test]
+fn doctor_oss_provider_preserves_config_and_explicit_flag_priority() {
+    let plain = TuiCli::parse_from(["codex", "--oss"]);
+    let explicit = TuiCli::parse_from(["codex", "--oss", "--local-provider", "ollama"]);
+    let configured = codex_config::config_toml::ConfigToml {
+        oss_provider: Some("lmstudio".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_interactive_oss_provider(&plain, &configured).expect("configured OSS provider"),
+        Some("lmstudio".to_string())
+    );
+    assert_eq!(
+        resolve_interactive_oss_provider(&explicit, &configured).expect("explicit OSS provider"),
+        Some("ollama".to_string())
+    );
+    let unconfigured = codex_config::config_toml::ConfigToml::default();
+    let error = resolve_interactive_oss_provider(&plain, &unconfigured)
+        .expect_err("bare OSS without a configured provider");
+    assert!(
+        error
+            .to_string()
+            .contains("No default OSS provider configured")
+    );
+}
+
+#[tokio::test]
+async fn doctor_plain_oss_attributes_a_configured_provider_to_config_layers() -> anyhow::Result<()>
+{
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "oss_provider = 'lmstudio'\n",
+    )?;
+    let interactive = TuiCli::parse_from(["codex", "--oss"]);
+    let config = ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .harness_overrides(super::ConfigOverrides {
+            model_provider: Some("lmstudio".to_string()),
+            ..Default::default()
+        })
+        .build()
+        .await?;
+    assert_eq!(config.model_provider_id, "lmstudio");
+    assert_eq!(
+        routing_sources(&config, &interactive, &CliConfigOverrides::default()),
+        model_routing::ModelRoutingSources {
+            plain_oss: true,
+            provider: model_routing::ProviderSource::ConfigLayers,
+            model: model_routing::ModelSource::ConfigLayers,
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn doctor_oss_without_a_provider_ignores_full_and_malformed_environment_groups() {
     let interactive = TuiCli::parse_from(["codex", "--oss"]);
     assert!(interactive.oss_provider.is_none());
@@ -174,7 +233,8 @@ fn doctor_oss_without_a_provider_ignores_full_and_malformed_environment_groups()
         },
     ] {
         assert_eq!(
-            model_cli_overrides(&config, &interactive, input).expect("OSS ignores unused env"),
+            model_cli_overrides(&config, &interactive, input, None)
+                .expect("OSS ignores unused env"),
             codex_config::LaunchOverrides {
                 cli_overrides: expected.clone(),
                 env_seed_overrides: Vec::new(),
@@ -219,7 +279,7 @@ async fn doctor_sources_use_the_final_provider_override_and_adopted_model_seed()
         let codex_config::LaunchOverrides {
             cli_overrides: explicit_pairs,
             env_seed_overrides: seeds,
-        } = model_cli_overrides(&explicit, &interactive, input.clone()).expect("seeds");
+        } = model_cli_overrides(&explicit, &interactive, input.clone(), None).expect("seeds");
         let config = ConfigBuilder::default()
             .codex_home(home.path().to_path_buf())
             .cli_overrides(explicit_pairs)

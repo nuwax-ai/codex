@@ -40,6 +40,7 @@ use codex_core::config::Config;
 use codex_core::config::ConfigOverrides;
 use codex_core::config::LoaderOverrides;
 use codex_core::config::find_codex_home;
+use codex_core::config::resolve_oss_provider;
 use codex_features::FEATURES;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClientFactory;
@@ -60,6 +61,8 @@ use codex_login::default_client::default_headers;
 use codex_login::load_auth_dot_json;
 use codex_model_provider::create_model_provider;
 use codex_model_provider_info::ChatBridge;
+use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
+use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::protocol::AskForApproval;
@@ -715,7 +718,8 @@ fn routing_sources(
         .and_then(|(_, value)| value.as_str());
     let typed_provider = interactive
         .oss
-        .then_some(interactive.oss_provider.as_deref().unwrap_or("ollama"));
+        .then_some(interactive.oss_provider.as_deref())
+        .flatten();
     let env_seed = config
         .config_layer_stack
         .layers_low_to_high()
@@ -782,7 +786,7 @@ async fn load_config(
 
     let overrides = ConfigOverrides {
         ephemeral: Some(true),
-        ..config_overrides_from_interactive(interactive, arg0_paths)
+        ..config_overrides_from_interactive(interactive, arg0_paths, None)
     };
 
     // Fork (2026-12-01): pass the NUWAX environment layer through. This used to
@@ -791,35 +795,72 @@ async fn load_config(
     // `openai` provider in doctor (and the bad-config path then probed
     // chatgpt.com). `model_cli_overrides` is the same resolver the interactive
     // entry points use, so `-m`/`-c`/`--oss` precedence is unchanged.
-    let launch_overrides = model_cli_overrides(&root_config_overrides, interactive, nuwax_input)?;
-    let config = crate::cloud_config::config_builder_from_parsed_overrides(
-        launch_overrides,
-        LoaderOverrides::default(),
-        overrides,
-        cloud_policy,
-    )
-    .await?
-    .build()
-    .await
-    .context("failed to load Nuwax Harness config")?;
+    let launch_overrides = model_cli_overrides(
+        &root_config_overrides,
+        interactive,
+        nuwax_input.clone(),
+        None,
+    )?;
+    let (builder, bootstrap) =
+        crate::cloud_config::config_builder_and_config_toml_from_parsed_overrides(
+            launch_overrides,
+            LoaderOverrides::default(),
+            overrides,
+            cloud_policy,
+        )
+        .await?;
+    let oss_provider = resolve_interactive_oss_provider(interactive, &bootstrap.config_toml)?;
+    let overrides = ConfigOverrides {
+        ephemeral: Some(true),
+        ..config_overrides_from_interactive(interactive, arg0_paths, oss_provider.clone())
+    };
+    let launch_overrides = model_cli_overrides(
+        &root_config_overrides,
+        interactive,
+        nuwax_input,
+        oss_provider.as_deref(),
+    )?;
+    let config = builder
+        .cli_overrides(launch_overrides.cli_overrides)
+        .env_seed_overrides(launch_overrides.env_seed_overrides)
+        .harness_overrides(overrides)
+        .build()
+        .await
+        .context("failed to load Nuwax Harness config")?;
     if cloud_policy != crate::cloud_config::CloudConfigPolicy::Local {
         config.config_layer_stack.ensure_config_server_applied()?;
     }
     Ok(config)
 }
 
+fn resolve_interactive_oss_provider(
+    interactive: &TuiCli,
+    config_toml: &codex_config::config_toml::ConfigToml,
+) -> anyhow::Result<Option<String>> {
+    if !interactive.oss {
+        return Ok(None);
+    }
+    resolve_oss_provider(interactive.oss_provider.as_deref(), config_toml)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "No default OSS provider configured. Use --local-provider=provider or set oss_provider to one of: {LMSTUDIO_OSS_PROVIDER_ID}, {OLLAMA_OSS_PROVIDER_ID} in config.toml"
+            )
+        })
+        .map(Some)
+}
+
 fn model_cli_overrides(
     config: &CliConfigOverrides,
     interactive: &TuiCli,
     input: codex_utils_cli::NuwaxEnvInput,
+    oss_provider: Option<&str>,
 ) -> anyhow::Result<codex_config::LaunchOverrides> {
     let explicit = config.parse_overrides().map_err(anyhow::Error::msg)?;
     let seeds = codex_utils_cli::nuwax_env_overrides(
         input,
         interactive.model.as_deref(),
-        interactive
-            .oss
-            .then_some(interactive.oss_provider.as_deref().unwrap_or("ollama")),
+        // OSS ignores the environment group even before its configured provider is resolved.
+        interactive.oss.then_some(oss_provider.unwrap_or("ollama")),
         &explicit,
     )
     .map_err(anyhow::Error::msg)?;
@@ -832,6 +873,7 @@ fn model_cli_overrides(
 fn config_overrides_from_interactive(
     interactive: &TuiCli,
     arg0_paths: &Arg0DispatchPaths,
+    model_provider: Option<String>,
 ) -> ConfigOverrides {
     let approval_policy = if interactive.dangerously_bypass_approvals_and_sandbox {
         Some(AskForApproval::Never)
@@ -848,12 +890,11 @@ fn config_overrides_from_interactive(
         approval_policy,
         sandbox_mode,
         cwd: interactive.cwd.clone(),
-        model_provider: interactive.oss.then(|| {
-            interactive
-                .oss_provider
-                .clone()
-                .unwrap_or_else(|| "ollama".to_string())
-        }),
+        model_provider: if interactive.oss {
+            model_provider
+        } else {
+            None
+        },
         codex_self_exe: arg0_paths.codex_self_exe.clone(),
         codex_linux_sandbox_exe: arg0_paths.codex_linux_sandbox_exe.clone(),
         show_raw_agent_reasoning: interactive.oss.then_some(true),
@@ -2706,6 +2747,7 @@ fn websocket_error_detail(err: &ApiError) -> String {
                 TransportError::Connection(_) => "connection failed: [redacted]".to_string(),
                 TransportError::Network(_) => "network error: [redacted]".to_string(),
                 TransportError::Build(_) => "request build error: [redacted]".to_string(),
+                TransportError::Redirect => "cross-origin redirect refused".to_string(),
                 TransportError::ResponseTooLarge { max_bytes } => {
                     format!("response body exceeds the {max_bytes} byte limit")
                 }
@@ -3809,7 +3851,11 @@ mod tests {
             ..Default::default()
         };
 
-        let overrides = config_overrides_from_interactive(&interactive, &arg0_paths);
+        let overrides = config_overrides_from_interactive(
+            &interactive,
+            &arg0_paths,
+            Some("ollama".to_string()),
+        );
 
         assert_eq!(overrides.model.as_deref(), Some("llama3.2"));
         assert_eq!(overrides.model_provider.as_deref(), Some("ollama"));
