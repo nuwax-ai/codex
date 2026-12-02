@@ -715,8 +715,7 @@ fn routing_sources(
         .and_then(|(_, value)| value.as_str());
     let typed_provider = interactive
         .oss
-        .then_some(interactive.oss_provider.as_deref())
-        .flatten();
+        .then_some(interactive.oss_provider.as_deref().unwrap_or("ollama"));
     let env_seed = config
         .config_layer_stack
         .layers_low_to_high()
@@ -820,7 +819,7 @@ fn model_cli_overrides(
         interactive.model.as_deref(),
         interactive
             .oss
-            .then_some(interactive.oss_provider.as_deref().unwrap_or("oss")),
+            .then_some(interactive.oss_provider.as_deref().unwrap_or("ollama")),
         &explicit,
     )
     .map_err(anyhow::Error::msg)?;
@@ -849,10 +848,12 @@ fn config_overrides_from_interactive(
         approval_policy,
         sandbox_mode,
         cwd: interactive.cwd.clone(),
-        model_provider: interactive
-            .oss
-            .then(|| interactive.oss_provider.clone())
-            .flatten(),
+        model_provider: interactive.oss.then(|| {
+            interactive
+                .oss_provider
+                .clone()
+                .unwrap_or_else(|| "ollama".to_string())
+        }),
         codex_self_exe: arg0_paths.codex_self_exe.clone(),
         codex_linux_sandbox_exe: arg0_paths.codex_linux_sandbox_exe.clone(),
         show_raw_agent_reasoning: interactive.oss.then_some(true),
@@ -3010,29 +3011,15 @@ fn provider_url_for_path(
     path: &str,
     query_params: Option<&HashMap<String, String>>,
 ) -> String {
-    let base = base_url.trim_end_matches('/');
-    let path = path.trim_start_matches('/');
-    let mut url = if path.is_empty() {
-        base.to_string()
-    } else {
-        format!("{base}/{path}")
+    let Ok(mut url) = url::Url::parse(base_url) else {
+        return base_url.to_string();
     };
-
-    if let Some(params) = query_params
-        && !params.is_empty()
-    {
-        let separator = if url.contains('?') { '&' } else { '?' };
-        url.push(separator);
-        url.push_str(
-            &params
-                .iter()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect::<Vec<_>>()
-                .join("&"),
-        );
+    let base_path = url.path().trim_end_matches('/');
+    url.set_path(&format!("{base_path}/{}", path.trim_start_matches('/')));
+    if let Some(params) = query_params {
+        url.query_pairs_mut().extend_pairs(params);
     }
-
-    url
+    url.to_string()
 }
 
 /// Renders a probe URL for the report without echoing credentials.
@@ -4347,6 +4334,24 @@ mod tests {
                 route_probe_url: Some("https://api.openai.com/v1/models".to_string()),
             }]
         );
+    }
+
+    #[test]
+    fn provider_url_preserves_base_query_and_encodes_configured_values() {
+        let url = provider_url_for_path(
+            "https://gateway.example/v1?tenant=a%2Fb&empty=",
+            "/models",
+            Some(&HashMap::from([(
+                "api-version".to_string(),
+                "2026 01".to_string(),
+            )])),
+        );
+        let parsed = url::Url::parse(&url).expect("structured probe URL");
+        assert_eq!(parsed.path(), "/v1/models");
+        let query: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(query["tenant"], "a/b");
+        assert_eq!(query["empty"], "");
+        assert_eq!(query["api-version"], "2026 01");
     }
 
     /// 探测 URL 里的凭据不能进报告：doctor 输出会落盘并随反馈附件上传。

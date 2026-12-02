@@ -14,7 +14,6 @@ use codex_http_client::RouteFailureClass;
 #[cfg(target_os = "macos")]
 use codex_http_client::macos_system_proxy_configuration;
 use codex_login::AuthManager;
-use codex_login::default_client::create_client_without_redirects_or_request_logging;
 use codex_tui::Cli as TuiCli;
 use codex_utils_cli::CliConfigOverrides;
 use http::HeaderMap;
@@ -51,6 +50,13 @@ pub(super) async fn checks(
             return vec![check];
         }
     };
+    let mut config = config;
+    if let Err(error) = codex_app_server::activate_loaded_network_policy(&mut config) {
+        let check = super::config_load_failure(&anyhow::Error::new(error))
+            .detail("network diagnostics: effective application network policy is unavailable");
+        progress.finish("config", check.status);
+        return vec![check];
+    }
     let config_duration = config_started.elapsed();
     let mut config_check = super::config_check(
         &config,
@@ -207,25 +213,14 @@ pub(super) async fn probe_status(
     method: Method,
     headers: HeaderMap,
 ) -> Result<u16, String> {
-    let response = if env::var("CODEX_SANDBOX").as_deref() == Ok("seatbelt") {
-        // Same no-follow contract as the pooled client below: a probe must not
-        // chase a redirect into a target nobody named.
-        create_client_without_redirects_or_request_logging()
-            .request(method, url)
-            .headers(headers)
-            .timeout(Duration::from_secs(8))
-            .send()
-            .await
-    } else {
-        client
-            .request(method, url)
-            .headers(headers)
-            // Allow five seconds for PAC resolution before the three-second HTTP budget.
-            .timeout(Duration::from_secs(8))
-            .send()
-            .await
-    }
-    .map_err(request_error)?;
+    let response = client
+        .request(method, url)
+        .headers(headers)
+        // Allow five seconds for PAC resolution before the three-second HTTP budget.
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .map_err(request_error)?;
     let status = response.status().as_u16();
     if status == 407 {
         return Err("proxy authentication required (HTTP 407)".to_string());
@@ -234,6 +229,12 @@ pub(super) async fn probe_status(
 }
 
 pub(super) fn request_error(error: RouteAwareRequestError) -> String {
+    match &error {
+        RouteAwareRequestError::Policy(denied) => {
+            return format!("application network policy denied the probe: {denied}");
+        }
+        _ => {}
+    }
     match error.failure_class() {
         Some(RouteFailureClass::TlsError) => "TLS handshake or certificate validation failed",
         Some(RouteFailureClass::ProxyAuthenticationRequired) => "proxy authentication required",
