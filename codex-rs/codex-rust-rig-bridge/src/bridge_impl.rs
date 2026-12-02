@@ -42,6 +42,7 @@ impl ModelBridge for RigModelBridge {
             auth_domain_kind: options.auth_domain_kind,
             context_window_tokens: options.context_window_tokens,
             effort_tiers: options.effort_tiers,
+            network_policy: options.network_policy,
         };
         let protocol = match options.protocol {
             ModelWireProtocol::Responses => {

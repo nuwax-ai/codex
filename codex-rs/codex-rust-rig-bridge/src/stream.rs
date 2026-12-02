@@ -243,6 +243,23 @@ fn stream_via_rig_attempt(
                 message: RECORDER_REJECTS_RESPONSES_MSG.into(),
             });
         }
+        // Fork (2026-12-02): enforce the deployment's network policy before any
+        // byte leaves. The native client gets it from `HttpClientFactory`, but
+        // this bridge owns its own transport, so a managed deny rule used to
+        // stop Responses traffic while letting the identical request out here.
+        if let Some(policy) = context.network_policy.as_ref() {
+            let base = api_provider.base_url.as_str();
+            let url = reqwest_rig::Url::parse(base).map_err(|error| ApiError::InvalidRequest {
+                message: format!("provider base URL is not absolute: {error}"),
+            })?;
+            policy
+                .acquire(&url)
+                .map_err(|denied| ApiError::InvalidRequest {
+                    message: format!(
+                        "request to {base} refused by application network policy: {denied}"
+                    ),
+                })?;
+        }
         let auth_identity = match (&context.auth_domain_kind, &context.auth_domain) {
             (Some(kind), Some(domain)) => {
                 Some(serde_json::to_string(&(kind, domain)).map_err(|_| {

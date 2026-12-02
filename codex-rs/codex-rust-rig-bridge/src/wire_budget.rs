@@ -13,6 +13,8 @@ pub(crate) struct RigCallContext {
     pub(crate) auth_domain_kind: Option<String>,
     pub(crate) context_window_tokens: Option<i64>,
     pub(crate) effort_tiers: Option<Vec<String>>,
+    /// Application network policy the deployment published, if any.
+    pub(crate) network_policy: Option<codex_http_client::NetworkPolicy>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

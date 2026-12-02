@@ -3861,6 +3861,13 @@ async fn dispatch_model_bridge(
                 auth_domain_kind: source.auth_domain_kind.clone(),
                 context_window_tokens: model_info.usable_context_window(),
                 effort_tiers,
+                // Fork (2026-12-02): bridges own their HTTP transport, so the
+                // policy has to travel with the request instead of the factory.
+                network_policy: client_setup
+                    .http_client_factory
+                    .network_policy()
+                    .is_managed()
+                    .then(|| client_setup.http_client_factory.network_policy().clone()),
             },
         )
         .await

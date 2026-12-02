@@ -4843,6 +4843,7 @@ name = "codex-rust-genai-bridge"
 version = "0.0.0"
 dependencies = [
  "codex-api",
+ "codex-http-client",
  "codex-protocol",
  "codex-tools",
  "futures",

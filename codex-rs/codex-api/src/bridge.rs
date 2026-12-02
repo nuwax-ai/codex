@@ -64,6 +64,14 @@ pub struct ModelBridgeOptions {
     pub context_window_tokens: Option<i64>,
     /// Resolved restriction for the model in this request, independent of catalog metadata.
     pub effort_tiers: Option<Vec<String>>,
+    /// Application network policy, when the deployment published one.
+    ///
+    /// Bridges build their own HTTP transports (rig and genai embed their own
+    /// reqwest majors), so a managed destination deny rule enforced by the
+    /// native client's `HttpClientFactory` never reached them: the same request
+    /// that Responses refused went out through a bridged wire. Bridges call
+    /// `NetworkPolicy::acquire` for the resolved endpoint before sending.
+    pub network_policy: Option<codex_http_client::NetworkPolicy>,
 }
 
 /// A model bridge: sends a Codex `ResponsesApiRequest` on the given wire and
