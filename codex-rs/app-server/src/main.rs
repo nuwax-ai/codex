@@ -77,6 +77,10 @@ struct AppServerArgs {
     /// Save loaded threads during managed daemon shutdown.
     #[arg(long, hide = true)]
     managed_daemon: bool,
+
+    /// Wait for the ACP client to select a provider before enabling ChatGPT managed config.
+    #[arg(long, hide = true)]
+    acp_provider_selection_deferred: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -94,6 +98,7 @@ fn main() -> anyhow::Result<()> {
             disable_plugin_startup_tasks_for_tests,
             remote_control,
             managed_daemon,
+            acp_provider_selection_deferred,
         } = AppServerArgs::parse();
         let loader_overrides = if disable_managed_config_from_debug_env() {
             LoaderOverrides::without_managed_config_for_tests()
@@ -113,6 +118,7 @@ fn main() -> anyhow::Result<()> {
             cloud_skills_snapshot,
             code_mode_host_transport: code_mode_host.into(),
             managed_daemon,
+            provider_selection_deferred: acp_provider_selection_deferred,
             plugin_startup_tasks: if openai_egress {
                 PluginStartupTasks::Start
             } else {

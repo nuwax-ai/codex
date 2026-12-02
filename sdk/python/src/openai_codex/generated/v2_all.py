@@ -2917,6 +2917,41 @@ class ModelProviderListParams(BaseModel):
     )
 
 
+class ModelProviderModelsContextResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    policy_context: Annotated[str, Field(alias="policyContext")]
+
+
+class ModelProviderModelsListParams(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    base_url: Annotated[str, Field(alias="baseUrl")]
+    headers: dict[str, str] | None = {}
+
+
+class ModelProviderModelsListResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    models: Annotated[
+        list[str] | None,
+        Field(
+            description="Null for a 4xx response, meaning the gateway has no usable catalog filter."
+        ),
+    ] = None
+    policy_context: Annotated[
+        str,
+        Field(
+            alias="policyContext",
+            description="Opaque effective-policy context; clients must include it in cache keys.",
+        ),
+    ]
+
+
 class ModelRerouteReason(RootModel[Literal["highRiskCyberActivity"]]):
     root: Literal["highRiskCyberActivity"]
 
@@ -8013,6 +8048,29 @@ class ModelProviderListRequest(BaseModel):
     id: RequestId
     method: Annotated[Literal["modelProvider/list"], Field(title="ModelProvider/listRequestMethod")]
     params: ModelProviderListParams
+
+
+class ModelProviderModelsContextRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[
+        Literal["modelProvider/models/context"],
+        Field(title="ModelProvider/models/contextRequestMethod"),
+    ]
+    params: Annotated[None, Field(None)] = None
+
+
+class ModelProviderModelsListRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[
+        Literal["modelProvider/models/list"], Field(title="ModelProvider/models/listRequestMethod")
+    ]
+    params: ModelProviderModelsListParams
 
 
 class ModelProviderCapabilitiesReadRequest(BaseModel):
@@ -13659,6 +13717,8 @@ class ClientRequest(
         | AccountGatewayOAuthCancelRequest
         | ModelProviderListRequest
         | ModelProviderConfigWriteRequest
+        | ModelProviderModelsContextRequest
+        | ModelProviderModelsListRequest
         | ModelProviderCapabilitiesReadRequest
         | ExperimentalFeatureListRequest
         | PermissionProfileListRequest
@@ -13770,6 +13830,8 @@ class ClientRequest(
         | AccountGatewayOAuthCancelRequest
         | ModelProviderListRequest
         | ModelProviderConfigWriteRequest
+        | ModelProviderModelsContextRequest
+        | ModelProviderModelsListRequest
         | ModelProviderCapabilitiesReadRequest
         | ExperimentalFeatureListRequest
         | PermissionProfileListRequest

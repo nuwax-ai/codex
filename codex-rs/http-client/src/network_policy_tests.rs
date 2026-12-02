@@ -183,3 +183,20 @@ async fn unsupported_sdk_work_is_denied_and_running_work_is_cancelled() {
         Err(NetworkPolicyDenied::Revoked)
     );
 }
+
+#[test]
+fn cache_fingerprint_tracks_policy_even_when_revision_is_unchanged() {
+    let controller = NetworkPolicyController::default();
+    let policy = controller.policy();
+    let revision = policy.revision();
+    controller.publish(revision, DestinationPolicy::Unrestricted);
+    let before = policy.cache_fingerprint();
+    controller.publish(
+        revision,
+        DestinationPolicy::Restricted {
+            allowed_hosts: BTreeSet::from(["example.com".to_string()]),
+        },
+    );
+
+    assert_ne!(policy.cache_fingerprint(), before);
+}

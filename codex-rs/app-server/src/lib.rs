@@ -25,6 +25,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::analytics_utils::analytics_events_client_from_config;
 use crate::config_manager::ConfigManager;
+pub use crate::config_manager::activate_loaded_network_policy;
 use crate::connection_cleanup::ConnectionCleanupTasks;
 use crate::message_processor::MessageProcessor;
 use crate::message_processor::MessageProcessorArgs;
@@ -133,6 +134,7 @@ mod managed_daemon;
 mod mcp_refresh;
 mod message_processor;
 mod model_catalog;
+mod model_discovery;
 mod models;
 mod models_refresh_worker;
 mod notification_media;
@@ -501,6 +503,8 @@ pub struct AppServerRuntimeOptions {
     pub remote_control_startup_mode: RemoteControlStartupMode,
     pub install_shutdown_signal_handler: bool,
     pub managed_daemon: bool,
+    /// Wait for the client to select a provider before enabling ChatGPT managed config.
+    pub provider_selection_deferred: bool,
 }
 
 impl Default for AppServerRuntimeOptions {
@@ -513,6 +517,7 @@ impl Default for AppServerRuntimeOptions {
             remote_control_startup_mode: RemoteControlStartupMode::DisabledEphemeral,
             install_shutdown_signal_handler: true,
             managed_daemon: false,
+            provider_selection_deferred: false,
         }
     }
 }
@@ -585,7 +590,8 @@ pub async fn run_main_with_transport_options(
         Default::default(),
         arg0_paths.clone(),
         Arc::new(NoopThreadConfigLoader),
-    );
+    )
+    .with_provider_selection_deferred(runtime_options.provider_selection_deferred);
     let startup = config_manager
         .load_managed_startup_config(startup_cwd.clone())
         .await?;
@@ -618,7 +624,7 @@ pub async fn run_main_with_transport_options(
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false)
             .await
             .map_err(std::io::Error::other)?;
-    config_manager.update_managed_config_loader(auth_manager.clone(), &config);
+    config_manager.update_managed_startup_config_loader(auth_manager.clone(), &config);
     config_manager
         .sync_default_client_residency_requirement()
         .await;

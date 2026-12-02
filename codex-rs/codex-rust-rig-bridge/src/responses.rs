@@ -140,6 +140,7 @@ async fn stream_responses_via_rig_inner(
     final_request_recorder: crate::FinalRequestRecorder,
     context: crate::wire_budget::RigCallContext,
 ) -> Result<ResponseStream, ApiError> {
+    let network_permit = context.acquire_network_permit(api_provider.base_url.as_str())?;
     let (base_url, query) = crate::client::endpoint(&api_provider.base_url, api_provider)?;
     let mut headers = crate::client::with_identity_headers(api_provider.headers.clone());
     headers.extend(extra_headers);
@@ -263,6 +264,7 @@ async fn stream_responses_via_rig_inner(
     let http = crate::transport::RigHttpClient {
         retry: Some(api_provider.retry.clone()),
         inner: crate::client::http_client(crate::RigProtocol::Responses)?,
+        network_permit,
         request_headers: crate::client::request_headers(&headers, crate::RigProtocol::Responses),
         wire_auth: None,
         anthropic_pause_raw_content: None,

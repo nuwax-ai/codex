@@ -7771,7 +7771,10 @@ async fn to_mcp_config_preserves_apps_feature_from_config() -> std::io::Result<(
 
     config.apps_mcp_product_sku = Some("tpp".to_string());
     let mcp_config = config.to_mcp_config(&plugins_manager).await;
-    assert!(mcp_config.apps_enabled);
+    assert_eq!(
+        mcp_config.apps_enabled,
+        codex_http_client::openai_egress_enabled()
+    );
     assert_eq!(mcp_config.apps_mcp_product_sku.as_deref(), Some("tpp"));
 
     let _ = config.features.disable(Feature::Apps);
@@ -7780,9 +7783,29 @@ async fn to_mcp_config_preserves_apps_feature_from_config() -> std::io::Result<(
 
     let _ = config.features.enable(Feature::Apps);
     let mcp_config = config.to_mcp_config(&plugins_manager).await;
-    assert!(mcp_config.apps_enabled);
+    assert_eq!(
+        mcp_config.apps_enabled,
+        codex_http_client::openai_egress_enabled()
+    );
+
+    config.model_provider.env_key = Some("SYNTHETIC_PROVIDER_KEY".to_string());
+    let mcp_config = config.to_mcp_config(&plugins_manager).await;
+    assert!(!mcp_config.apps_enabled);
 
     Ok(())
+}
+
+#[test]
+fn implicit_apps_require_first_party_route_and_egress_opt_in() {
+    assert!(implicit_apps_enabled(true, true, true));
+    for (feature, first_party, egress) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        assert!(!implicit_apps_enabled(feature, first_party, egress));
+    }
 }
 
 #[tokio::test]

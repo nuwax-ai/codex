@@ -238,6 +238,35 @@ impl ConfigRequestProcessor {
         Ok(response)
     }
 
+    pub(crate) async fn model_provider_models_context(
+        &self,
+    ) -> Result<codex_app_server_protocol::ModelProviderModelsContextResponse, JSONRPCErrorError>
+    {
+        let config = self.load_latest_config(/*fallback_cwd*/ None).await?;
+        Ok(
+            codex_app_server_protocol::ModelProviderModelsContextResponse {
+                policy_context: config.application_network_policy.cache_fingerprint(),
+            },
+        )
+    }
+
+    pub(crate) async fn model_provider_models_list(
+        &self,
+        params: codex_app_server_protocol::ModelProviderModelsListParams,
+    ) -> Result<codex_app_server_protocol::ModelProviderModelsListResponse, JSONRPCErrorError> {
+        let config = self.load_latest_config(/*fallback_cwd*/ None).await?;
+        crate::model_discovery::list_models(&config, params)
+            .await
+            .map_err(|error| match error {
+                crate::model_discovery::ModelDiscoveryError::InvalidParams(message) => {
+                    crate::error_code::invalid_params(message)
+                }
+                crate::model_discovery::ModelDiscoveryError::Failed(message) => {
+                    internal_error(message)
+                }
+            })
+    }
+
     pub(crate) async fn model_provider_capabilities_read(
         &self,
     ) -> Result<ModelProviderCapabilitiesReadResponse, JSONRPCErrorError> {

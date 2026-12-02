@@ -128,6 +128,18 @@ and background refreshes skip the old endpoint. Requirement load failures also b
 operations. Checks apply even when the catalog is cached. Existing startup provider selection
 and caching behavior remain in effect while the provider satisfies current requirements.
 
+# Candidate gateway model discovery
+
+`modelProvider/models/context` takes no parameters and returns
+`{policyContext}`. `modelProvider/models/list` takes `{baseUrl, headers}` and
+returns `{models, policyContext}`. The list method uses the effective application
+network policy and a no-redirect HTTP client, preserves base URL query parameters,
+and structurally appends `/models`. HTTP(S) endpoints with userinfo or fragments
+are invalid. A 4xx response returns `models: null`; policy denial, redirects,
+other failures, malformed listings, and a policy change during the request fail
+explicitly. `policyContext` is opaque and must be part of a client's cache key.
+The candidate provider is not persisted or activated by either method.
+
 # MCP App UI
 
 `mcpToolCall.mcpAppUi` records the invoked descriptor's `resourceUri`

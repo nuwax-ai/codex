@@ -78,6 +78,7 @@ async fn policy_resolution_recovers_after_unauthorized() {
         &auth_manager,
         &format!("{}/backend-api", server.uri()),
         &http_client_factory(),
+        true,
     )
     .await
     .expect("policy resolution should not time out")
@@ -121,7 +122,7 @@ async fn policy_resolution_retries_after_auth_refresh() {
         let auth_manager = auth_manager.clone();
         let base_url = format!("{}/backend-api", server.uri());
         async move {
-            resolve_attribution_policy(&auth_manager, &base_url, &http_client_factory())
+            resolve_attribution_policy(&auth_manager, &base_url, &http_client_factory(), true)
                 .await
                 .ok()
                 .flatten()
@@ -141,4 +142,49 @@ async fn policy_resolution_retries_after_auth_refresh() {
             .enabled
     );
     server.verify().await;
+}
+
+struct CountingExternalAuth {
+    calls: Arc<AtomicUsize>,
+    auth: CodexAuth,
+}
+
+impl ExternalAuth for CountingExternalAuth {
+    fn resolve(&self) -> ExternalAuthFuture<'_, CodexAuth> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.auth.clone())
+        })
+    }
+
+    fn refresh(&self, _context: ExternalAuthRefreshContext) -> ExternalAuthFuture<'_, CodexAuth> {
+        self.resolve()
+    }
+}
+
+#[tokio::test]
+async fn disallowed_openai_egress_does_not_resolve_auth() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let auth_manager = AuthManager::from_auth_for_testing(enterprise_auth("workspace-123"));
+    auth_manager
+        .set_external_auth(Arc::new(CountingExternalAuth {
+            calls: calls.clone(),
+            auth: enterprise_auth("workspace-123"),
+        }))
+        .await
+        .expect("test auth should install");
+    calls.store(0, Ordering::SeqCst);
+
+    let policy = resolve_attribution_policy(
+        &auth_manager,
+        "https://chatgpt.com/backend-api",
+        &http_client_factory(),
+        false,
+    )
+    .await
+    .expect("disabled policy should not time out")
+    .expect("disabled policy should resolve");
+
+    assert!(!policy.enabled);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

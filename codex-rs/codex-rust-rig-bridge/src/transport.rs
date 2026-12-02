@@ -20,6 +20,7 @@ mod wire_text;
 #[derive(Clone, Default)]
 pub(crate) struct RigHttpClient {
     pub(crate) inner: reqwest_rig::Client,
+    pub(crate) network_permit: Option<codex_http_client::NetworkPermit>,
     pub(crate) retry: Option<codex_api::RetryConfig>,
     /// Per-attempt headers; never retained in the shared connection pool.
     pub(crate) request_headers: http::HeaderMap,
@@ -365,14 +366,30 @@ impl HttpClientExt for RigHttpClient {
         let inner = rig_reqwest::ReqwestClient::from(self.inner.clone());
         // The future must be `'static`, so copy the wire name out of `self`.
         let protocol = self.protocol;
+        let request_permit = self.network_permit.clone();
         async move {
             let request = request?;
             // Debug-only: record the exact request and response bytes.
             let wire_slot = crate::wire_capture::begin_for(&request, wire_protocol_name(protocol));
-            let sent = HttpClientExt::send(&inner, request)
-                .await
-                .map_err(sanitize_error)
-                .map(sanitize_response);
+            let sent = match request_permit.as_ref() {
+                Some(permit) => permit
+                    .run(HttpClientExt::send(&inner, request))
+                    .await
+                    .map_err(Error::permanent)?,
+                None => HttpClientExt::send(&inner, request).await,
+            };
+            let sent = sent.map_err(sanitize_error).map(|response| {
+                let permit = request_permit.clone();
+                response.map(|body| {
+                    Box::pin(async move {
+                        let bytes = match permit.as_ref() {
+                            Some(permit) => permit.run(body).await.map_err(Error::permanent)?,
+                            None => body.await,
+                        };
+                        bytes.map_err(sanitize_error)
+                    }) as rig_core::http_client::LazyBody
+                })
+            });
             match (sent, wire_slot) {
                 (Ok(response), Some(slot)) => Ok(response.map(|body| slot.tee_lazy(body))),
                 (Ok(response), None) => Ok(response),
@@ -391,11 +408,16 @@ impl HttpClientExt for RigHttpClient {
     ) -> impl Future<Output = Result<Response<LazyBody>, Error>> + WasmCompatSend + 'static {
         let request = self.prepare(request);
         let inner = rig_reqwest::ReqwestClient::from(self.inner.clone());
+        let request_permit = self.network_permit.clone();
         async move {
-            HttpClientExt::send_multipart(&inner, request?)
-                .await
-                .map_err(sanitize_error)
-                .map(sanitize_response)
+            let sent = match request_permit.as_ref() {
+                Some(permit) => permit
+                    .run(HttpClientExt::send_multipart(&inner, request?))
+                    .await
+                    .map_err(Error::permanent)?,
+                None => HttpClientExt::send_multipart(&inner, request?).await,
+            };
+            sent.map_err(sanitize_error).map(sanitize_response)
         }
     }
 
@@ -494,6 +516,7 @@ impl HttpClientExt for RigHttpClient {
                 self.retry.as_ref(),
                 &self.final_request_recorder,
                 capture_protocol,
+                self.network_permit.clone(),
             )
             .await
             .map_err(sanitize_error)
@@ -547,6 +570,29 @@ impl HttpClientExt for RigHttpClient {
             }))
         }
     }
+}
+
+pub(crate) fn guard_stream_body(
+    body: rig_core::http_client::BoxedStream,
+    permit: Option<codex_http_client::NetworkPermit>,
+) -> rig_core::http_client::BoxedStream {
+    let Some(permit) = permit else {
+        return body;
+    };
+    Box::pin(futures::stream::unfold(
+        Some((body, permit)),
+        |state| async move {
+            let Some((mut body, permit)) = state else {
+                return None;
+            };
+            match permit.run(body.next()).await {
+                Err(denied) => Some((Err(Error::permanent(denied)), None)),
+                Ok(None) => None,
+                Ok(Some(Ok(bytes))) => Some((Ok(bytes), Some((body, permit)))),
+                Ok(Some(Err(error))) => Some((Err(error), None)),
+            }
+        },
+    ))
 }
 
 /// Upper bound for a wire tee buffer. The tee exists to recover Anthropic

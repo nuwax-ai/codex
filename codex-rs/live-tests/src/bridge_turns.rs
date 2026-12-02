@@ -258,6 +258,7 @@ async fn run_turn_genai(
             HeaderMap::new(),
             adapter_kind,
             provider.stream_idle_timeout,
+            None,
         ),
     )
     .await

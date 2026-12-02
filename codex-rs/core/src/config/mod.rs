@@ -702,6 +702,14 @@ impl MigrationCompactSettings {
     }
 }
 
+fn implicit_apps_enabled(
+    apps_feature_enabled: bool,
+    uses_first_party_auth_path: bool,
+    openai_egress_enabled: bool,
+) -> bool {
+    apps_feature_enabled && uses_first_party_auth_path && openai_egress_enabled
+}
+
 /// Application configuration loaded from disk and merged with overrides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -1962,6 +1970,7 @@ impl Config {
             self.http_client_factory(),
             self.apps_mcp_product_sku.clone(),
         )
+        .with_first_party_auth_path(self.model_provider.uses_first_party_auth_path())
     }
 
     /// Applies managed MCP requirements to servers supplied by one plugin.
@@ -2091,7 +2100,11 @@ impl Config {
             codex_self_exe: self.codex_self_exe.clone(),
             codex_linux_sandbox_exe: self.codex_linux_sandbox_exe.clone(),
             use_legacy_landlock: self.features.use_legacy_landlock(),
-            apps_enabled: self.features.enabled(Feature::Apps),
+            apps_enabled: implicit_apps_enabled(
+                self.features.enabled(Feature::Apps),
+                self.model_provider.uses_first_party_auth_path(),
+                codex_http_client::openai_egress_enabled(),
+            ),
             apps_early_resource_discovery: self
                 .features
                 .enabled(Feature::AppsEarlyResourceDiscovery),

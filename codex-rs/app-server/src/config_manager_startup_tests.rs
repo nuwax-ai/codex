@@ -4,6 +4,35 @@ use codex_config::ConfigLayerSource;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn deferred_provider_startup_does_not_fetch_chatgpt_managed_config() -> Result<()> {
+    let server = wiremock::MockServer::start().await;
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!("chatgpt_base_url = '{}/backend-api'", server.uri()),
+    )?;
+    let manager = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf())
+        .with_provider_selection_deferred(true);
+    let config = manager.load_startup_config(None).await?.config;
+    let auth = AuthManager::from_auth_for_testing(
+        codex_login::CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+    );
+
+    manager.update_managed_startup_config_loader(auth, &config);
+    let snapshot = manager.current_managed_config_loader().get_snapshot().await;
+
+    assert!(snapshot.bundle.is_ok());
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn startup_config_fallback_preserves_environment_provider_seeds() -> Result<()> {
     let home = tempfile::tempdir()?;
     let config_path = home.path().join("config.toml");

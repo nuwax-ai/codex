@@ -39,6 +39,19 @@ fn app_server_accepts_cli_config_overrides() {
 }
 
 #[test]
+fn app_server_accepts_deferred_acp_provider_selection() {
+    let args = AppServerArgs::try_parse_from([
+        "codex-app-server",
+        "--acp-provider-selection-deferred",
+        "--listen",
+        "off",
+    ])
+    .expect("parse deferred ACP startup");
+
+    assert!(args.acp_provider_selection_deferred);
+}
+
+#[test]
 fn app_server_accepts_process_scoped_grpc_code_mode_host() {
     let args = AppServerArgs::try_parse_from([
         "codex-app-server",

@@ -147,6 +147,7 @@ async fn dispatch_with_window(
     // macOS. Arm the server's IO deadline only after client setup finishes.
     let client = crate::transport::RigHttpClient {
         inner: reqwest_rig::Client::builder().no_proxy().build()?,
+        network_permit: None,
         protocol,
         wire_budget: WireBudget {
             context_window_tokens: Some(context_window_tokens),
@@ -417,6 +418,7 @@ async fn same_image_with_larger_encoding_still_fits_the_window() -> Result<(), T
     // the larger one from.
     let client = crate::transport::RigHttpClient {
         inner: reqwest_rig::Client::builder().no_proxy().build()?,
+        network_permit: None,
         protocol: crate::RigProtocol::Chat,
         wire_budget: WireBudget {
             context_window_tokens: Some(30_000),

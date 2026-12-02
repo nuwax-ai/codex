@@ -38,6 +38,7 @@ use tracing::warn;
 
 #[path = "application_network.rs"]
 pub(crate) mod application_network;
+pub use application_network::activate_loaded_network_policy;
 
 /// Shared app-server entry point for loading effective Codex configuration.
 #[derive(Clone)]
@@ -58,6 +59,7 @@ pub(crate) struct ConfigManager {
     local_network_policy: codex_http_client::NetworkPolicyController,
     network_policy_reload: Arc<tokio::sync::Semaphore>,
     network_policy_snapshot: Arc<RwLock<Option<Arc<ApplicationPolicySnapshot>>>>,
+    provider_selection_deferred: bool,
     /// Captured before config loading so a reload also revokes pending startups.
     mcp_ema_cancellation: Arc<Mutex<EmaCancellationRoots>>,
 }
@@ -122,6 +124,7 @@ impl ConfigManager {
             local_network_policy: Default::default(),
             network_policy_reload: Arc::new(tokio::sync::Semaphore::new(/*permits*/ 1)),
             network_policy_snapshot: Arc::default(),
+            provider_selection_deferred: false,
             mcp_ema_cancellation: Arc::default(),
         }
     }
@@ -168,6 +171,11 @@ impl ConfigManager {
         self
     }
 
+    pub(crate) fn with_provider_selection_deferred(mut self, deferred: bool) -> Self {
+        self.provider_selection_deferred = deferred;
+        self
+    }
+
     pub(crate) fn user_config_path(&self) -> std::io::Result<AbsolutePathBuf> {
         self.loader_overrides.user_config_path(self.codex_home())
     }
@@ -198,6 +206,30 @@ impl ConfigManager {
             self.runtime_feature_enablement.write().map_err(|_| ())?;
         runtime_feature_enablement.extend(enablement);
         Ok(())
+    }
+
+    pub(crate) fn update_managed_startup_config_loader(
+        &self,
+        auth_manager: Arc<AuthManager>,
+        config: &Config,
+    ) {
+        if self.provider_selection_deferred
+            && config
+                .config_layer_stack
+                .requirements_toml()
+                .config_server
+                .is_none()
+        {
+            if let Ok(mut guard) = self.cloud_config_bundle.write() {
+                guard.retire_ema_policy();
+                *guard = CloudConfigBundleLoader::default();
+            } else {
+                warn!("failed to clear deferred ChatGPT config loader");
+            }
+            self.revoke_mcp_ema();
+            return;
+        }
+        self.update_managed_config_loader(auth_manager, config);
     }
 
     pub(crate) fn update_managed_config_loader(
@@ -488,7 +520,7 @@ impl ConfigManager {
             AuthManager::shared_from_config(&bootstrap, /*enable_codex_api_key_env*/ false)
                 .await
                 .map_err(std::io::Error::other)?;
-        self.update_managed_config_loader(auth, &bootstrap);
+        self.update_managed_startup_config_loader(auth, &bootstrap);
         let config = self.load_latest_config(cwd).await;
         Ok(CloudStartupConfig { bootstrap, config })
     }

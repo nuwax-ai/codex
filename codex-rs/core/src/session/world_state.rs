@@ -366,6 +366,15 @@ impl Session {
         }
         let environments = step_context.environments.to_selections();
         let previous_world_state = self.state.lock().await.history.world_state_checkpoint();
+        step_context
+            .extension_data
+            .insert(codex_extension_api::OpenAIEgressAllowed(
+                codex_http_client::openai_egress_enabled()
+                    && turn_context
+                        .config
+                        .model_provider
+                        .uses_first_party_auth_path(),
+            ));
         for contributor in self.services.extensions.context_contributors() {
             for section in contributor
                 .contribute_world_state(WorldStateContributionInput {

@@ -6,6 +6,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -15,7 +17,7 @@ use reqwest::Url;
 use tokio::sync::watch;
 
 /// Effective application destinations, after the requirements owner has applied precedence.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub enum DestinationPolicy {
     Unrestricted,
     /// Only HTTPS and WSS requests to these exact, normalized hosts are permitted.
@@ -256,6 +258,20 @@ impl NetworkPolicy {
                 .as_ref()
                 .map_or(0, |state| lock_state(state).revision),
         )
+    }
+
+    /// Opaque cache context for one policy, account, revision, and endpoint restriction.
+    pub fn cache_fingerprint(&self) -> String {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.endpoints.hash(&mut hasher);
+        self.account.hash(&mut hasher);
+        if let Some(state) = &self.state {
+            let state = lock_state(state);
+            state.revision.hash(&mut hasher);
+            state.account.hash(&mut hasher);
+            state.policy.hash(&mut hasher);
+        }
+        format!("{:016x}", hasher.finish())
     }
 
     /// Revokes outstanding operations before an account change or a failed requirements load.

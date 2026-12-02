@@ -170,6 +170,7 @@ pub struct PluginsConfigInput {
     pub config_layer_stack: ConfigLayerStack,
     pub plugins: PluginsConfigToml,
     pub model_provider_id: String,
+    pub uses_first_party_auth_path: bool,
     pub plugins_enabled: bool,
     pub remote_plugin_enabled: bool,
     pub chatgpt_base_url: String,
@@ -194,6 +195,7 @@ impl PluginsConfigInput {
         Self {
             config_layer_stack,
             plugins,
+            uses_first_party_auth_path: model_provider_id == "openai",
             model_provider_id,
             plugins_enabled,
             remote_plugin_enabled,
@@ -204,17 +206,23 @@ impl PluginsConfigInput {
         }
     }
 
+    pub fn with_first_party_auth_path(mut self, uses_first_party_auth_path: bool) -> Self {
+        self.uses_first_party_auth_path = uses_first_party_auth_path;
+        self
+    }
+
     /// Shares a lazy route-aware connection pool across this input and its clones.
     /// Request metadata remains current; new config inputs own a new pool.
     pub fn remote_plugin_service_config(&self) -> RemotePluginServiceConfig {
         let http_clients = self.remote_http_clients.get_or_init(|| {
             // Fork: OpenAI-operated destinations are refused while egress is
             // closed; see `OpenAiEgressGatedClientPool`.
-            Arc::new(OpenAiEgressGatedClientPool::new(
+            Arc::new(OpenAiEgressGatedClientPool::with_egress(
                 RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_request_logging(
                     self.http_client_factory.clone(),
                     ClientRouteClass::Api,
                 ),
+                self.uses_first_party_auth_path && codex_http_client::openai_egress_enabled(),
             ))
         });
         RemotePluginServiceConfig {
@@ -779,6 +787,9 @@ impl PluginsManager {
         config: &PluginsConfigInput,
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
     ) {
+        if !config.uses_first_party_auth_path {
+            return;
+        }
         if config.plugins_enabled
             && !self.remote_global_catalog_active(config)
             && MarketplacePolicy::from_requirements(config.config_layer_stack.requirements())
@@ -2908,10 +2919,12 @@ impl PluginsManager {
         // core, outside the app-server's `PluginStartupTasks` switch, and the
         // git work never passes the HTTP gate on the plugin clients.
         if config.plugins_enabled && codex_http_client::openai_egress_enabled() {
-            self.maybe_start_curated_repo_sync_for_config(
-                config,
-                on_effective_plugins_changed.clone(),
-            );
+            if config.uses_first_party_auth_path {
+                self.maybe_start_curated_repo_sync_for_config(
+                    config,
+                    on_effective_plugins_changed.clone(),
+                );
+            }
             let should_spawn_marketplace_auto_upgrade = {
                 let mut state = match self.configured_marketplace_upgrade_state.write() {
                     Ok(state) => state,
@@ -2987,56 +3000,58 @@ impl PluginsManager {
                         .send(format!("Codex could not start marketplace updates: {err}"));
                 }
             }
-            let config_for_remote_sync = config.clone();
-            let manager = Arc::clone(self);
-            let on_effective_plugins_changed = on_effective_plugins_changed.clone();
-            tokio::spawn(async move {
-                let auth = manager.auth_manager.auth().await;
-                manager.maybe_start_remote_plugin_caches_refresh(
-                    &config_for_remote_sync,
-                    auth.clone(),
-                    prefetch_discovery,
-                    on_effective_plugins_changed.clone(),
-                );
-                manager.maybe_start_remote_installed_plugin_bundle_sync(
-                    &config_for_remote_sync,
-                    auth.clone(),
-                    on_effective_plugins_changed,
-                );
-                if !prefetch_discovery {
-                    return;
-                }
-                let scopes_to_probe: &[RemotePluginScope] =
-                    if config_for_remote_sync.remote_plugin_enabled {
-                        &[RemotePluginScope::User, RemotePluginScope::Workspace]
-                    } else {
-                        &[RemotePluginScope::Workspace]
-                    };
-                let mut scopes = crate::remote::cached_remote_plugin_catalog_scopes(
-                    manager.codex_home.as_path(),
-                    &remote_plugin_service_config(&config_for_remote_sync),
-                    auth.as_ref(),
-                    scopes_to_probe,
-                );
-                if config_for_remote_sync.remote_plugin_enabled {
-                    scopes.insert(RemotePluginScope::Global);
-                }
-                manager.maybe_start_remote_catalog_cache_refresh(
-                    &config_for_remote_sync,
-                    auth.clone(),
-                    scopes,
-                    RemoteCatalogCacheRefreshMode::Force,
-                );
-                if let Err(err) = manager
-                    .featured_plugin_ids_for_config(&config_for_remote_sync, auth.as_ref())
-                    .await
-                {
-                    warn!(
-                        error = %err,
-                        "failed to warm featured plugin ids cache"
+            if config.uses_first_party_auth_path {
+                let config_for_remote_sync = config.clone();
+                let manager = Arc::clone(self);
+                let on_effective_plugins_changed = on_effective_plugins_changed.clone();
+                tokio::spawn(async move {
+                    let auth = manager.auth_manager.auth().await;
+                    manager.maybe_start_remote_plugin_caches_refresh(
+                        &config_for_remote_sync,
+                        auth.clone(),
+                        prefetch_discovery,
+                        on_effective_plugins_changed.clone(),
                     );
-                }
-            });
+                    manager.maybe_start_remote_installed_plugin_bundle_sync(
+                        &config_for_remote_sync,
+                        auth.clone(),
+                        on_effective_plugins_changed,
+                    );
+                    if !prefetch_discovery {
+                        return;
+                    }
+                    let scopes_to_probe: &[RemotePluginScope] =
+                        if config_for_remote_sync.remote_plugin_enabled {
+                            &[RemotePluginScope::User, RemotePluginScope::Workspace]
+                        } else {
+                            &[RemotePluginScope::Workspace]
+                        };
+                    let mut scopes = crate::remote::cached_remote_plugin_catalog_scopes(
+                        manager.codex_home.as_path(),
+                        &remote_plugin_service_config(&config_for_remote_sync),
+                        auth.as_ref(),
+                        scopes_to_probe,
+                    );
+                    if config_for_remote_sync.remote_plugin_enabled {
+                        scopes.insert(RemotePluginScope::Global);
+                    }
+                    manager.maybe_start_remote_catalog_cache_refresh(
+                        &config_for_remote_sync,
+                        auth.clone(),
+                        scopes,
+                        RemoteCatalogCacheRefreshMode::Force,
+                    );
+                    if let Err(err) = manager
+                        .featured_plugin_ids_for_config(&config_for_remote_sync, auth.as_ref())
+                        .await
+                    {
+                        warn!(
+                            error = %err,
+                            "failed to warm featured plugin ids cache"
+                        );
+                    }
+                });
+            }
         }
     }
 

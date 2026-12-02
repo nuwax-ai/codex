@@ -280,6 +280,9 @@ pub fn create_client_for_route(
 ) -> Result<HttpClient, BuildRouteAwareHttpClientError> {
     let builder = match redirect_policy {
         ClientRedirectPolicy::Default => default_http_client_builder(),
+        ClientRedirectPolicy::SameOrigin => {
+            default_http_client_builder().with_same_origin_redirects()
+        }
         ClientRedirectPolicy::Reject => default_http_client_builder().without_redirects(),
     };
     create_client_for_route_with_builder(http_client_factory, request_url, route_class, builder)
@@ -328,6 +331,7 @@ fn create_client_for_route_with_builder(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientRedirectPolicy {
     Default,
+    SameOrigin,
     Reject,
 }
 
@@ -345,6 +349,9 @@ pub async fn create_client_for_route_async(
         route_class,
         move || match redirect_policy {
             ClientRedirectPolicy::Default => default_http_client_builder(),
+            ClientRedirectPolicy::SameOrigin => {
+                default_http_client_builder().with_same_origin_redirects()
+            }
             ClientRedirectPolicy::Reject => default_http_client_builder().without_redirects(),
         },
     )

@@ -28,6 +28,25 @@ pub(crate) fn destination_policy(
     }
 }
 
+/// Activates the policy already present in a fully loaded diagnostic configuration.
+pub fn activate_loaded_network_policy(config: &mut codex_core::config::Config) -> io::Result<()> {
+    let controller = codex_http_client::NetworkPolicyController::default();
+    let policy = controller.policy();
+    let revision = policy.revision();
+    let destination = destination_policy(
+        config
+            .config_layer_stack
+            .requirements_toml()
+            .application
+            .as_ref(),
+    );
+    if !controller.publish(revision, destination) {
+        return Err(io::Error::other(NetworkPolicyDenied::Revoked));
+    }
+    config.application_network_policy = policy;
+    Ok(())
+}
+
 impl ConfigManager {
     pub(super) async fn refresh_local_network_policy(
         &self,

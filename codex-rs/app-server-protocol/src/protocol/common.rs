@@ -1184,6 +1184,16 @@ client_request_definitions! {
         serialization: global("config"),
         response: v2::ModelProviderConfigWriteResponse,
     },
+    ModelProviderModelsContext => "modelProvider/models/context" {
+        params: #[ts(type = "undefined")] #[serde(skip_serializing_if = "Option::is_none")] Option<()>,
+        serialization: None,
+        response: v2::ModelProviderModelsContextResponse,
+    },
+    ModelProviderModelsList => "modelProvider/models/list" {
+        params: v2::ModelProviderModelsListParams,
+        serialization: None,
+        response: v2::ModelProviderModelsListResponse,
+    },
     ModelProviderCapabilitiesRead => "modelProvider/capabilities/read" {
         params: v2::ModelProviderCapabilitiesReadParams,
         serialization: None,

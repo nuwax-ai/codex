@@ -16,6 +16,7 @@ pub(crate) async fn send_streaming(
     recorder: &crate::FinalRequestRecorder,
     // Wire name for the debug capture's file names; `None` disables capture.
     capture_protocol: Option<&'static str>,
+    network_permit: Option<codex_http_client::NetworkPermit>,
 ) -> Result<StreamingResponse, Error> {
     // rig's HttpClientExt lives on rig-reqwest's client wrapper; the
     // decorator's pooled reqwest client is wrapped per attempt (cheap clone).
@@ -38,8 +39,18 @@ pub(crate) async fn send_streaming(
         // the transport used to take threw it away.
         let wire_slot = capture_protocol
             .and_then(|protocol| crate::wire_capture::begin_for(&request, protocol));
-        match client.send_streaming(request).await {
+        let request_permit = network_permit.clone();
+        let sent = match network_permit.as_ref() {
+            Some(permit) => permit
+                .run(client.send_streaming(request))
+                .await
+                .map_err(Error::permanent)?,
+            None => client.send_streaming(request).await,
+        };
+        match sent {
             Ok(response) => {
+                let response =
+                    response.map(|body| crate::transport::guard_stream_body(body, request_permit));
                 return Ok(match wire_slot {
                     Some(slot) => response.map(|body| slot.tee_stream(body)),
                     None => response,

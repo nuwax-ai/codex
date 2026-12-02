@@ -260,7 +260,10 @@ impl CurrentClientSetup {
         {
             ClientRedirectPolicy::Reject
         } else {
-            self.redirect_policy
+            match self.redirect_policy {
+                ClientRedirectPolicy::Default => ClientRedirectPolicy::SameOrigin,
+                policy => policy,
+            }
         };
         let client = create_client_for_route(
             &self.http_client_factory,

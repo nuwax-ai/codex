@@ -10,6 +10,10 @@ use serde_json::Value;
 use crate::ExtensionData;
 use crate::ExtensionMetrics;
 
+/// Whether this sampling step may use implicit OpenAI background services.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OpenAIEgressAllowed(pub bool);
+
 /// Host state available while an extension contributes one sampling step's World State.
 pub struct WorldStateContributionInput<'a> {
     pub thread_id: ThreadId,

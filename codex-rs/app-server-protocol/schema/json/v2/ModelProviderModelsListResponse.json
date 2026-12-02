@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "properties": {
+    "models": {
+      "description": "Null for a 4xx response, meaning the gateway has no usable catalog filter.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "policyContext": {
+      "description": "Opaque effective-policy context; clients must include it in cache keys.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "policyContext"
+  ],
+  "title": "ModelProviderModelsListResponse",
+  "type": "object"
+}

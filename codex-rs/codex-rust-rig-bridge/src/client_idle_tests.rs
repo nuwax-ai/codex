@@ -136,6 +136,7 @@ async fn a_silent_reply_stalls_after_the_timeout_given_to_rigs_driver() -> Resul
         &headers,
         crate::transport::RigHttpClient {
             inner: reqwest_rig::Client::builder().no_proxy().build()?,
+            network_permit: None,
             protocol: crate::RigProtocol::Chat,
             ..Default::default()
         },

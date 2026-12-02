@@ -615,6 +615,10 @@ struct AppServerCommand {
     #[arg(long, hide = true)]
     managed_daemon: bool,
 
+    /// Wait for the ACP client to select a provider before enabling ChatGPT managed config.
+    #[arg(long, hide = true)]
+    acp_provider_selection_deferred: bool,
+
     /// Controls whether analytics are enabled by default.
     ///
     /// Analytics are disabled by default for app-server. Users have to explicitly opt in
@@ -1261,6 +1265,7 @@ async fn dispatch_cli(
                 stdio,
                 remote_control,
                 managed_daemon,
+                acp_provider_selection_deferred,
                 analytics_default_enabled,
                 auth,
             } = app_server_cli;
@@ -1315,6 +1320,7 @@ async fn dispatch_cli(
                         cloud_skills_snapshot,
                         code_mode_host_transport: code_mode_host.into(),
                         managed_daemon,
+                        provider_selection_deferred: acp_provider_selection_deferred,
                         plugin_startup_tasks: if openai_egress {
                             codex_app_server::PluginStartupTasks::Start
                         } else {

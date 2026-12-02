@@ -35,6 +35,13 @@ impl ContextContributor for GitAttributionExtension {
         input: WorldStateContributionInput<'a>,
     ) -> ExtensionFuture<'a, Vec<WorldStateSectionContribution>> {
         Box::pin(async move {
+            let openai_egress_allowed = input
+                .step_store
+                .get::<codex_extension_api::OpenAIEgressAllowed>()
+                .is_some_and(|allowed| allowed.0);
+            if !openai_egress_allowed {
+                return vec![git_attribution_world_state_section(false)];
+            }
             let enabled = loop {
                 let current_auth_generation = auth_generation(self.auth_manager.as_ref());
                 let policy = match cached_attribution_policy(
@@ -54,6 +61,7 @@ impl ContextContributor for GitAttributionExtension {
                             &self.auth_manager,
                             &self.base_url,
                             &self.http_client_factory,
+                            openai_egress_allowed,
                         )
                         .await
                         {

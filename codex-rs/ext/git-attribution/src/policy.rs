@@ -53,8 +53,15 @@ pub(super) async fn resolve_attribution_policy(
     auth_manager: &Arc<AuthManager>,
     base_url: &str,
     http_client_factory: &HttpClientFactory,
+    openai_egress_allowed: bool,
 ) -> Result<Option<GitAttributionPolicy>, tokio::time::error::Elapsed> {
     timeout(POLICY_RESOLUTION_TIMEOUT, async {
+        if !openai_egress_allowed {
+            return Some(GitAttributionPolicy {
+                auth_generation: auth_generation(auth_manager),
+                enabled: false,
+            });
+        }
         let mut recovery_generation = auth_generation(auth_manager);
         let mut auth_recovery = auth_manager.unauthorized_recovery();
         loop {

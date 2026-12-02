@@ -45,29 +45,29 @@ impl ModelBridge for GenaiChatBridge {
                 })));
             }
         };
-        // Fork (2026-12-02): genai embeds its own reqwest transport, so the
-        // application network policy has to be enforced here — before the call
-        // is dispatched. Without it a managed deny rule stopped the native
-        // client while this wire still reached the destination.
-        if let Some(policy) = options.network_policy.as_ref() {
-            let base = provider.base_url.as_str();
-            match reqwest_rig::Url::parse(base) {
-                Ok(url) => {
-                    if let Err(denied) = policy.acquire(&url) {
+        let network_permit = match options.network_policy.as_ref() {
+            Some(policy) => {
+                let url = match reqwest_rig::Url::parse(&provider.base_url) {
+                    Ok(url) => url,
+                    Err(error) => {
+                        return Box::pin(std::future::ready(Err(ApiError::InvalidRequest {
+                            message: format!("provider base URL is not absolute: {error}"),
+                        })));
+                    }
+                };
+                match policy.acquire(&url) {
+                    Ok(permit) => Some(permit),
+                    Err(denied) => {
                         return Box::pin(std::future::ready(Err(ApiError::InvalidRequest {
                             message: format!(
-                                "request to {base} refused by application network policy: {denied}"
+                                "model request refused by application network policy: {denied}"
                             ),
                         })));
                     }
                 }
-                Err(error) => {
-                    return Box::pin(std::future::ready(Err(ApiError::InvalidRequest {
-                        message: format!("provider base URL is not absolute: {error}"),
-                    })));
-                }
             }
-        }
+            None => None,
+        };
         Box::pin(crate::stream_via_genai(
             request,
             provider,
@@ -75,6 +75,7 @@ impl ModelBridge for GenaiChatBridge {
             options.extra_headers,
             adapter_kind,
             options.idle_timeout,
+            network_permit,
         ))
     }
 }

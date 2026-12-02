@@ -37,6 +37,7 @@ pub struct HttpClientBuilder {
     http2_prior_knowledge: bool,
     pub(crate) default_headers: Option<HeaderMap>,
     follow_redirects: bool,
+    same_origin_redirects_only: bool,
     pub(crate) redirect_observed: Option<Arc<AtomicBool>>,
     pub(crate) connect_timeout: Option<Duration>,
     chatgpt_cloudflare_cookie_store: bool,
@@ -120,6 +121,12 @@ impl HttpClientBuilder {
 
     pub fn without_redirects(mut self) -> Self {
         self.follow_redirects = false;
+        self
+    }
+
+    pub fn with_same_origin_redirects(mut self) -> Self {
+        self.follow_redirects = true;
+        self.same_origin_redirects_only = true;
         self
     }
 
@@ -403,6 +410,22 @@ impl HttpClientBuilder {
         }
         if !self.follow_redirects {
             builder = builder.redirect(reqwest::redirect::Policy::none());
+        } else if self.same_origin_redirects_only {
+            builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10 {
+                    return attempt.error("too many same-origin redirects");
+                }
+                let same_origin = attempt.previous().last().is_some_and(|previous| {
+                    previous.scheme() == attempt.url().scheme()
+                        && previous.host_str() == attempt.url().host_str()
+                        && previous.port_or_known_default() == attempt.url().port_or_known_default()
+                });
+                if same_origin {
+                    attempt.follow()
+                } else {
+                    attempt.error("cross-origin redirect refused")
+                }
+            }));
         } else if let Some(redirect_observed) = self.redirect_observed {
             builder = builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 redirect_observed.store(/*val*/ true, Ordering::Relaxed);
@@ -422,12 +445,17 @@ impl HttpClientBuilder {
     }
 }
 
+#[cfg(test)]
+#[path = "client_builder_redirect_tests.rs"]
+mod redirect_tests;
+
 impl Default for HttpClientBuilder {
     fn default() -> Self {
         Self {
             http2_prior_knowledge: false,
             default_headers: None,
             follow_redirects: true,
+            same_origin_redirects_only: false,
             redirect_observed: None,
             connect_timeout: None,
             chatgpt_cloudflare_cookie_store: false,

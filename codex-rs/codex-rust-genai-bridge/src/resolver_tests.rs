@@ -336,3 +336,182 @@ fn representable_headers_keep_provider_auth_extra_precedence() {
         ])
     );
 }
+
+async fn assert_genai_cross_origin_redirect_refused(status: &'static str) {
+    use std::io::Write;
+    use std::time::Instant;
+
+    let second = TcpListener::bind("127.0.0.1:0").unwrap();
+    second.set_nonblocking(true).unwrap();
+    let second_address = second.local_addr().unwrap();
+    let observer = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut connections = 0;
+        while Instant::now() < deadline {
+            match second.accept() {
+                Ok((mut stream, _)) => {
+                    connections += 1;
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("second target accept failed: {error}"),
+            }
+        }
+        connections
+    });
+    let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    let first_address = first.local_addr().unwrap();
+    let redirector = std::thread::spawn(move || {
+        let (mut stream, _) = first.accept().unwrap();
+        read_complete_request(&mut stream);
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nLocation: http://{second_address}/stolen\r\nContent-Length: 0\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+    });
+    let mut provider = provider();
+    provider.base_url = format!("http://{first_address}/v1");
+    let auth: SharedAuthProvider = Arc::new(FixtureAuth);
+    let client = build_genai_client(&provider, &auth, AdapterKind::OpenAI).unwrap();
+    let result = client
+        .exec_chat(
+            "fixture-model",
+            genai::chat::ChatRequest::new(vec![genai::chat::ChatMessage::user("hello")]),
+            None,
+        )
+        .await;
+    assert!(result.is_err());
+    redirector.join().unwrap();
+    assert_eq!(observer.join().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn genai_revocation_closes_an_open_sse_stream() {
+    use codex_api::ModelBridge;
+    use codex_api::ModelBridgeOptions;
+    use codex_api::ModelWireProtocol;
+    use codex_api::ResponsesApiRequest;
+    use codex_protocol::models::ContentItem;
+    use codex_protocol::models::ResponseItem;
+    use std::io::Write;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let _server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_complete_request(&mut stream);
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000000\r\n\r\n\
+                  data: {\"id\":\"fixture\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\n",
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    });
+    let controller = codex_http_client::NetworkPolicyController::default();
+    let policy = controller.policy();
+    controller.publish(
+        policy.revision(),
+        codex_http_client::DestinationPolicy::Unrestricted,
+    );
+    let mut provider = provider();
+    provider.base_url = format!("http://{address}/v1");
+    let auth: SharedAuthProvider = Arc::new(FixtureAuth);
+    let request = ResponsesApiRequest {
+        model: "fixture-model".into(),
+        input: vec![ResponseItem::Message {
+            id: None,
+            role: "user".into(),
+            content: vec![ContentItem::InputText {
+                text: "hello".into(),
+            }],
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+            encrypted_content: None,
+            status: None,
+        }],
+        tools: None,
+        tool_choice: "auto".into(),
+        parallel_tool_calls: true,
+        max_output_tokens: None,
+        reasoning: None,
+        store: false,
+        stream: true,
+        stream_options: None,
+        include: vec![],
+        service_tier: None,
+        prompt_cache_key: None,
+        text: None,
+        client_metadata: None,
+        access_programs: None,
+    };
+    let mut stream = crate::GenaiChatBridge
+        .stream(
+            &request,
+            &provider,
+            &auth,
+            ModelBridgeOptions {
+                extra_headers: HeaderMap::new(),
+                protocol: ModelWireProtocol::ChatCompletions,
+                idle_timeout: Duration::from_secs(5),
+                turn_state: None,
+                auth_domain: None,
+                auth_domain_kind: None,
+                context_window_tokens: None,
+                effort_tiers: None,
+                network_policy: Some(policy.clone()),
+            },
+        )
+        .await
+        .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .unwrap();
+    assert!(matches!(first, Some(Ok(_))));
+    policy.invalidate();
+
+    let next = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .unwrap();
+    assert!(
+        matches!(next, Some(Err(codex_api::ApiError::InvalidRequest { .. }))),
+        "revocation must terminate the old stream"
+    );
+}
+
+fn read_complete_request(stream: &mut std::net::TcpStream) {
+    let mut request = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        let read = stream.read(&mut chunk).unwrap();
+        assert_ne!(read, 0);
+        request.extend_from_slice(&chunk[..read]);
+        if let Some(header_end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&request[..header_end]);
+            let content_length = headers
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+            if request.len() >= header_end + 4 + content_length {
+                return;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn genai_cross_origin_307_never_connects_to_second_target() {
+    assert_genai_cross_origin_redirect_refused("307 Temporary Redirect").await;
+}
+
+#[tokio::test]
+async fn genai_cross_origin_308_never_connects_to_second_target() {
+    assert_genai_cross_origin_redirect_refused("308 Permanent Redirect").await;
+}

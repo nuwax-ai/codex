@@ -101,6 +101,9 @@ pub(crate) fn request_headers(headers: &HeaderMap, protocol: RigProtocol) -> Hea
 /// rewrites, trailing-slash fixes) stay allowed.
 fn redirect_policy() -> reqwest13::redirect::Policy {
     reqwest13::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many same-origin redirects");
+        }
         let same_origin = attempt.previous().last().is_some_and(|previous| {
             previous.scheme() == attempt.url().scheme()
                 && previous.host_str() == attempt.url().host_str()

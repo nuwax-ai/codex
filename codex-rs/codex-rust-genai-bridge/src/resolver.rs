@@ -61,6 +61,9 @@ pub fn build_genai_client(
         use reqwest_rig as reqwest13;
         reqwest13::Client::builder()
             .redirect(reqwest13::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10 {
+                    return attempt.error("too many same-origin redirects");
+                }
                 let same_origin = attempt.previous().last().is_some_and(|previous| {
                     previous.scheme() == attempt.url().scheme()
                         && previous.host_str() == attempt.url().host_str()

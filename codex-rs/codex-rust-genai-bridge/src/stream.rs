@@ -52,6 +52,12 @@ fn map_genai_error(e: genai::Error) -> ApiError {
     ApiError::Transport(TransportError::Network(format!("genai stream error: {e}")))
 }
 
+fn policy_error(denied: codex_http_client::NetworkPolicyDenied) -> ApiError {
+    ApiError::InvalidRequest {
+        message: format!("genai stream refused by application network policy: {denied}"),
+    }
+}
+
 pub async fn stream_via_genai(
     request: &ResponsesApiRequest,
     api_provider: &Provider,
@@ -59,6 +65,7 @@ pub async fn stream_via_genai(
     extra_headers: HeaderMap,
     adapter_kind: AdapterKind,
     idle_timeout: Duration,
+    network_permit: Option<codex_http_client::NetworkPermit>,
 ) -> Result<ResponseStream, ApiError> {
     let chat_request = match responses_request_to_chat_request(request) {
         Some(req) => req,
@@ -115,17 +122,19 @@ pub async fn stream_via_genai(
         );
     }
 
-    let chat_stream_response = genai_client
-        .exec_chat_stream(&model, chat_request, Some(&chat_options))
-        .await
-        .map_err(|e| {
-            tracing::error!(
-                model = %model,
-                error = %e,
-                "genai stream failed"
-            );
-            map_genai_error(e)
-        })?;
+    let request = genai_client.exec_chat_stream(&model, chat_request, Some(&chat_options));
+    let chat_stream_response = match network_permit.as_ref() {
+        Some(permit) => permit.run(request).await.map_err(policy_error)?,
+        None => request.await,
+    }
+    .map_err(|e| {
+        tracing::error!(
+            model = %model,
+            error = %e,
+            "genai stream failed"
+        );
+        map_genai_error(e)
+    })?;
 
     let mut chat_stream = chat_stream_response.stream;
 
@@ -135,7 +144,21 @@ pub async fn stream_via_genai(
         let mut pending = PendingAssistantMessage::new();
 
         loop {
-            match tokio::time::timeout(idle_timeout, chat_stream.next()).await {
+            let next = tokio::time::timeout(idle_timeout, chat_stream.next());
+            let next = if let Some(permit) = network_permit.as_ref() {
+                tokio::select! {
+                    _ = permit.revoked() => {
+                        let _ = tx.send(Err(policy_error(
+                            codex_http_client::NetworkPolicyDenied::Revoked,
+                        ))).await;
+                        return;
+                    }
+                    result = next => result,
+                }
+            } else {
+                next.await
+            };
+            match next {
                 Ok(Some(Ok(event))) => {
                     let events = chat_event_to_response_event(event, &mut pending);
                     for ev in events {

@@ -97,6 +97,7 @@ async fn dispatch(
 ) -> Result<Outcome, TestError> {
     let client = super::RigHttpClient {
         inner: reqwest_rig::Client::builder().no_proxy().build()?,
+        network_permit: None,
         protocol,
         wire_budget: budget,
         ..Default::default()
@@ -298,6 +299,7 @@ async fn post_compact_consecutive_users_cross_rig_and_http_as_one_ordered_string
     )?;
     let client = super::RigHttpClient {
         inner: reqwest_rig::Client::builder().no_proxy().build()?,
+        network_permit: None,
         protocol: RigProtocol::Chat,
         ..Default::default()
     };

@@ -126,3 +126,27 @@ async fn reused_pool_uses_current_endpoint_product_and_authentication() {
         (second_result, true)
     );
 }
+
+#[tokio::test]
+async fn custom_route_disables_remote_first_party_plugin_service() {
+    let input = PluginsConfigInput::new(
+        ConfigLayerStack::default(),
+        Default::default(),
+        "custom-gateway".to_string(),
+        true,
+        true,
+        "https://chatgpt.com/backend-api".to_string(),
+        test_http_client_factory(),
+        None,
+    )
+    .with_first_party_auth_path(false);
+    let service = input.remote_plugin_service_config();
+
+    let error = service
+        .http_request(http::Method::GET, "https://chatgpt.com/backend-api/plugins")
+        .send()
+        .await
+        .expect_err("custom routing must refuse first-party plugins before DNS");
+
+    assert!(error.to_string().contains("first-party egress is closed"));
+}

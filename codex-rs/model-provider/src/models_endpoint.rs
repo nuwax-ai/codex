@@ -69,7 +69,7 @@ impl OpenAiModelsEndpoint {
         let redirect_policy = if provider_info.model_catalog_url.is_some() {
             ClientRedirectPolicy::Reject
         } else {
-            ClientRedirectPolicy::Default
+            ClientRedirectPolicy::SameOrigin
         };
         Self {
             runtime_auth: None,
@@ -390,7 +390,7 @@ impl ModelsTransportBuilder for RouteAwareModelsTransportBuilder {
             )
             .await?;
             let client = match redirect_policy {
-                ClientRedirectPolicy::Default => client,
+                ClientRedirectPolicy::Default | ClientRedirectPolicy::SameOrigin => client,
                 ClientRedirectPolicy::Reject => client.without_request_logging(),
             };
             Ok(ReqwestTransport::from_http_client(client))

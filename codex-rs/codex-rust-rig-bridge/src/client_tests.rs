@@ -185,6 +185,7 @@ async fn query_credentials_are_redacted_from_transport_errors() {
     drop(listener);
     let client = crate::transport::RigHttpClient {
         inner: reqwest_rig::Client::builder().no_proxy().build().unwrap(),
+        network_permit: None,
         query: vec![("api-key".into(), "dummy-query-secret".into())],
         ..Default::default()
     };
@@ -380,4 +381,168 @@ fn opaque_authorization_remains_passthrough_without_an_invented_model_key() {
             )
         );
     }
+}
+
+async fn assert_cross_origin_redirect_refused(status: &'static str) {
+    use rig_core::http_client::HttpClientExt;
+    use std::io::Read;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    let second = TcpListener::bind("127.0.0.1:0").unwrap();
+    second.set_nonblocking(true).unwrap();
+    let second_address = second.local_addr().unwrap();
+    let observer = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut connections = 0;
+        while Instant::now() < deadline {
+            match second.accept() {
+                Ok((mut stream, _)) => {
+                    connections += 1;
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("second target accept failed: {error}"),
+            }
+        }
+        connections
+    });
+    let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    let first_address = first.local_addr().unwrap();
+    let redirector = std::thread::spawn(move || {
+        let (mut stream, _) = first.accept().unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0; 1024];
+        loop {
+            let read = stream.read(&mut chunk).unwrap();
+            assert_ne!(read, 0);
+            request.extend_from_slice(&chunk[..read]);
+            if request.windows(4).any(|part| part == b"\r\n\r\n") {
+                break;
+            }
+        }
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nLocation: http://{second_address}/stolen\r\nContent-Length: 0\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+    });
+    let client = crate::transport::RigHttpClient {
+        inner: crate::client::http_client(crate::RigProtocol::Chat).unwrap(),
+        network_permit: None,
+        ..Default::default()
+    };
+    let request = http::Request::post(format!("http://{first_address}/v1/chat/completions"))
+        .body(bytes::Bytes::new())
+        .unwrap();
+
+    assert!(client.send(request).await.is_err());
+    redirector.join().unwrap();
+    assert_eq!(observer.join().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn revoking_policy_ends_a_guarded_sse_body() {
+    use futures::StreamExt;
+
+    let controller = codex_http_client::NetworkPolicyController::default();
+    let policy = controller.policy();
+    controller.publish(
+        policy.revision(),
+        codex_http_client::DestinationPolicy::Unrestricted,
+    );
+    let url = reqwest_rig::Url::parse("https://gateway.example/v1").unwrap();
+    let permit = policy.acquire(&url).unwrap();
+    let body =
+        crate::transport::guard_stream_body(Box::pin(futures::stream::pending()), Some(permit));
+    let task = tokio::spawn(async move {
+        let mut body = body;
+        body.next().await
+    });
+    policy.invalidate();
+
+    let result = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        result,
+        Some(Err(rig_core::http_client::Error::Permanent(_)))
+    ));
+}
+
+#[tokio::test]
+async fn same_origin_redirect_loop_stops_at_ten_hops() {
+    use std::io::Read;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut requests = 0;
+        while requests < 12 && Instant::now() < deadline {
+            let (mut stream, _) = match listener.accept() {
+                Ok(accepted) => accepted,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(error) => panic!("redirect loop accept failed: {error}"),
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            loop {
+                let read = stream.read(&mut chunk).unwrap();
+                assert_ne!(read, 0);
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            requests += 1;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{address}/next\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+        }
+        requests
+    });
+    let client = crate::client::http_client(crate::RigProtocol::Chat).unwrap();
+
+    assert!(
+        client
+            .get(format!("http://{address}/start"))
+            .send()
+            .await
+            .is_err()
+    );
+    let requests = server.join().unwrap();
+    assert!(requests <= 11, "unexpected redirect attempts: {requests}");
+}
+
+#[tokio::test]
+async fn cross_origin_307_never_connects_to_second_target() {
+    assert_cross_origin_redirect_refused("307 Temporary Redirect").await;
+}
+
+#[tokio::test]
+async fn cross_origin_308_never_connects_to_second_target() {
+    assert_cross_origin_redirect_refused("308 Permanent Redirect").await;
 }

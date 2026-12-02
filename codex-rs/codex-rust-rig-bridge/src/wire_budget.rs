@@ -17,6 +17,28 @@ pub(crate) struct RigCallContext {
     pub(crate) network_policy: Option<codex_http_client::NetworkPolicy>,
 }
 
+impl RigCallContext {
+    pub(crate) fn acquire_network_permit(
+        &self,
+        base_url: &str,
+    ) -> Result<Option<codex_http_client::NetworkPermit>, codex_api::ApiError> {
+        let Some(policy) = self.network_policy.as_ref() else {
+            return Ok(None);
+        };
+        let url = reqwest_rig::Url::parse(base_url).map_err(|error| {
+            codex_api::ApiError::InvalidRequest {
+                message: format!("provider base URL is not absolute: {error}"),
+            }
+        })?;
+        policy
+            .acquire(&url)
+            .map(Some)
+            .map_err(|denied| codex_api::ApiError::InvalidRequest {
+                message: format!("model request refused by application network policy: {denied}"),
+            })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct WireBudget {
     pub(crate) context_window_tokens: Option<i64>,
