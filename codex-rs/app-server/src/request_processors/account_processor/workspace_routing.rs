@@ -215,6 +215,15 @@ impl AccountRequestProcessor {
     pub(super) async fn read_account_for_background_workspace_routing(
         &self,
     ) -> Result<Option<AccountRead>, AccountReadError> {
+        // Fork (2026-12-02): a session on a custom gateway must not look up a
+        // ChatGPT workspace. The lookup pairs with a token refresh and contacts
+        // chatgpt.com + auth.openai.com, so a leftover enterprise login made an
+        // ACP launch on an internal gateway emit CONNECTs to both — before any
+        // model request. Sessions that really authenticate through OpenAI keep
+        // the lookup.
+        if !self.config.model_provider.requires_openai_auth {
+            return Ok(None);
+        }
         if !self
             .auth_manager
             .auth_cached()
