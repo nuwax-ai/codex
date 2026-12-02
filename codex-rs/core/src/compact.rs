@@ -388,6 +388,9 @@ async fn run_compact_task_inner_impl_body(
             input_provenance,
             base_instructions,
             cyber_access_program: turn_context.cyber_access_program,
+            effort_tiers: turn_context
+                .config
+                .model_effort_tiers(&turn_context.model_info().slug),
             ..Default::default()
         };
         let responses_metadata = sess
@@ -1979,6 +1982,9 @@ async fn summarize_migration_region(
         max_output_tokens: Some(
             u64::try_from(RESERVED_OUTPUT_TOKENS).expect("reserved output tokens as u64"),
         ),
+        effort_tiers: turn_context
+            .config
+            .model_effort_tiers(&turn_context.model_info().slug),
         ..Default::default()
     };
     // `PostTurn` is what makes `drain_to_completed` hand the output back

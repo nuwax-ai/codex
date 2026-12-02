@@ -2194,6 +2194,7 @@ impl ResponsesHttpExecutor<'_> {
                 wire_api,
                 model_info,
                 &producing_source,
+                prompt.effort_tiers.clone(),
             )
             .await;
 
@@ -3801,6 +3802,7 @@ async fn dispatch_model_bridge(
     wire: WireApi,
     model_info: &ModelInfo,
     source: &codex_history::ModelOutputProvenance,
+    effort_tiers: Option<Vec<String>>,
 ) -> std::result::Result<codex_api::ResponseStream, codex_api::ApiError> {
     use codex_model_provider_info::ChatBridge;
 
@@ -3858,6 +3860,7 @@ async fn dispatch_model_bridge(
                 auth_domain: source.auth_domain.clone(),
                 auth_domain_kind: source.auth_domain_kind.clone(),
                 context_window_tokens: model_info.usable_context_window(),
+                effort_tiers,
             },
         )
         .await

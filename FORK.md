@@ -953,6 +953,18 @@ Analytics 不在此闸内：仍由 `[analytics] enabled` / `--analytics-default-
 控制（默认关），开启后同样指向 `chatgpt.com/backend-api/codex/analytics-events`，
 需要彻底禁网时两处都要关。
 
+**Doctor 探测范围（2026-12-02）**。手动诊断允许读取明确配置的托管服务。
+`--network-only` 依据有效模型配置选择目标，`--probe` 只探测给定 URL，两者的 HTTP
+探测均不跟随重定向。反馈附件的内部诊断跳过云配置及可发起令牌交换的认证初始化。
+详见 [诊断与外联](NUWAX-HARNESS.md#诊断与外联)。
+
+**Rig 档位限制的配置来源（2026-12-02）**。请求从会话配置快照解析
+`models.d` 中的 `[effort.<slug>]`，并按原有规则合并内置厂商档位。
+provider 显式声明的 `reasoning_effort_levels` 优先，
+`ignore_catalog_effort_levels = true` 仍可跳过目录限制。
+Rig 出站限制独立于模型目录的 `supported_reasoning_levels`。
+运行中的会话不再受其他配置加载更新的全局档位表影响。
+
 **模型改派告警仅限 OpenAI 第一方（2026-11-23 起）**：上游在回复里的 `model` 与请求的
 模型 slug（各自小写后）不一致时，发 `ModelReroute{reason: HighRiskCyberActivity}` 与一条
 「Your account was flagged for potentially high-risk cyber activity … routed to gpt-5.2 …

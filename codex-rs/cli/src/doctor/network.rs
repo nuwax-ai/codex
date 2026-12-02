@@ -13,6 +13,7 @@ use codex_http_client::RouteAwareRequestError;
 use codex_http_client::RouteFailureClass;
 #[cfg(target_os = "macos")]
 use codex_http_client::macos_system_proxy_configuration;
+use codex_login::AuthManager;
 use codex_login::default_client::create_client_without_redirects_or_request_logging;
 use codex_tui::Cli as TuiCli;
 use codex_utils_cli::CliConfigOverrides;
@@ -38,8 +39,7 @@ pub(super) async fn checks(
         interactive,
         arg0_paths,
         codex_utils_cli::nuwax_env_from_process(),
-        // Manual network diagnostics keep the full managed path.
-        crate::cloud_config::CloudConfigPolicy::Managed,
+        crate::cloud_config::CloudConfigPolicy::ExplicitOnly,
     )
     .await
     {
@@ -52,27 +52,47 @@ pub(super) async fn checks(
         }
     };
     let config_duration = config_started.elapsed();
-    let mut config_check = super::config_check(&config).detail(format!(
+    let mut config_check = super::config_check(
+        &config,
+        crate::cloud_config::CloudConfigPolicy::ExplicitOnly,
+    )
+    .detail(format!(
         "configuration load ms: {}",
         config_duration.as_millis()
     ));
     config_check.duration_ms = config_duration.as_millis().try_into().unwrap_or(u64::MAX);
     progress.finish("config", config_check.status);
-    let auth_manager = codex_login::AuthManager::shared_from_config(
-        &config, /*enable_codex_api_key_env*/ true,
-    )
-    .await
-    .ok();
     let plan = super::provider_reachability_plan(&config);
-    #[cfg(target_os = "macos")]
-    let url = plan.endpoints.first().map(|endpoint| endpoint.url.clone());
+    let inference_url = plan.endpoints.first().map(|endpoint| endpoint.url.clone());
     let (network, websocket, reachability) = tokio::join!(
         async { super::run_sync_check("network", progress.clone(), || check(Some(&config))) },
-        super::run_async_check(
-            "websocket",
-            progress.clone(),
-            super::websocket_reachability_check(&config, auth_manager)
-        ),
+        async {
+            let Some(inference_url) = inference_url.as_deref() else {
+                return super::run_sync_check("websocket", progress.clone(), || {
+                    DoctorCheck::new(
+                        "network.websocket_reachability",
+                        "websocket",
+                        CheckStatus::Ok,
+                        "WebSocket probe skipped because no model endpoint is configured",
+                    )
+                });
+            };
+            let auth_manager = if config.model_provider.supports_websockets
+                && config.model_provider_id == "openai"
+            {
+                AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ true)
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            super::run_async_check(
+                "websocket",
+                progress.clone(),
+                super::websocket_reachability_check(&config, auth_manager, inference_url),
+            )
+            .await
+        },
         super::run_async_check(
             "provider reachability",
             progress.clone(),
@@ -80,7 +100,8 @@ pub(super) async fn checks(
         ),
     );
     #[cfg(target_os = "macos")]
-    let reachability = with_system_proxy_remediation(reachability, &config, url.as_deref());
+    let reachability =
+        with_system_proxy_remediation(reachability, &config, inference_url.as_deref());
     vec![config_check, network, websocket, reachability]
 }
 

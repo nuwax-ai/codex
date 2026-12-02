@@ -702,19 +702,19 @@ MCP 工具应返回 image 内容块，Code Mode 使用图片输出接口。图�
 nuwax-harness；目录内官方模型（gpt-\*）保持上游身份声明。
 
 不要用 `set -x`、`env` 全量转储或提交受保护环境文件来排查凭据。
-### 诊断与外联（2026-12-01 起）
+### 诊断与外联
 
-`nuwax-harness doctor` **默认只做本地诊断**：读配置层、安装与磁盘、认证状态、数据库和
-版本缓存，**不发任何远端请求**（不查 npm、不探测网关、不连远端 MCP / WebSocket）。
-这对内网网关部署很重要——诊断本身不应产生公网 DNS 或连接。
+手动运行 `nuwax-harness doctor` 会检查本地配置、安装、磁盘、认证状态、数据库和版本缓存。
+如果配置明确指定了 `config_server` 或 `chatgpt_base_url`，还可以读取该服务的托管配置。
+仅有旧登录态或包内默认地址时，不会自行拉取 OpenAI 托管配置。
 
 | 命令 | 联网行为 |
-|---|---|
-| `doctor [--json]` | 无。远端探测项在报告里标为 "skipped: pass --network-only …" |
-| `doctor --network-only [--json]` | 只探测**有效配置里的模型端点**（按 Chat / Anthropic / Responses 的实际协议）；配置无效时报错并跳过，**不回退到 chatgpt.com** |
-| `doctor --check-updates [--json]` | 本地诊断 + 一次 `registry.npmjs.org` 的 dist-tags 查询 |
-| `doctor --probe <url> [--json]` | 只探测你指定的这一个 URL，**不读配置**（配置坏了也能用）。只接受 http/https；3xx 原样返回、**不跟随重定向** |
-| `doctor --feedback --json`（内部） | 只能本地；与上面两个联网参数互斥 |
+| --- | --- |
+| `doctor [--json]` | 读取明确配置的托管服务，默认跳过模型和版本连通性探测。 |
+| `doctor --network-only [--json]` | 探测已配置的模型端点及适用的模型目录。空配置或无法确定模型端点时报错；无凭据的默认配置不会探测 ChatGPT。HTTP 重定向原样报告。 |
+| `doctor --check-updates [--json]` | 本地诊断加一次 npm dist-tags 查询。 |
+| `doctor --probe <url> [--json]` | 对指定的 HTTP(S) URL 发起 HEAD。配置不可用时也可使用，HTTP 重定向原样报告。 |
+| `doctor --feedback --json`（内部） | 本地诊断，跳过托管配置和认证初始化，与所有联网参数互斥。 |
 
 其余默认值也从这一版起改为**关闭**：
 

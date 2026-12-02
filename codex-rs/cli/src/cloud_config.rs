@@ -3,6 +3,7 @@ use anyhow::Result;
 use codex_app_server::in_process::EmbeddedNetworkPolicy;
 use codex_cloud_config::managed_config_bundle_loader_for_storage;
 use codex_config::CloudConfigBundleLoader;
+use codex_config::ConfigLayerSource;
 use codex_config::ConfigLoadOptions;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
@@ -43,10 +44,9 @@ pub async fn load_config(
 pub enum CloudConfigPolicy {
     /// Full managed configuration: remote config service and the ChatGPT backend.
     Managed,
-    /// Diagnostics: only a `config_server` the deployment actually configured is
-    /// contacted; a leftover ChatGPT login is ignored.
+    /// Diagnostics use a configured service or an explicitly selected ChatGPT base URL.
     ExplicitOnly,
-    /// Feedback attachments: never leave the machine.
+    /// Read only local configuration layers.
     Local,
 }
 
@@ -123,10 +123,15 @@ async fn cloud_bundle_for_policy(
     bootstrap_config: &ConfigTomlLoadResult,
 ) -> Result<CloudConfigBundleLoader> {
     let requirements = bootstrap_config.config_layer_stack.requirements_toml();
-    let configured_service = requirements.config_server.is_some();
-    // `Local` and the leftover-login case of `ExplicitOnly` both read nothing
-    // remote: `CloudConfigBundleLoader::default()` only serves whatever is
-    // already on disk.
+    let configured_service = requirements.config_server.is_some()
+        || requirements.chatgpt_base_url.is_some()
+        || bootstrap_config
+            .config_layer_stack
+            .layers_high_to_low()
+            .any(|layer| {
+                !matches!(layer.name, ConfigLayerSource::PackagedDefaults { .. })
+                    && layer.config.get("chatgpt_base_url").is_some()
+            });
     let allow_remote = match policy {
         CloudConfigPolicy::Managed => true,
         CloudConfigPolicy::ExplicitOnly => configured_service,

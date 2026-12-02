@@ -1124,21 +1124,13 @@ fn construct_model_info(
 /// `models.d` documents working, but the session provider id is what an operator
 /// writes, because that is the name in `config.model_provider_id`.
 fn apply_user_overlay(metadata: &mut ModelInfo, config: &ModelsManagerConfig) {
-    // Per-step snapshots carry neither field (they only patch request values),
-    // so fall back to the overlay registered at config load. Without this the
-    // switch would silently stop working on the step path.
-    let registered = crate::vendor_catalog::registered_user_overlay();
-    let overlay = config.user_overlay.as_ref().or(registered.as_ref());
-    let Some(overlay) = overlay else {
+    let Some(overlay) = config.user_overlay.as_ref() else {
         return;
     };
     if let Some(value) = overlay_skills_usage_value(overlay, config.model_provider_id.as_deref()) {
         metadata.include_skills_usage_instructions = value;
     }
-    // Apply the session's `[effort.<slug>]` document here too, so the tier gate
-    // and the skill switch read the same snapshot. Previously the gate read a
-    // process-global overlay while this switch read the session snapshot: one
-    // request could carry the old skill switch with the new tier rules.
+    // Apply the same model override to the tiers shown in the UI.
     apply_overlay_efforts(metadata, overlay);
 }
 

@@ -1885,6 +1885,11 @@ impl Config {
         workspace_roots
     }
 
+    pub(crate) fn model_effort_tiers(&self, slug: &str) -> Option<Vec<String>> {
+        codex_models_manager::vendor_catalog::effort_table_for(slug, self.user_overlay.as_ref())
+            .map(|table| table.levels)
+    }
+
     pub fn to_models_manager_config(&self) -> ModelsManagerConfig {
         ModelsManagerConfig {
             model_context_window: self.model_context_window,

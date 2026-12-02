@@ -2208,6 +2208,9 @@ pub(crate) fn build_prompt(
         ),
         cyber_access_program: turn_context.cyber_access_program,
         max_output_tokens: None,
+        effort_tiers: turn_context
+            .config
+            .model_effort_tiers(&step_context.settings.model_info.slug),
     }
 }
 

@@ -86,7 +86,7 @@ async fn network_only_selects_checks_without_database_or_mcp_scans() -> Result<(
     std::fs::write(&database, "not a SQLite database")?;
     let mcp_url = format!("{}/unrelated-mcp", server.uri());
     let output = local_command(&home)?
-        .args(["doctor", "--network-only", "--json", "--all", "--feedback"])
+        .args(["doctor", "--network-only", "--json", "--all"])
         .arg("-c")
         .arg(format!("mcp_servers.unrelated.url={mcp_url:?}"))
         .output()?;
@@ -390,7 +390,7 @@ async fn invalid_custom_ca_falls_back_to_system_roots() -> Result<()> {
     for sandbox in [None, Some("seatbelt")] {
         let mut command = Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
         command
-            .args(["doctor", "--json"])
+            .args(["doctor", "--network-only", "--json"])
             .env("CODEX_HOME", codex_home.path())
             .env("CODEX_CA_CERTIFICATE", &certificate)
             .stdin(Stdio::null());
@@ -533,6 +533,130 @@ trust_level = "trusted"
     assert!(
         report["checks"]["config.load"].is_object() || report["checks"]["config"].is_object(),
         "local config diagnostics still run: {report:#}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn feedback_attachment_never_activates_workload_identity() -> Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use tokio::io::AsyncWriteExt;
+
+    let home = TempDir::new()?;
+    let token = home.path().join("identity-token");
+    std::fs::write(&token, "synthetic-identity-assertion")?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let proxy = format!("http://{}", listener.local_addr()?);
+    let attempted = Arc::new(AtomicBool::new(false));
+    let proxy_task = tokio::spawn({
+        let attempted = Arc::clone(&attempted);
+        async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                attempted.store(true, Ordering::Relaxed);
+                let _ = stream
+                    .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+            }
+        }
+    });
+    let output = local_command(&home)?
+        .args(["doctor", "--json", "--feedback"])
+        .env("OPENAI_IDENTITY_TOKEN_FILE", token)
+        .env("OPENAI_FEDERATION_RULE_ID", "synthetic-federation-rule")
+        .env("HTTP_PROXY", &proxy)
+        .env("HTTPS_PROXY", &proxy)
+        .output()?;
+    proxy_task.abort();
+    assert!(!attempted.load(Ordering::Relaxed));
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        report["checks"]["auth.credentials"]["summary"], "workload identity is configured",
+        "{report:#}"
+    );
+    assert!(
+        report["checks"]["config.model_routing"].is_object(),
+        "{report:#}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn network_only_uses_messages_route_without_following_redirects() -> Result<()> {
+    let gateway = MockServer::start().await;
+    let other = MockServer::start().await;
+    let home = TempDir::new()?;
+    Mock::given(method("HEAD"))
+        .and(path("/api/anthropic/v1/messages"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", other.uri()))
+        .expect(1)
+        .mount(&gateway)
+        .await;
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            "model_provider = \"local\"\n[model_providers.local]\nname = \"local\"\nbase_url = \"{}/api/anthropic\"\nwire_api = \"anthropic\"\n",
+            gateway.uri()
+        ),
+    )?;
+    let output = local_command(&home)?
+        .args(["doctor", "--network-only", "--json"])
+        .output()?;
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert!(output.status.success(), "{report:#}");
+    assert_eq!(
+        gateway
+            .received_requests()
+            .await
+            .context("missing requests")?
+            .len(),
+        1
+    );
+    assert!(
+        other
+            .received_requests()
+            .await
+            .context("missing requests")?
+            .is_empty()
+    );
+    gateway.verify().await;
+    Ok(())
+}
+
+#[test]
+fn invalid_probe_url_does_not_echo_credentials() -> Result<()> {
+    let home = TempDir::new()?;
+    let output = local_command(&home)?
+        .args([
+            "doctor",
+            "--probe",
+            "https://bad host/v1?api_key=synthetic-probe-secret",
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["checks"]["network.probe"]["status"], "fail");
+    assert!(!String::from_utf8(output.stdout)?.contains("synthetic-probe-secret"));
+    Ok(())
+}
+
+#[test]
+fn network_only_without_a_configured_target_does_not_probe() -> Result<()> {
+    let home = TempDir::new()?;
+    let output = local_command(&home)?
+        .args(["doctor", "--network-only", "--json"])
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        report["checks"]["network.provider_reachability"]["summary"],
+        "active provider has no HTTP endpoint to probe"
+    );
+    assert_eq!(
+        report["checks"]["network.websocket_reachability"]["summary"],
+        "WebSocket probe skipped because no model endpoint is configured"
     );
     Ok(())
 }

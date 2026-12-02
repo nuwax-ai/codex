@@ -35,7 +35,7 @@ pub(super) async fn updates_check(config: &Config) -> DoctorCheck {
     let (mut details, _version_file, _current_exe) = update_local_details(config);
     let mut status = CheckStatus::Ok;
     let summary = "update configuration is locally consistent".to_string();
-    let client = RouteAwareClientPool::new_without_request_logging(
+    let client = RouteAwareClientPool::new_without_redirects_or_request_logging(
         config.http_client_factory(),
         ClientRouteClass::Other,
     );

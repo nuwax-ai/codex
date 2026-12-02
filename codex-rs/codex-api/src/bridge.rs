@@ -62,6 +62,8 @@ pub struct ModelBridgeOptions {
     pub auth_domain_kind: Option<String>,
     /// Usable model context window for conservative transport budgeting.
     pub context_window_tokens: Option<i64>,
+    /// Resolved restriction for the model in this request, independent of catalog metadata.
+    pub effort_tiers: Option<Vec<String>>,
 }
 
 /// A model bridge: sends a Codex `ResponsesApiRequest` on the given wire and

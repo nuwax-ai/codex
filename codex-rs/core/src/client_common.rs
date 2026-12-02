@@ -50,6 +50,9 @@ pub struct Prompt {
     /// input+output must fit a small target window; None keeps the provider
     /// default.
     pub(crate) max_output_tokens: Option<u64>,
+
+    /// Resolved models.d restriction from this request's configuration snapshot.
+    pub(crate) effort_tiers: Option<Vec<String>>,
 }
 
 impl Default for Prompt {
@@ -65,6 +68,7 @@ impl Default for Prompt {
             output_schema_strict: true,
             cyber_access_program: None,
             max_output_tokens: None,
+            effort_tiers: None,
         }
     }
 }

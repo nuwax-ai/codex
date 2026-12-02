@@ -472,13 +472,11 @@ fn stream_via_rig_attempt(
         let catalog_levels = (api_provider.reasoning_effort_levels.is_none()
             && !codex_model_provider_info::ignores_catalog_defaults(&api_provider.name))
         .then(|| {
-            // Only the `[effort.<slug>]` overlay table restricts tiers. The
-            // model catalog's `supported_reasoning_levels` must never be fed
-            // here: it lists what the model supports (and may contain words rig
-            // cannot spell, e.g. `ultra`), while this gate reads its input as
-            // the allowed set — which failed requests before any bytes left.
-            codex_models_manager::vendor_catalog::effective_effort_table_for(model.as_str())
-                .map(|table| table.levels)
+            context.effort_tiers.clone().or_else(|| {
+                // Direct bridge callers can still use the bundled table.
+                codex_models_manager::vendor_catalog::effort_table_for(model.as_str(), None)
+                    .map(|table| table.levels)
+            })
         })
         .flatten();
         let (declared_words, tiers_source) = match api_provider.reasoning_effort_levels.as_deref() {

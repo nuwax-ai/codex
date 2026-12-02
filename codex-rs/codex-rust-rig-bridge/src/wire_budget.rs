@@ -12,6 +12,7 @@ pub(crate) struct RigCallContext {
     pub(crate) auth_domain: Option<String>,
     pub(crate) auth_domain_kind: Option<String>,
     pub(crate) context_window_tokens: Option<i64>,
+    pub(crate) effort_tiers: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

@@ -59,9 +59,12 @@ use codex_login::default_client::create_client_without_request_logging;
 use codex_login::default_client::default_headers;
 use codex_login::load_auth_dot_json;
 use codex_model_provider::create_model_provider;
+use codex_model_provider_info::ChatBridge;
 use codex_model_provider_info::WireApi;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::protocol::AskForApproval;
+use codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR;
+use codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR;
 use codex_terminal_detection::Multiplexer;
 use codex_terminal_detection::TerminalInfo;
 use codex_terminal_detection::TerminalName;
@@ -176,8 +179,7 @@ pub struct DoctorCommand {
 
     /// Run config, network environment, provider HTTP, and Responses WebSocket checks.
     ///
-    /// Without this flag doctor is local-only: it never resolves or connects to a
-    /// remote target.
+    /// Without this flag, doctor skips model reachability checks.
     #[arg(long, default_value_t = false)]
     network_only: bool,
 
@@ -418,15 +420,11 @@ async fn build_report(
     progress.begin("config");
     let config_started = Instant::now();
     let nuwax_input = codex_utils_cli::nuwax_env_from_process();
-    // The feedback attachment must never leave the machine: its internal
-    // subprocess runs with no managed-config resolution at all, so a leftover
-    // enterprise login cannot make an automatically generated attachment fetch
-    // cloud policy. Manual diagnostics keep the full managed path — the operator
-    // asked for them, and an enterprise deployment's policy belongs in the report.
-    let cloud_policy = if command.feedback {
-        crate::cloud_config::CloudConfigPolicy::Local
+    use crate::cloud_config::CloudConfigPolicy;
+    let cloud_policy = if command.feedback || command.check_updates {
+        CloudConfigPolicy::Local
     } else {
-        crate::cloud_config::CloudConfigPolicy::Managed
+        CloudConfigPolicy::ExplicitOnly
     };
     let config_result = load_config(
         root_config_overrides.clone(),
@@ -465,17 +463,6 @@ async fn build_report(
                 filesystem_paths::check(config),
             )
             .await;
-            let auth_manager_result =
-                AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ true).await;
-            // Local-only mode skips the WebSocket arm, so only the routing check
-            // needs a handle.
-            let routing_auth_manager = auth_manager_result.as_ref().ok().cloned();
-            let reachability_plan = provider_reachability_plan(config);
-            #[cfg(target_os = "macos")]
-            let reachability_url = reachability_plan
-                .endpoints
-                .first()
-                .map(|endpoint| endpoint.url.clone());
             let (
                 config_check,
                 model_routing_check,
@@ -495,7 +482,7 @@ async fn build_report(
             ) = tokio::join!(
                 async {
                     run_sync_check("config", progress.clone(), || {
-                        config_check(config).detail(format!(
+                        config_check(config, cloud_policy).detail(format!(
                             "configuration load ms: {}",
                             config_duration.as_millis()
                         ))
@@ -509,27 +496,11 @@ async fn build_report(
                     // report. Re-wire it: it is the one check that shows where
                     // a session would actually send requests.
                     progress.begin("model routing");
-                    let check = model_routing::check(config, routing_auth_manager, &sources).await;
+                    let check = model_routing::check(config, &sources).await;
                     progress.finish("model routing", check.status);
                     check
                 },
-                async {
-                    run_sync_check("auth", progress.clone(), || {
-                        match &auth_manager_result {
-                        Ok(_) => auth_check(config),
-                        Err(error) => DoctorCheck::new(
-                            "auth.load",
-                            "auth",
-                            CheckStatus::Fail,
-                            "authentication could not be initialized",
-                        )
-                        .detail(error.to_string())
-                        .remediation(
-                            "Fix the reported authentication error, then rerun nuwax-harness doctor.",
-                        ),
-                    }
-                    })
-                },
+                async { run_sync_check("auth", progress.clone(), || auth_check(config)) },
                 async {
                     // Local by default; the npm dist-tags query is opt-in.
                     if command.check_updates {
@@ -547,15 +518,15 @@ async fn build_report(
                 async {
                     run_sync_check("websocket", progress.clone(), || {
                         network_check_skipped(
-                            "network.websocket",
-                            "network",
+                            "network.websocket_reachability",
+                            "websocket",
                             "Responses WebSocket reachability",
                         )
                     })
                 },
                 async {
                     run_sync_check("MCP", progress.clone(), || {
-                        network_check_skipped("mcp", "mcp", "remote MCP probes")
+                        DoctorCheck::new("mcp", "mcp", CheckStatus::Ok, "remote MCP probes skipped")
                     })
                 },
                 async {
@@ -594,12 +565,6 @@ async fn build_report(
                         )
                     })
                 },
-            );
-            #[cfg(target_os = "macos")]
-            let reachability_check = network::with_system_proxy_remediation(
-                reachability_check,
-                config,
-                reachability_url.as_deref(),
             );
             checks.extend([
                 config_check,
@@ -838,7 +803,9 @@ async fn load_config(
     .build()
     .await
     .context("failed to load Nuwax Harness config")?;
-    config.config_layer_stack.ensure_config_server_applied()?;
+    if cloud_policy != crate::cloud_config::CloudConfigPolicy::Local {
+        config.config_layer_stack.ensure_config_server_applied()?;
+    }
     Ok(config)
 }
 
@@ -1331,10 +1298,17 @@ fn codex_path_entries() -> Vec<String> {
         .collect()
 }
 
-fn config_check(config: &Config) -> DoctorCheck {
+fn config_check(
+    config: &Config,
+    cloud_policy: crate::cloud_config::CloudConfigPolicy,
+) -> DoctorCheck {
     let mut details = Vec::new();
-    details
-        .push("configuration scope: invocation config, including cloud-managed policy".to_string());
+    let scope = if cloud_policy == crate::cloud_config::CloudConfigPolicy::Local {
+        "local configuration; remote managed policy not loaded"
+    } else {
+        "invocation config, including cloud-managed policy"
+    };
+    details.push(format!("configuration scope: {scope}"));
     details.push("active thread overrides: not inspected".to_string());
     details.push(format!("CODEX_HOME: {}", config.codex_home.display()));
     details.push(format!("cwd: {}", config.cwd.display()));
@@ -1469,6 +1443,37 @@ fn auth_check(config: &Config) -> DoctorCheck {
         env_var_present,
     ) {
         return check;
+    }
+
+    if codex_login::is_workload_identity_selected() {
+        let missing: Vec<_> = [
+            OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR,
+            OPENAI_FEDERATION_RULE_ID_ENV_VAR,
+        ]
+        .into_iter()
+        .filter(|name| !env_var_present(name))
+        .collect();
+        details.push("token exchange: skipped in this report".to_string());
+        if missing.is_empty() {
+            return DoctorCheck::new(
+                "auth.credentials",
+                "auth",
+                CheckStatus::Ok,
+                "workload identity is configured",
+            )
+            .details(details);
+        }
+        details.push(format!(
+            "missing workload identity environment: {}",
+            missing.join(", ")
+        ));
+        return DoctorCheck::new(
+            "auth.credentials",
+            "auth",
+            CheckStatus::Fail,
+            "workload identity configuration is incomplete",
+        )
+        .details(details);
     }
 
     match load_auth_dot_json(
@@ -2534,6 +2539,7 @@ fn is_rollout_file(path: &Path) -> bool {
 async fn websocket_reachability_check(
     config: &Config,
     auth_manager: Option<Arc<AuthManager>>,
+    inference_url: &str,
 ) -> DoctorCheck {
     let provider = &config.model_provider;
     let mut details = vec![
@@ -2578,6 +2584,20 @@ async fn websocket_reachability_check(
     };
     match api_provider.websocket_url_for_path("responses") {
         Ok(url) => {
+            let same_origin = url::Url::parse(inference_url).is_ok_and(|http| {
+                matches!(
+                    (http.scheme(), url.scheme()),
+                    ("http", "ws") | ("https", "wss")
+                ) && http.host_str() == url.host_str()
+                    && http.port_or_known_default() == url.port_or_known_default()
+            });
+            if !same_origin {
+                return websocket_probe_warning(
+                    "WebSocket endpoint differs from the configured HTTP endpoint",
+                    details,
+                    "WebSocket probe skipped before resolving a different origin".to_string(),
+                );
+            }
             details.push(format!("endpoint: {url}"));
             if let Some(host) = url.host_str()
                 && let Some(port) = url.port_or_known_default()
@@ -2813,6 +2833,7 @@ struct ReachabilityEndpoint {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProviderAuthReachabilityMode {
+    Unconfigured,
     NotRequired,
     ApiKey,
     Chatgpt,
@@ -2821,6 +2842,7 @@ enum ProviderAuthReachabilityMode {
 impl ProviderAuthReachabilityMode {
     fn description(self) -> &'static str {
         match self {
+            Self::Unconfigured => "no active authentication",
             Self::NotRequired => "provider auth",
             Self::ApiKey => "API key auth",
             Self::Chatgpt => "ChatGPT auth",
@@ -2859,6 +2881,17 @@ fn provider_reachability_plan(config: &Config) -> ReachabilityPlan {
         &config.chatgpt_base_url,
         config.model_provider.wire_api,
     );
+    if let Some(endpoint) = plan.endpoints.first_mut() {
+        if let Some(url) = config.model_provider.model_catalog_url.as_deref() {
+            endpoint.route_probe_url = Some(url.to_owned());
+        }
+        if config.model_provider.wire_api == WireApi::Anthropic
+            && config.model_provider.experimental_bridge == Some(ChatBridge::Genai)
+            && let Some(base) = config.model_provider.base_url.as_deref()
+        {
+            endpoint.url = provider_url_for_path(base, "messages", query_params.as_ref());
+        }
+    }
     plan.http_client_factory = config.http_client_factory();
     plan
 }
@@ -2880,7 +2913,10 @@ fn provider_auth_reachability_mode_from_auth(
     {
         return ProviderAuthReachabilityMode::ApiKey;
     }
-    if env_var_present(CODEX_ACCESS_TOKEN_ENV_VAR) {
+    if env_var_present(CODEX_ACCESS_TOKEN_ENV_VAR)
+        || (env_var_present(OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR)
+            && env_var_present(OPENAI_FEDERATION_RULE_ID_ENV_VAR))
+    {
         return ProviderAuthReachabilityMode::Chatgpt;
     }
     match stored_auth.map(stored_auth_mode_value) {
@@ -2893,8 +2929,9 @@ fn provider_auth_reachability_mode_from_auth(
             | AuthMode::Headers
             | AuthMode::AgentIdentity
             | AuthMode::PersonalAccessToken,
-        )
-        | None => ProviderAuthReachabilityMode::Chatgpt,
+        ) => ProviderAuthReachabilityMode::Chatgpt,
+        None if env_var_present(OPENAI_API_KEY_ENV_VAR) => ProviderAuthReachabilityMode::ApiKey,
+        None => ProviderAuthReachabilityMode::Unconfigured,
     }
 }
 
@@ -2908,50 +2945,54 @@ fn provider_reachability_plan_from_parts(
     chatgpt_base_url: &str,
     wire_api: WireApi,
 ) -> ReachabilityPlan {
-    let provider_route_probe_url = provider_base_url
-        .or_else(|| {
-            (mode == ProviderAuthReachabilityMode::ApiKey).then_some("https://api.openai.com/v1")
-        })
-        .and_then(|url| {
-            should_probe_models_route(provider_name, url, is_amazon_bedrock)
-                .then(|| provider_url_for_path(url, "models", provider_query_params))
-        });
-    // Probe the path the configured wire actually uses. Probing `/responses` on a
-    // Chat gateway reports a 404 as "unreachable", which is how a healthy
-    // internal gateway got diagnosed as down.
-    let inference_path = match wire_api {
-        WireApi::Responses => "responses",
-        WireApi::Chat => "chat/completions",
-        WireApi::Anthropic => "messages",
-    };
-    let endpoints = match (mode, provider_base_url) {
-        (ProviderAuthReachabilityMode::ApiKey, _) | (_, Some(_)) => vec![ReachabilityEndpoint {
+    let provider_base_url = provider_base_url.or_else(|| {
+        (provider_id == "openai" && mode == ProviderAuthReachabilityMode::ApiKey)
+            .then_some("https://api.openai.com/v1")
+    });
+    let endpoints = if let Some(base_url) = provider_base_url {
+        let inference_url = match wire_api {
+            WireApi::Responses => {
+                provider_url_for_path(base_url, "responses", provider_query_params)
+            }
+            WireApi::Chat => {
+                provider_url_for_path(base_url, "chat/completions", provider_query_params)
+            }
+            WireApi::Anthropic => {
+                // Match the Anthropic wire normalization before it appends /v1/messages.
+                let base = base_url.trim_end_matches('/');
+                let base = ["/v1/messages", "/messages", "/v1"]
+                    .into_iter()
+                    .find_map(|suffix| base.strip_suffix(suffix))
+                    .unwrap_or(base);
+                provider_url_for_path(base, "v1/messages", provider_query_params)
+            }
+        };
+        let route_probe_url = (wire_api == WireApi::Responses
+            && should_probe_models_route(provider_name, base_url, is_amazon_bedrock))
+        .then(|| provider_url_for_path(base_url, "models", provider_query_params));
+        vec![ReachabilityEndpoint {
             label: format!("{provider_id} API"),
+            url: inference_url,
+            required: true,
+            route_probe_url,
+        }]
+    } else if provider_id == "openai" && mode == ProviderAuthReachabilityMode::Chatgpt {
+        vec![ReachabilityEndpoint {
+            label: "ChatGPT".to_string(),
             url: provider_url_for_path(
-                provider_base_url.unwrap_or("https://api.openai.com/v1"),
-                inference_path,
+                chatgpt_base_url.trim_end_matches('/'),
+                if chatgpt_base_url.trim_end_matches('/').ends_with("/codex") {
+                    "responses"
+                } else {
+                    "codex/responses"
+                },
                 provider_query_params,
             ),
             required: true,
-            route_probe_url: provider_route_probe_url,
-        }],
-        // Only the built-in OpenAI provider has a knowable public target. A
-        // custom gateway that merely inherits `requires_openai_auth` has no base
-        // URL, so probing ChatGPT would be a guess at someone else's service.
-        (ProviderAuthReachabilityMode::Chatgpt, None) if provider_id == "openai" => {
-            vec![ReachabilityEndpoint {
-                label: "ChatGPT".to_string(),
-                url: provider_url_for_path(
-                    chatgpt_base_url,
-                    "nuwax-harness/responses",
-                    provider_query_params,
-                ),
-                required: true,
-                route_probe_url: None,
-            }]
-        }
-        (ProviderAuthReachabilityMode::Chatgpt, None) => Vec::new(),
-        (ProviderAuthReachabilityMode::NotRequired, None) => Vec::new(),
+            route_probe_url: None,
+        }]
+    } else {
+        Vec::new()
     };
     ReachabilityPlan {
         description: mode.description().to_string(),
@@ -3011,7 +3052,8 @@ fn probe_url_label(url: &url::Url) -> String {
     } else {
         ""
     };
-    format!("{}://{host}{port}{path}{query}", url.scheme())
+    let endpoint = redact_detail(&format!("{}://{host}{port}{path}", url.scheme()));
+    format!("{endpoint}{query}")
 }
 
 /// Probes one operator-supplied URL. Local configuration is not consulted, so
@@ -3019,12 +3061,11 @@ fn probe_url_label(url: &url::Url) -> String {
 async fn probe_explicit_url(raw: &str) -> DoctorCheck {
     let url = raw.trim();
     let parsed = url::Url::parse(url);
-    let label = parsed.as_ref().ok().map(probe_url_label);
     let check = |status: CheckStatus, summary: String| {
         DoctorCheck::new("network.probe", "network", status, summary)
     };
     let Ok(parsed) = parsed else {
-        return check(CheckStatus::Fail, format!("not a valid URL: {raw}"))
+        return check(CheckStatus::Fail, "not a valid absolute URL".to_string())
             .remediation("Pass an absolute http:// or https:// URL, for example --probe https://gateway.internal/v1/models.");
     };
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -3045,7 +3086,7 @@ async fn probe_explicit_url(raw: &str) -> DoctorCheck {
     );
     // Report the redacted label, never the raw input: doctor output is written to
     // files and attached to feedback reports.
-    let shown = label.unwrap_or_else(|| probe_url_label(&parsed));
+    let shown = probe_url_label(&parsed);
     match network::probe_status(&client, url, Method::HEAD, default_headers()).await {
         Ok(status) => {
             let mut details = vec![format!("probe target: {shown}")];
@@ -3106,17 +3147,19 @@ async fn provider_reachability_check(plan: ReachabilityPlan) -> DoctorCheck {
         return DoctorCheck::new(
             "network.provider_reachability",
             "reachability",
-            CheckStatus::Ok,
+            CheckStatus::Fail,
             "active provider has no HTTP endpoint to probe",
         )
-        .details(details);
+        .details(details)
+        .remediation("Configure the model provider or pass an explicit URL with --probe.");
     }
 
-    let client = RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_request_logging(
-        plan.http_client_factory,
-        ClientRouteClass::Api,
-    )
-    .with_legacy_custom_ca_fallback();
+    let client =
+        RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_redirects_or_request_logging(
+            plan.http_client_factory,
+            ClientRouteClass::Api,
+        )
+        .with_legacy_custom_ca_fallback();
     let mut failures = Vec::new();
     let mut optional_failures = Vec::new();
     let mut route_failures = Vec::new();
@@ -3526,13 +3569,6 @@ mod tests {
                 .expect("events lock")
                 .push("settle".to_string());
         }
-    }
-
-    fn respond_once(listener: &TcpListener, response: &[u8]) {
-        let (mut stream, _) = listener.accept().expect("accept probe request");
-        let mut request = [0; 1024];
-        let _ = stream.read(&mut request);
-        stream.write_all(response).expect("write response");
     }
 
     #[test]
@@ -4320,16 +4356,19 @@ mod tests {
             url::Url::parse("https://user:pw@gateway.internal:8443/v1/models?api_key=SECRET&x=1")
                 .expect("parses");
         let label = probe_url_label(&url);
-        assert_eq!(label, "https://gateway.internal:8443/v1/models?<redacted>");
+        assert_eq!(
+            label,
+            "https://gateway.internal:8443/v1/<redacted>?<redacted>"
+        );
         for leaked in ["SECRET", "pw", "api_key", "x=1"] {
             assert!(!label.contains(leaked), "{leaked} leaked: {label}");
         }
     }
 
     #[test]
-    fn probe_url_label_keeps_path_without_query() {
+    fn probe_url_label_masks_path_segments_without_query() {
         let url = url::Url::parse("http://127.0.0.1:8080/v1/models").expect("parses");
-        assert_eq!(probe_url_label(&url), "http://127.0.0.1:8080/v1/models");
+        assert_eq!(probe_url_label(&url), "http://127.0.0.1:8080/v1/<redacted>");
     }
 
     /// 内部反馈附件绝不能联网：`--feedback` 与所有联网参数互斥。
@@ -4376,33 +4415,45 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn provider_reachability_route_404_fails_bad_base_url_path() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
-        let addr = listener.local_addr().expect("listener address");
-        let server = std::thread::spawn(move || {
-            respond_once(
-                &listener,
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-            respond_once(
-                &listener,
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-        });
+    async fn responses_probe_fixture(
+        prefix: &str,
+        catalog_status: u16,
+    ) -> (wiremock::MockServer, ReachabilityPlan) {
+        use wiremock::Mock;
+        use wiremock::MockServer;
+        use wiremock::ResponseTemplate;
+        use wiremock::matchers::method;
+        use wiremock::matchers::path;
+
+        let server = MockServer::start().await;
+        for (verb, suffix, status) in [
+            ("HEAD", "responses", 404),
+            ("GET", "models", catalog_status),
+        ] {
+            Mock::given(method(verb))
+                .and(path(format!("/{prefix}/{suffix}")))
+                .respond_with(ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
         let plan = provider_reachability_plan_from_parts(
             ProviderAuthReachabilityMode::ApiKey,
             "openai",
             "OpenAI",
-            Some(&format!("http://{addr}/xxxx")),
-            /*provider_query_params*/ None,
-            /*is_amazon_bedrock*/ false,
+            Some(&format!("{}/{prefix}", server.uri())),
+            None,
+            false,
             "https://chatgpt.com/backend-api/",
             WireApi::Responses,
         );
+        (server, plan)
+    }
 
+    #[tokio::test]
+    async fn provider_reachability_route_404_fails_bad_base_url_path() {
+        let (_server, plan) = responses_probe_fixture("xxxx", 404).await;
         let check = provider_reachability_check(plan).await;
-        server.join().expect("probe server thread should finish");
 
         assert_eq!(check.status, CheckStatus::Fail);
         assert!(
@@ -4420,31 +4471,8 @@ mod tests {
 
     #[tokio::test]
     async fn provider_reachability_route_401_keeps_reachability_ok() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
-        let addr = listener.local_addr().expect("listener address");
-        let server = std::thread::spawn(move || {
-            respond_once(
-                &listener,
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-            respond_once(
-                &listener,
-                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-        });
-        let plan = provider_reachability_plan_from_parts(
-            ProviderAuthReachabilityMode::ApiKey,
-            "openai",
-            "OpenAI",
-            Some(&format!("http://{addr}/v1")),
-            /*provider_query_params*/ None,
-            /*is_amazon_bedrock*/ false,
-            "https://chatgpt.com/backend-api/",
-            WireApi::Responses,
-        );
-
+        let (_server, plan) = responses_probe_fixture("v1", 401).await;
         let check = provider_reachability_check(plan).await;
-        server.join().expect("probe server thread should finish");
 
         assert_eq!(check.status, CheckStatus::Ok);
         assert!(

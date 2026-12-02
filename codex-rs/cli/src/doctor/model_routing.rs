@@ -4,11 +4,8 @@
 
 use super::CheckStatus;
 use super::DoctorCheck;
-use codex_core::build_models_manager;
 use codex_core::config::Config;
-use codex_login::AuthManager;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
-use std::sync::Arc;
 
 /// Where the effective routing selections came from, so a doctor report can
 /// distinguish a temporary `NUWAX_*` session from durable configuration.
@@ -38,11 +35,7 @@ pub(super) struct ModelRoutingSources {
     pub plain_oss: bool,
 }
 
-pub(super) async fn check(
-    config: &Config,
-    auth_manager: Option<Arc<AuthManager>>,
-    sources: &ModelRoutingSources,
-) -> DoctorCheck {
+pub(super) async fn check(config: &Config, sources: &ModelRoutingSources) -> DoctorCheck {
     let mut details = Vec::new();
     let provider = &config.model_provider;
     details.push(format!(
@@ -133,147 +126,146 @@ pub(super) async fn check(
     };
     details.push(format!("app-server backend: {backend}"));
 
-    let mut status = CheckStatus::Ok;
-    let mut summary = "model routing resolved".to_string();
-    match auth_manager {
-        Some(auth_manager) => {
-            let manager = build_models_manager(config, auth_manager);
-            let model = config.model.clone().unwrap_or_default();
-            let overrides = config.to_models_manager_config();
-            let model_info = manager.get_model_info(&model, &overrides).await;
-            let compact_limit = match config.model_auto_compact_token_limit_scope {
-                AutoCompactTokenLimitScope::Total => model_info.auto_compact_token_limit(),
-                AutoCompactTokenLimitScope::BodyAfterPrefix => config
-                    .model_auto_compact_token_limit
-                    .or_else(|| model_info.auto_compact_token_limit()),
-            };
-            // The catalog is only a default: name both sides when an explicit
-            // override moved the effective window.
-            let window_label = match &model_info.origin {
-                codex_protocol::openai_models::ModelOrigin::Bundled
-                | codex_protocol::openai_models::ModelOrigin::Provider
-                | codex_protocol::openai_models::ModelOrigin::ExplicitConfig => {
-                    "official catalog".to_string()
-                }
-                codex_protocol::openai_models::ModelOrigin::Vendor { provider } => {
-                    if config.model_context_window.is_some() {
-                        format!("vendor catalog ({provider}; explicit override applied)")
-                    } else {
-                        format!("vendor catalog ({provider})")
-                    }
-                }
-                codex_protocol::openai_models::ModelOrigin::Synthetic => {
-                    if config.model_context_window.is_some() {
-                        "explicit override (placeholder metadata)".to_string()
-                    } else {
-                        "placeholder 272k — set model_context_window to the real window".to_string()
-                    }
-                }
-            };
-            // Keep the provider name in its own, identifier-only field. A
-            // detail line containing a plan-style provider id such as
-            // `xiaomi-token-plan-cn` trips the report's `token` secret
-            // heuristic and the whole line renders as `<redacted>`.
-            let (window_source, provider_name) = match window_label.split_once(" (") {
-                Some((source, provider)) => (
-                    source.to_string(),
-                    Some(provider.trim_end_matches(')').to_string()),
-                ),
-                None => (window_label, None),
-            };
-            details.push(format!(
-                "effective context window: {} [source: {window_source}]",
-                model_info
-                    .resolved_context_window()
-                    .map(|window| window.to_string())
-                    .unwrap_or_else(|| "<unknown>".into()),
-            ));
-            if let Some(provider) = provider_name {
-                details.push(format!("window catalog provider: {provider}"));
-            }
-            details.push(format!(
-                "full usable context window: {}",
-                model_info
-                    .usable_context_window()
-                    .map(|window| window.to_string())
-                    .unwrap_or_else(|| "<unknown>".into())
-            ));
-            // Fork (nuwax-codex, 2026-11-23): the output cap is derived from
-            // four sources (prompt > provider > vendor catalog > window/2).
-            // Name the winner: the MiMo 400 ("max_completion_tokens too
-            // large") was invisible until the wire value was traced by hand.
-            // The resolved slug, not the configured name: aliases and
-            // plan-variant providers resolve before this point.
-            let facts = codex_models_manager::vendor_catalog::facts_for(&model_info.slug);
-            let output_cap = config
-                .model_provider
-                .max_output_tokens
-                .map(|cap| (cap, "provider"))
-                .or_else(|| {
-                    facts
-                        .as_ref()
-                        .and_then(|facts| facts.output_limit)
-                        .and_then(|limit| u64::try_from(limit).ok())
-                        .map(|cap| (cap, "vendor catalog"))
-                })
-                .or_else(|| {
-                    model_info.resolved_context_window().map(|window| {
-                        (
-                            u64::try_from(window).unwrap_or(u64::MAX) / 2,
-                            "window/2 fallback",
-                        )
-                    })
-                });
-            details.push(match output_cap {
-                Some((cap, source)) => format!("output cap: {cap} [source: {source}]"),
-                None => "output cap: <unknown>".to_string(),
-            });
-            match &facts {
-                Some(facts) => {
-                    // Numeric/boolean facts on their own line; the provider id
-                    // and the interleaved field name are identifiers and go on
-                    // separate lines so the report's secret heuristic (which
-                    // matches `token` inside plan-style provider ids) cannot
-                    // swallow the numbers with them.
-                    details.push(format!(
-                        "catalog limits: context={} output={}",
-                        facts
-                            .context_limit
-                            .map(|limit| limit.to_string())
-                            .unwrap_or_else(|| "<unset>".into()),
-                        facts
-                            .output_limit
-                            .map(|limit| limit.to_string())
-                            .unwrap_or_else(|| "<unset>".into()),
-                    ));
-                    details.push(format!(
-                        "catalog capabilities: tool_call={} attachment={} reasoning={}",
-                        facts.tool_call, facts.attachment, facts.reasons
-                    ));
-                    details.push(format!(
-                        "catalog interleaved field: {}",
-                        facts.interleaved_field.as_deref().unwrap_or("<none>")
-                    ));
-                    details.push(format!("catalog provider: {}", facts.provider));
-                }
-                None => {
-                    details.push("catalog limits: <model not in the vendor catalog>".to_string())
-                }
-            }
-            details.push(format!(
-                "effective auto compact threshold: {}",
-                compact_limit
-                    .map(|limit| limit.to_string())
-                    .unwrap_or_else(|| "<model default>".into())
-            ));
+    // Inspect the local catalog without resolving a credential or refreshing a model list.
+    let manager = codex_model_provider::create_model_provider(provider.clone(), None)
+        .models_manager(
+            config.codex_home.to_path_buf(),
+            config.model_catalog.clone(),
+        );
+    let model = config.model.clone().unwrap_or_default();
+    let overrides = config.to_models_manager_config();
+    let model_info = manager.get_model_info(&model, &overrides).await;
+    let compact_limit = match config.model_auto_compact_token_limit_scope {
+        AutoCompactTokenLimitScope::Total => model_info.auto_compact_token_limit(),
+        AutoCompactTokenLimitScope::BodyAfterPrefix => config
+            .model_auto_compact_token_limit
+            .or_else(|| model_info.auto_compact_token_limit()),
+    };
+    // The catalog is only a default: name both sides when an explicit
+    // override moved the effective window.
+    let window_label = match &model_info.origin {
+        codex_protocol::openai_models::ModelOrigin::Bundled
+        | codex_protocol::openai_models::ModelOrigin::Provider
+        | codex_protocol::openai_models::ModelOrigin::ExplicitConfig => {
+            "official catalog".to_string()
         }
-        None => {
-            status = CheckStatus::Warning;
-            summary = "model routing resolved without auth; threshold derivation skipped".into();
+        codex_protocol::openai_models::ModelOrigin::Vendor { provider } => {
+            if config.model_context_window.is_some() {
+                format!("vendor catalog ({provider}; explicit override applied)")
+            } else {
+                format!("vendor catalog ({provider})")
+            }
         }
+        codex_protocol::openai_models::ModelOrigin::Synthetic => {
+            if config.model_context_window.is_some() {
+                "explicit override (placeholder metadata)".to_string()
+            } else {
+                "placeholder 272k — set model_context_window to the real window".to_string()
+            }
+        }
+    };
+    // Keep the provider name in its own, identifier-only field. A
+    // detail line containing a plan-style provider id such as
+    // `xiaomi-token-plan-cn` trips the report's `token` secret
+    // heuristic and the whole line renders as `<redacted>`.
+    let (window_source, provider_name) = match window_label.split_once(" (") {
+        Some((source, provider)) => (
+            source.to_string(),
+            Some(provider.trim_end_matches(')').to_string()),
+        ),
+        None => (window_label, None),
+    };
+    details.push(format!(
+        "effective context window: {} [source: {window_source}]",
+        model_info
+            .resolved_context_window()
+            .map(|window| window.to_string())
+            .unwrap_or_else(|| "<unknown>".into()),
+    ));
+    if let Some(provider) = provider_name {
+        details.push(format!("window catalog provider: {provider}"));
     }
+    details.push(format!(
+        "full usable context window: {}",
+        model_info
+            .usable_context_window()
+            .map(|window| window.to_string())
+            .unwrap_or_else(|| "<unknown>".into())
+    ));
+    // Fork (nuwax-codex, 2026-11-23): the output cap is derived from
+    // four sources (prompt > provider > vendor catalog > window/2).
+    // Name the winner: the MiMo 400 ("max_completion_tokens too
+    // large") was invisible until the wire value was traced by hand.
+    // The resolved slug, not the configured name: aliases and
+    // plan-variant providers resolve before this point.
+    let facts = codex_models_manager::vendor_catalog::facts_for(&model_info.slug);
+    let output_cap = config
+        .model_provider
+        .max_output_tokens
+        .map(|cap| (cap, "provider"))
+        .or_else(|| {
+            facts
+                .as_ref()
+                .and_then(|facts| facts.output_limit)
+                .and_then(|limit| u64::try_from(limit).ok())
+                .map(|cap| (cap, "vendor catalog"))
+        })
+        .or_else(|| {
+            model_info.resolved_context_window().map(|window| {
+                (
+                    u64::try_from(window).unwrap_or(u64::MAX) / 2,
+                    "window/2 fallback",
+                )
+            })
+        });
+    details.push(match output_cap {
+        Some((cap, source)) => format!("output cap: {cap} [source: {source}]"),
+        None => "output cap: <unknown>".to_string(),
+    });
+    match &facts {
+        Some(facts) => {
+            // Numeric/boolean facts on their own line; the provider id
+            // and the interleaved field name are identifiers and go on
+            // separate lines so the report's secret heuristic (which
+            // matches `token` inside plan-style provider ids) cannot
+            // swallow the numbers with them.
+            details.push(format!(
+                "catalog limits: context={} output={}",
+                facts
+                    .context_limit
+                    .map(|limit| limit.to_string())
+                    .unwrap_or_else(|| "<unset>".into()),
+                facts
+                    .output_limit
+                    .map(|limit| limit.to_string())
+                    .unwrap_or_else(|| "<unset>".into()),
+            ));
+            details.push(format!(
+                "catalog capabilities: tool_call={} attachment={} reasoning={}",
+                facts.tool_call, facts.attachment, facts.reasons
+            ));
+            details.push(format!(
+                "catalog interleaved field: {}",
+                facts.interleaved_field.as_deref().unwrap_or("<none>")
+            ));
+            details.push(format!("catalog provider: {}", facts.provider));
+        }
+        None => details.push("catalog limits: <model not in the vendor catalog>".to_string()),
+    }
+    details.push(format!(
+        "effective auto compact threshold: {}",
+        compact_limit
+            .map(|limit| limit.to_string())
+            .unwrap_or_else(|| "<model default>".into())
+    ));
 
-    DoctorCheck::new("config.model_routing", "config", status, summary).details(details)
+    DoctorCheck::new(
+        "config.model_routing",
+        "config",
+        CheckStatus::Ok,
+        "model routing resolved",
+    )
+    .details(details)
 }
 
 /// Endpoint reduced to scheme://host[:port] — paths and query strings can

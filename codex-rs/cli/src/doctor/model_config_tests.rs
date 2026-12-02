@@ -3,7 +3,6 @@ use super::model_routing;
 use super::routing_sources;
 use clap::Parser;
 use codex_core::config::ConfigBuilder;
-use codex_login::AuthManager;
 use codex_tui::Cli as TuiCli;
 use codex_utils_cli::CliConfigOverrides;
 use codex_utils_cli::NuwaxEnvInput;
@@ -12,7 +11,7 @@ use pretty_assertions::assert_eq;
 #[tokio::test]
 async fn doctor_resolves_environment_provider_and_reports_scope_aware_compact_limits() {
     let interactive = TuiCli::parse_from(["codex"]);
-    for (scope, threshold) in [("total", 90000), ("body_after_prefix", 120000)] {
+    for scope in ["total", "body_after_prefix"] {
         let home = tempfile::tempdir().expect("temporary Codex home");
         let launch_overrides = model_cli_overrides(
             &CliConfigOverrides {
@@ -59,18 +58,14 @@ async fn doctor_resolves_environment_provider_and_reports_scope_aware_compact_li
             .expect("doctor effective config");
         assert_eq!(config.model_provider_id, "nuwax_env");
         assert_eq!(config.model.as_deref(), Some("doctor-model"));
-        let auth =
-            AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false)
-                .await
-                .expect("local auth manager");
         let sources = model_routing::ModelRoutingSources {
             plain_oss: false,
             provider: model_routing::ProviderSource::NuwaxEnvironmentGroup,
             model: model_routing::ModelSource::NuwaxModelEnvironment,
         };
-        let report = model_routing::check(&config, Some(auth), &sources).await;
+        let report = model_routing::check(&config, &sources).await;
         for detail in [
-            format!("effective auto compact threshold: {threshold}"),
+            "effective auto compact threshold: 120000".to_string(),
             format!("auto compact limit scope: {scope}"),
             "full usable context window: 95000".to_string(),
             "endpoint (redacted): https://gateway.example:8443".to_string(),
@@ -134,7 +129,6 @@ async fn doctor_reports_the_environment_bridge_selection() -> anyhow::Result<()>
         );
         let report = model_routing::check(
             &config,
-            /*auth_manager*/ None,
             &model_routing::ModelRoutingSources {
                 plain_oss: false,
                 provider: model_routing::ProviderSource::NuwaxEnvironmentGroup,
@@ -291,7 +285,6 @@ async fn doctor_endpoint_source_tracks_required_provider_definitions() -> anyhow
             .await?;
         let report = model_routing::check(
             &config,
-            /*auth_manager*/ None,
             &model_routing::ModelRoutingSources {
                 plain_oss: false,
                 provider: model_routing::ProviderSource::ConfigLayers,

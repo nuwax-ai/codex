@@ -209,6 +209,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
         output_schema_strict: true,
         cyber_access_program: turn_context.cyber_access_program,
         max_output_tokens: None,
+        effort_tiers: None,
     };
 
     let mut responses_metadata = match captured_window {
