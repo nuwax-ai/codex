@@ -49,7 +49,6 @@ fn request_with_metadata_and_source(
         tool_choice: "auto".to_string(),
         parallel_tool_calls: true,
         max_output_tokens: None,
-        effort_tiers: None,
         reasoning: None,
         store: false,
         stream: true,
