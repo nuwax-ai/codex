@@ -211,6 +211,31 @@ fn append_tool(
     strict: &mut HashMap<String, bool>,
     hosted_tools: &mut Vec<Value>,
 ) -> Result<(), codex_api::ApiError> {
+    // `tool_search` 是 hosted tool，但它的 execution 是 "client"：语义上就是
+    // 「客户端提供的一个普通工具」。chat 协议没有 hosted 通道，原样发送会被
+    // 丢弃，导致开启后延迟工具既不可见也无法发现（工具静默消失）。
+    // 这里把它降级成普通 function：模型看到的是标准函数定义，调用后由客户端
+    // 的 handler 执行搜索。responses 协议不走本函数，仍按 hosted 原样发送。
+    if tool["type"].as_str() == Some("tool_search") {
+        let mut normalized = tool.clone();
+        if let Some(object) = normalized.as_object_mut() {
+            object.insert("type".to_string(), json!("function"));
+            object
+                .entry("name".to_string())
+                .or_insert_with(|| json!("tool_search"));
+            // hosted 声明里的 execution 字段不属于 function 定义。
+            object.remove("execution");
+        }
+        return append_tool(
+            &normalized,
+            namespace,
+            namespace_description,
+            definitions,
+            custom,
+            strict,
+            hosted_tools,
+        );
+    }
     // Hosted (server-side) tools carry no function schema and no `name`;
     // they never become function definitions. Keep the raw declaration for
     // per-protocol translation by `hosted_tools`.

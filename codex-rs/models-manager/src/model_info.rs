@@ -153,8 +153,11 @@ pub fn with_config_overrides(
     // into the initial tool list instead of deferring them behind tool_search.
     // Only forced OFF: forcing it ON for a model without wire support would
     // emit a tool the backend cannot answer.
-    if config.tool_search_enabled == Some(false) {
-        model.supports_search_tool = false;
+    // 显式 true 也生效：自定义网关的模型不在 catalog 里，没有权威声明。
+    // chat 协议下桥会把 tool_search 降级成普通 function，因此这条路径可用。
+    match config.tool_search_enabled {
+        Some(enabled) => model.supports_search_tool = enabled,
+        None => {}
     }
 
     if let Some(base_instructions) = &config.base_instructions {
