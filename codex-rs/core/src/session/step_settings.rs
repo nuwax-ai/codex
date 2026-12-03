@@ -198,6 +198,9 @@ pub(crate) struct ModelInfoOverrides {
     /// models manager as `Some(false)`; must survive the round-trip below or
     /// resume/model switches silently restore catalog-driven deferral.
     pub(crate) tool_search_enabled: Option<bool>,
+    /// 单次输出上限。往返中丢失会让「小上限模型」拿不到分块提示，行为随
+    /// 首次 turn / resume / 模型切换而漂移。
+    pub(crate) max_output_tokens: Option<u64>,
     pub(crate) base_instructions: Option<String>,
     /// Fork (2026-12-01): carried through the round-trip so `models.d` stays
     /// effective on the step path. Dropping it here silently disabled the
@@ -215,6 +218,7 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
             auto_compact_ratio: config.model_auto_compact_ratio,
             tool_output_token_limit: config.tool_output_token_limit,
             tool_search_enabled: config.tool_search_enabled,
+            max_output_tokens: config.max_output_tokens,
             base_instructions: config.base_instructions,
             user_overlay: config.user_overlay,
             model_provider_id: config.model_provider_id,
@@ -233,6 +237,7 @@ impl ModelInfoOverrides {
             model_auto_compact_ratio: self.auto_compact_ratio,
             tool_output_token_limit: self.tool_output_token_limit,
             tool_search_enabled: self.tool_search_enabled,
+            max_output_tokens: self.max_output_tokens,
             base_instructions: self.base_instructions.clone(),
             personality,
             // The models manager already owns its catalog; the overlay and the

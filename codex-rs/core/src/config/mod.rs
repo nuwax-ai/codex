@@ -1905,6 +1905,9 @@ impl Config {
             model_auto_compact_ratio: self.model_auto_compact_ratio,
             tool_output_token_limit: self.tool_output_token_limit,
             tool_search_enabled: (!self.tool_search_enabled).then_some(false),
+            // 输出上限决定「一次能吐多少」：小上限的模型写大文件会被服务端截断，
+            // 需要额外的分块提示（见 models-manager/prompt-large-files.md）。
+            max_output_tokens: self.model_provider.max_output_tokens,
             base_instructions: self.base_instructions.clone().filter(|_| {
                 !matches!(
                     self.base_instructions_provenance,

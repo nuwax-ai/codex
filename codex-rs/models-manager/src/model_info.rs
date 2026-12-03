@@ -17,6 +17,8 @@ use tracing::debug;
 use tracing::warn;
 
 pub const BASE_INSTRUCTIONS: &str = include_str!("../prompt.md");
+/// 分块写大文件的指引，按输出上限决定是否追加（见 [`large_file_guidance`]）。
+const LARGE_FILE_GUIDANCE: &str = include_str!("../prompt-large-files.md");
 const PERSONALITY_SECTION_HEADER: &str = "# Personality";
 
 pub fn with_config_overrides(
@@ -343,6 +345,29 @@ pub(crate) fn local_model_messages(slug: &str) -> ModelMessages {
     }
 }
 
+/// 分块写大文件的提示模板。只注入给「输出上限小」的模型。
+///
+/// 上限小的模型（如 8192）一次吐不完一个完整网页，会被服务端截断成半截文件；
+/// 上限大的模型（如 272k）一次就能写完，加上这段只会白占上下文。阈值按
+/// `max_output_tokens` 判断，与上下文窗口无关——窗口管输入，输出上限才决定
+/// 「一次能吐多少」。`None`（未配置）按保守的 8192 处理，宁可多注入。
+pub(crate) fn large_file_guidance(max_output_tokens: Option<u64>) -> Option<String> {
+    const SMALL_OUTPUT_THRESHOLD: u64 = 32_768;
+    const ASSUMED_WHEN_UNSET: u64 = 8_192;
+    let cap = max_output_tokens.unwrap_or(ASSUMED_WHEN_UNSET);
+    if cap >= SMALL_OUTPUT_THRESHOLD {
+        return None;
+    }
+    // 与模型一次能输出的正文量挂钩：一行按约 40 tokens、一个字符按约 1/3 token 估。
+    let lines = (cap / 40).max(50);
+    let chars = (cap.saturating_mul(3)).max(5_000);
+    Some(
+        LARGE_FILE_GUIDANCE
+            .replace("{{large_file_lines}}", &lines.to_string())
+            .replace("{{large_file_chars}}", &chars.to_string()),
+    )
+}
+
 /// Renders [`BASE_INSTRUCTIONS`] with the `{{model}}` identity placeholder
 /// replaced by the model's slug. The placeholder appears exactly once, in the
 /// first line.
@@ -359,10 +384,15 @@ pub fn is_fallback_model_instructions(text: &str) -> bool {
     let Some((prefix, suffix)) = BASE_INSTRUCTIONS.split_once("{{model}}") else {
         return false;
     };
-    if !text.starts_with(prefix) || !text.ends_with(suffix) {
+    if !text.starts_with(prefix) {
         return false;
     }
-    let slug = &text[prefix.len()..text.len() - suffix.len()];
+    // 拆分写大文件的指引会追加在模板之后，所以用「首次出现」而非「结尾」判断。
+    let rest = &text[prefix.len()..];
+    let Some(idx) = rest.find(suffix) else {
+        return false;
+    };
+    let slug = &rest[..idx];
     !slug.is_empty() && !slug.contains(['{', '}', '\n'])
 }
 

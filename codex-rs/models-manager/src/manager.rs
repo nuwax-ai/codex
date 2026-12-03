@@ -1113,6 +1113,19 @@ fn construct_model_info(
     // through. Applying them inside each constructor left catalog hits with the
     // catalog's own value, so `[defaults]` silently did nothing there.
     apply_user_overlay(&mut metadata, config);
+    // 仅对 fallback 模板（不在 catalog 里的模型）追加「分块写大文件」指引：
+    // 官方 catalog 模型自带提示词，不该被这段额外约束影响。是否追加取决于
+    // 输出上限——上限大的模型一次就能写完，加了只是白占上下文。
+    if let Some(template) = metadata
+        .model_messages
+        .as_mut()
+        .and_then(|messages| messages.instructions_template.as_mut())
+        && model_info::is_fallback_model_instructions(template)
+        && let Some(guidance) = model_info::large_file_guidance(config.max_output_tokens)
+    {
+        template.push('\n');
+        template.push_str(&guidance);
+    }
     resolved.model = model_info::with_config_overrides(metadata, &resolved.origin, config).into();
     resolved
 }

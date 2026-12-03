@@ -13,6 +13,9 @@ pub struct ModelsManagerConfig {
     /// from model metadata so MCP tools are advertised directly; `None` keeps
     /// the catalog's own value. Never forces the capability ON.
     pub tool_search_enabled: Option<bool>,
+    /// 单次输出上限（tokens）。用于判断是否需要「分块写大文件」的提示：
+    /// 上限小的模型一次吐不完大文件，会被服务端截断成半截文件。
+    pub max_output_tokens: Option<u64>,
     pub base_instructions: Option<String>,
     pub personality: Option<Personality>,
     pub model_catalog: Option<ModelsResponse>,
