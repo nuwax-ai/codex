@@ -1,11 +1,8 @@
 name: rust-ci-full
+# Fork note: the opt-in push trigger is disabled to avoid automatic XLarge
+# runner usage; use workflow_dispatch to run the full suite explicitly.
 on:
   workflow_call:
-  push:
-    branches:
-      # Main pushes enter through postmerge-ci. Keep this opt-in branch trigger
-      # for developers who want the full suite before merging.
-      - "**full-ci**"
   workflow_dispatch:
 
 jobs:

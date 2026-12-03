@@ -1,10 +1,9 @@
 name: postmerge-ci
 
-# This is the single entrypoint for main-only CI that is intentionally outside
-# the merge-blocking suite. It keeps the broader postmerge signal in one run.
+# Fork note: main is only used to sync upstream code. Automatic CI is disabled;
+# use workflow_dispatch to run this suite explicitly when needed.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   # Keep reusable workflow calls alphabetized. Each child retains its own
