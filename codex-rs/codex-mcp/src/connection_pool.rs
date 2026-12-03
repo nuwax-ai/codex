@@ -467,6 +467,9 @@ impl ConnectionLease {
 
     /// Track this chat's server-side release or the final shutdown of the physical connection.
     pub(crate) fn release(&self) -> Option<&ConnectionSlot> {
+        // 诊断（2026-12-03）：release 会中止仍在启动中的 MCP，从而产生
+        // StartupOutcomeError::Cancelled。记录调用时刻，与启动完成时间对照。
+        tracing::info!("MCP connection slot released; cancelling any in-flight startup");
         self.cancellation.cancel();
         let mut owner = self
             .owner

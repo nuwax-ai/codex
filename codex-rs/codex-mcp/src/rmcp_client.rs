@@ -426,6 +426,11 @@ impl ManagedClientStartup {
                     {
                         warn!("failed to stop cancelled MCP discovery: {error}");
                     }
+                    // 诊断（2026-12-03）：确认取消发生在启动完成之前。
+                    tracing::warn!(
+                        server_name,
+                        "MCP startup cancelled before completion (cancellation token fired)"
+                    );
                     Err(StartupOutcomeError::Cancelled)
                 }
             };
