@@ -351,10 +351,25 @@ pub(crate) fn local_model_messages(slug: &str) -> ModelMessages {
 /// 上限大的模型（如 272k）一次就能写完，加上这段只会白占上下文。阈值按
 /// `max_output_tokens` 判断，与上下文窗口无关——窗口管输入，输出上限才决定
 /// 「一次能吐多少」。`None`（未配置）按保守的 8192 处理，宁可多注入。
-pub(crate) fn large_file_guidance(max_output_tokens: Option<u64>) -> Option<String> {
+pub(crate) fn large_file_guidance(
+    max_output_tokens: Option<u64>,
+    context_window: Option<i64>,
+) -> Option<String> {
     const SMALL_OUTPUT_THRESHOLD: u64 = 32_768;
-    const ASSUMED_WHEN_UNSET: u64 = 8_192;
-    let cap = max_output_tokens.unwrap_or(ASSUMED_WHEN_UNSET);
+    // 实际生效的输出上限与 `wire_output_cap` 保持同一套规则：未配置时取窗口一半，
+    // 配置了也不超过窗口一半。直接用 8192 会误判——64k 窗口未配置时其实是 32768，
+    // 已经够写 800 行，按 8192 算就会多注入一段没必要的约束。
+    let effective = match context_window.filter(|window| *window > 0) {
+        Some(window) => {
+            let half = u64::try_from(window).unwrap_or(u64::MAX) / 2;
+            Some(max_output_tokens.map_or(half.max(1), |cap| cap.min(half).max(1)))
+        }
+        None => max_output_tokens,
+    };
+    let Some(cap) = effective else {
+        // 既没有窗口也没有配置：无法判断，保持不注入。
+        return None;
+    };
     if cap >= SMALL_OUTPUT_THRESHOLD {
         return None;
     }

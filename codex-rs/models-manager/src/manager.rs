@@ -1121,7 +1121,16 @@ fn construct_model_info(
         .as_mut()
         .and_then(|messages| messages.instructions_template.as_mut())
         && model_info::is_fallback_model_instructions(template)
-        && let Some(guidance) = model_info::large_file_guidance(config.max_output_tokens)
+        && let Some(guidance) = model_info::large_file_guidance(
+            config.max_output_tokens,
+            // 必须用 config 里的值：`metadata.context_window` 在这一步还是
+            // fallback 的默认窗口（272k），override 是在随后的
+            // `with_config_overrides` 里才套上去的。
+            config
+                .model_context_window
+                .or(metadata.context_window)
+                .or(metadata.max_context_window),
+        )
     {
         template.push('\n');
         template.push_str(&guidance);
