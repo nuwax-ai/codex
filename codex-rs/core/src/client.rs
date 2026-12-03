@@ -2952,6 +2952,23 @@ impl ModelClientSession {
         responses_metadata: &CodexResponsesMetadata,
         inference_trace: &InferenceTraceContext,
     ) -> Result<ResponseStream> {
+        // Fork (2026-12-03) 诊断：每轮请求前打印上下文预算，用来判断
+        // "ran out of room" 是配置的窗口与模型实际不符，还是压缩后输入仍过大。
+        // approx_input_chars/4 只是量级参考，精确值看模型返回的 usage。
+        let approx_input_chars: usize = prompt
+            .input
+            .iter()
+            .map(|item| serde_json::to_string(item).map(|s| s.len()).unwrap_or(0))
+            .sum();
+        tracing::info!(
+            model = model_info.slug.as_str(),
+            context_window = model_info.context_window,
+            usable_context_window = model_info.usable_context_window(),
+            auto_compact_token_limit = model_info.auto_compact_token_limit,
+            input_items = prompt.input.len(),
+            approx_input_tokens = approx_input_chars / 4,
+            "request context budget"
+        );
         let info = self.client.state.provider.info();
         #[cfg(not(any(feature = "rust-genai", feature = "rust-rig")))]
         if info.uses_model_bridge() {

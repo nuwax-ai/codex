@@ -450,6 +450,38 @@ fn stream_via_rig_attempt(
                 .is_some_and(|p| p.get("reasoning_effort").is_some()),
             "Dispatching chat stream via rig"
         );
+        // Fork (2026-12-03) 诊断：把工具 schema 的字节数按来源归因。窗口装不下时，
+        // 只有一个总量无法判断该砍哪个 MCP；这里给出每个来源的工具数与字节数。
+        // 名称约定 mcp__<server>__<tool>，其余记为 builtin。
+        if !completion_request.tools.is_empty() {
+            use std::collections::BTreeMap;
+            let mut by_source: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+            for tool in &completion_request.tools {
+                let name = tool.name.as_ref();
+                let source = match name.strip_prefix("mcp__") {
+                    Some(rest) => format!("mcp:{}", rest.split("__").next().unwrap_or("?")),
+                    None => "builtin".to_string(),
+                };
+                let bytes = name.len()
+                    + tool.description.len()
+                    + serde_json::to_vec(&tool.parameters)
+                        .map(|v| v.len())
+                        .unwrap_or(0);
+                let entry = by_source.entry(source).or_insert((0usize, 0usize));
+                entry.0 += 1;
+                entry.1 += bytes;
+            }
+            let breakdown: Vec<String> = by_source
+                .iter()
+                .map(|(source, (count, bytes))| format!("{source}={count}tools/{bytes}B"))
+                .collect();
+            tracing::info!(
+                total_tools = completion_request.tools.len(),
+                total_tool_bytes = by_source.values().map(|(_, bytes)| *bytes).sum::<usize>(),
+                breakdown = %breakdown.join(", "),
+                "tool schema budget breakdown"
+            );
+        }
 
         // Anthropic agent-pattern cache point: with prompt caching on, every
         // request after the first marks where the PREVIOUS turn ended. The

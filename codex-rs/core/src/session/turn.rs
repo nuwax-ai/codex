@@ -2028,6 +2028,16 @@ async fn run_auto_compact(
     candidate: Option<Box<BackgroundCompactionCandidate>>,
 ) -> CodexResult<bool> {
     let turn_context = &step_context.turn;
+    // Fork (2026-12-03) 诊断：压缩开始时打印窗口与阈值，配合每轮的
+    // "request context budget" 日志，可判断压缩后是否仍超出模型真实窗口。
+    tracing::info!(
+        phase = ?phase,
+        model = turn_context.model_info().slug.as_str(),
+        context_window = turn_context.model_info().context_window,
+        usable_context_window = turn_context.model_info().usable_context_window(),
+        auto_compact_token_limit = turn_context.model_info().auto_compact_token_limit,
+        "auto compaction starting"
+    );
     if matches!(phase, CompactionPhase::PreTurn)
         && crate::guardian::is_basic_session_source(&turn_context.session_source)
         && !crate::guardian::should_compact_guardian_input(sess)?

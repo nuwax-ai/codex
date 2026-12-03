@@ -190,6 +190,16 @@ impl WireBudget {
         if let Some(failure) = failure {
             return Err(rig_core::http_client::Error::permanent(failure));
         }
+        // Fork (2026-12-03) 诊断：通过时也记录这一次的估算值。
+        // 与模型返回的 usage.input_tokens 对照，就能验证 bytes/4 的估算是否可信；
+        // 失败分支只报超限，无从校准。
+        tracing::info!(
+            estimate_tokens = estimate,
+            wire_bytes,
+            context_window_tokens = ?self.context_window_tokens,
+            output_tokens = ?self.output_tokens,
+            "wire request within the model context budget"
+        );
         Ok(())
     }
 }

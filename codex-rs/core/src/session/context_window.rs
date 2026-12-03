@@ -221,6 +221,21 @@ async fn context_window_token_status_with_config(
                 percent_threshold_reached(active_context_tokens, limit, mid_turn_percent)
             }));
 
+    // Fork (2026-12-03) 诊断：压缩判定的全部输入。窗口/输入看着都很小却触发压缩时，
+    // 这几个数字能直接指出是哪一项把阈值撑满了。
+    tracing::info!(
+        active_context_tokens,
+        full_context_window_limit = ?full_context_window_limit,
+        observed_window_limit = ?observed_window_limit,
+        auto_compact_scope_tokens,
+        auto_compact_scope_limit = ?auto_compact_scope_limit,
+        buffered_auto_compact_limit = ?buffered_auto_compact_limit,
+        token_limit_reached,
+        full_context_window_limit_reached,
+        mid_turn_percent,
+        mid_turn_compaction_threshold_reached,
+        "context window token status"
+    );
     ContextWindowTokenStatus {
         active_context_tokens,
         auto_compact_scope_tokens,
