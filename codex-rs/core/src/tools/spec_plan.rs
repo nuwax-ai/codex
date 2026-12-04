@@ -136,6 +136,9 @@ pub(crate) fn build_tool_router(
         .services
         .thread_extension_data
         .get::<crate::WaitForEnvironmentToolConfig>();
+    // 「已揭示」工具：tool_search 已经返回过它们，模型看过 schema，下一轮必须
+    // 真的出现在声明列表里（chat 协议会拒绝调用未声明的工具）。
+    let revealed_tools = session.services.tool_search_handler_cache.revealed_tools();
     let context = CoreToolPlanContext {
         tool_policy: &session.tool_policy,
         turn_context,
@@ -214,6 +217,7 @@ pub(crate) fn build_tool_router(
         registry,
         hosted_specs,
         &session.services.tool_search_handler_cache,
+        &revealed_tools,
     )
 }
 
@@ -384,10 +388,27 @@ pub(crate) fn finalize_tool_router(
     mut registry: ToolRegistry,
     mut hosted_specs: Vec<ToolSpec>,
     tool_search_handler_cache: &ToolSearchHandlerCache,
+    revealed_tools: &std::collections::HashSet<ToolName>,
 ) -> CodexResult<ToolRouter> {
     let model_messages = ResolvedModelMessages::from_model(model_info);
     hosted_specs.retain(|spec| registry.tool_policy.allows(&ToolName::plain(spec.name())));
     apply_direct_model_only_namespace_overrides(turn_context, &mut registry);
+    // 统一应用「已揭示」：任何工具只要被 tool_search 展示过完整 schema，本轮就必须
+    // 真的出现在声明里。放在这里而不是各处 deferral 分支，是因为延迟的来源不止一个
+    // （MCP 曝光策略、multi_agent 的 supports_search_tool 分支……），逐个改容易漏。
+    for tool in registry.entries_mut() {
+        let name = tool.runtime.tool_name().with_default_namespace();
+        // 命中的可能是具体工具，也可能是它所属的 namespace（成组工具以 namespace
+        // 形式暴露）。两种都算「已揭示」。
+        let revealed = revealed_tools.contains(&name)
+            || name
+                .namespace
+                .as_deref()
+                .is_some_and(|namespace| revealed_tools.contains(&ToolName::plain(namespace)));
+        if revealed {
+            tool.exposure = ToolExposure::Direct;
+        }
+    }
     let tool_mode = effective_tool_mode(turn_context, model_info);
     let code_mode_enabled = matches!(tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly);
     if code_mode_enabled {
