@@ -886,7 +886,23 @@ Unix 系统策略优先读取 `/etc/nuwax-harness/requirements.toml`。读取时
   `AGENTS.md`（可配 `project_doc_fallback_filenames` 追加候选名），与用户级指令
   拼接注入；`project_doc_max_bytes` 限大小。
 
-### 8.4 模型覆盖（models.d）
+### 8.4 模型目录刷新与本地覆盖
+
+从源码更新内置厂商目录时，在仓库根目录执行：
+
+```bash
+make update-model-catalog
+```
+
+该命令从 `Cargo.lock` 锁定的 rig-core 快照刷新 `codex-rs/models-manager/vendor/catalog.json`。
+如果本机还没有对应的 rig 源码，可先在 `codex-rs` 运行 `cargo fetch --locked`。需要补充
+rig 尚未收录的条目时，可传入已下载的 models.dev 数据：
+
+```bash
+make update-model-catalog MODELS_DEV_JSON=/path/to/api.json
+```
+
+目录随二进制内嵌，刷新后需重新构建或安装才能生效。
 
 `~/.nuwax-harness/models.d/*.toml`：每个文件声明一个自定义模型（slug 匹配后逐字段
 深合并），用于给目录里查不到的模型补窗口/档位/能力声明。文件解析失败会 fail-fast

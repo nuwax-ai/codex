@@ -1,7 +1,7 @@
-# Gitea CI entry points. The GitHub workflows are untouched; everything here
-# talks to the self-hosted instance instead.
+# Local development and self-hosted Gitea CI entry points.
 #
 #   make help                     # list targets
+#   make update-model-catalog     # refresh the bundled vendor model catalog
 #   make gitea-check              # instance health, runners, latest runs
 #   make gitea-smoke              # push HEAD to the mirror, wait for smoke
 #   make gitea-release TAG=v0.18.30
@@ -12,14 +12,20 @@
 # (see scripts/gitea-ci/.env.example).
 
 CI := scripts/gitea-ci/ci.sh
+MODEL_CATALOG_REFRESH := codex-rs/models-manager/scripts/refresh_vendor_catalog.py
+MODELS_DEV_JSON ?=
+export MODELS_DEV_JSON
+
 N ?= 5
 TAG ?=
 RUN ?=
 
-.PHONY: help gitea-check gitea-runs gitea-smoke gitea-release gitea-logs \
+.PHONY: help update-model-catalog gitea-check gitea-runs gitea-smoke gitea-release gitea-logs \
         gitea-artifacts gitea-inventory gitea-up gitea-down
 
 help:
+	@printf 'Model catalog targets:\n'
+	@printf '  make update-model-catalog [MODELS_DEV_JSON=api.json]  refresh bundled vendor data\n\n'
 	@printf 'Gitea CI targets:\n'
 	@printf '  make gitea-check                 instance health + runners + latest runs\n'
 	@printf '  make gitea-runs [N=%s]           recent runs\n' '$(N)'
@@ -29,6 +35,13 @@ help:
 	@printf '  make gitea-artifacts             list built archives on the host\n'
 	@printf '  make gitea-inventory             read-only host inventory over ssh\n'
 	@printf '  make gitea-up | gitea-down       start/stop the stack on the host\n'
+
+update-model-catalog:
+	@if [ -n "$$MODELS_DEV_JSON" ]; then \
+		python3 $(MODEL_CATALOG_REFRESH) --input "$$MODELS_DEV_JSON"; \
+	else \
+		python3 $(MODEL_CATALOG_REFRESH); \
+	fi
 
 gitea-check:
 	@$(CI) check

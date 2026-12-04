@@ -697,9 +697,9 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   一个可关模型而写 `true`，会同时放行同一 provider 上始终思考的模型。只应在单模型家族的
   provider 上声明；多家族 provider 保持不设，交给目录按模型决定。
 - 无档位声明（`declared.is_empty()`）时线仍宽松，这条轴不被查询。
-- 目录快照：`models-manager/vendor/catalog.json` 由 `scripts/refresh_vendor_catalog.py`
-  从**已解析的 rig-core** 快照生成（`_meta.rig_path`/`rig_generated_at` 记录来源）；rig 升级
-  后必须重跑脚本，否则 `toggle` 推断读的是旧目录。
+- 目录快照：在仓库根目录执行 `make update-model-catalog`，按 `Cargo.lock` 锁定的
+  rig-core 快照刷新 `models-manager/vendor/catalog.json`。`_meta.rig_path` 和
+  `rig_generated_at` 记录来源。rig 升级后需要显式运行该目标，让 `toggle` 推断使用新目录。
 
 **审批默认问用户、不问模型（2026-11-10，适配器侧）**：上游 ACP 适配器的默认
 session mode 是 `agent`（"Auto review"：`approvalPolicy=on-request` +
@@ -1590,15 +1590,14 @@ provider 的 `max_output_tokens`（provider 自己声明了就不覆盖）。因
 三条线共用这一处推导（`core/src/client.rs` 的请求构造），桥里的
 `wire_output_cap` 只负责再和窗口一半取小、`WireBudget` 负责与输入一起收敛。
 
-**目录数据源（2026-11-23 起）**：`models-manager/vendor/catalog.json` 以
-**rig-core 自带的快照**（`rig-core-*/src/catalog/models.json`）为准刷新——我们用 rig，
-升级 rig 就等于升级这些事实，不用再手动盯 models.dev。rig 对 provider 做了归一化
+**目录数据源（2026-11-23 起）**：`models-manager/vendor/catalog.json` 原样内嵌进引擎，
+更新依赖后，在仓库根目录运行 `make update-model-catalog`，从锁定的 rig-core 快照
+（`rig-core-*/src/catalog/models.json`）刷新，再随引擎一起构建发布。rig 对 provider 做了归一化
 （`zai`/`xiaomimimo`/`moonshot`），且不收录 Qwen/StepFun/SiliconFlow/智谱官方与
 plan 变体，因此那些条目仍由 models.dev 种下、不由 rig 刷新；provider 键与白名单
-永远是我们自己的，刷新不会改写。刷新命令：`python3
-codex-rs/models-manager/scripts/refresh_vendor_catalog.py`（默认读工作区解析到的
-rig-core 快照；`--check` 只校验白名单、锚点与体积预算；`--input api.json` 才引入
-models.dev 重建 rig 不收录的条目）。只有带 `limit.context` 的文本模型会被新增，
+永远是我们自己的，刷新不会改写。可用 `make update-model-catalog MODELS_DEV_JSON=/path/to/api.json`
+合并已下载的 models.dev 快照，补充 rig 未收录的条目。刷新脚本的 `--check` 只校验白名单、
+锚点与体积预算。只有带 `limit.context` 的文本模型会被新增，
 图片/语音行与无窗口的预览版不会进目录。
 
 `doctor` 的 model_routing 现在打印输出来源与目录事实：`output cap: N [source:
