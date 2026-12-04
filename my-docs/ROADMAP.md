@@ -151,15 +151,13 @@ main@342ed69a1 已通过 merge a5b25b043 集成并随晚间批次推送。
 - 方案、改动面、验收与待拍板项见
   [thinking-control-axes-rig-plan-2026-12-04.md](thinking-control-axes-rig-plan-2026-12-04.md)。
 
-## 3.4 规划：思考控制环境变量面板 + body 层 Overlay 泛化（2026-12-04）
+## 3.4 规划：Chat 思考控制与按路由编码（2026-12-04）
 
-- 抓包实证 nuwaxcode / opencode 对自定义 qwen 路由均**不发 reasoning 字段**、忽略关闭变量，
-  "能用"靠部署默认关；harness 的 `thinking_off` 是唯一显式关闭。
-- 用户决策：**无元数据的模型默认省略**（不做任何参数设置），只有显式环境变量才改写；
-  不新增 `omit`/`CAN_DISABLE`/`CHAT_REASONING_MODE`（与现有变量重叠），只补
-  `NUWAX_THINKING_OFF_STYLE`（原 `NUWAX_THINKING_OFF`，改名）的引擎侧种子；`thinking_off` 泛化为 body 层 Overlay（首版加
-  `thinking_type`）；ACP 撤掉自动推导。
-  见 [reasoning-control-env-plan-2026-12-04.md](reasoning-control-env-plan-2026-12-04.md)。
+- 首版限 rig Chat。未选档位时使用厂商默认。显式 Off 使用 provider 声明或已验证的路由编码，
+  已确认不可关时在本地拒绝，编码未知时使用厂商默认并在客户端提示。
+- M5a 接入 `NUWAX_THINKING_OFF_STYLE`。M5c 的 ACP 兼容旧名 `NUWAX_THINKING_OFF`，撤掉按
+  模型名自动推导和档位表首项回填，并与 Electron 联调回退提示。M5b 独立增加 `thinking_type`。
+  实施和验收见 [思考控制方案](reasoning-control-env-plan-2026-12-04.md)。
 
 ## 4. 收工条件
 
