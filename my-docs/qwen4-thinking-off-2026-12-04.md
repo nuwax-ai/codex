@@ -1,8 +1,8 @@
 # Qwen4 关闭思考：根因、方案 v4 与实施清单
 
-**状态**：方案定稿，待实施（2026-12-04）。P0 可在平台侧立即执行，不需要发版。
-**范围**：引擎（`codex-rust-rig-bridge`）、ACP 适配器（`fork-codex-acp-ts`）、
-Electron 客户端（`nuwax-client`）三处各一处改动；网关侧可选优先修复。
+**状态**：引擎和 ACP 已实现，待用新版引擎联调发布（2026-12-04）。本部署的 vLLM 网关无法修改。
+**范围**：引擎（`codex-rust-rig-bridge`）与 ACP 适配器（`fork-codex-acp-ts`）。
+Electron 客户端的失败事件处理另行接入。
 
 ## 实施进展（2026-12-04，引擎侧已落地）
 
@@ -22,28 +22,28 @@ Electron 客户端（`nuwax-client`）三处各一处改动；网关侧可选优
 - 证据：桥 `294 tests run: 294 passed, 1 skipped`（串行、无代理环境）；
   provider-info `57 passed`；新增 6 条定向测试（编码 3、档位门 1、配置映射 1、
   加载期校验 1）。
-- ACP 侧（2026-12-04 已落库）：`NUWAX_THINKING_OFF`（JSON 模型→机制）解析校验后
-  写进 gateway provider 的 `thinking_off`；`routeCanTurnOff` 统一放行四处档位入口
-  （含 `applyModelChange` 不再把 `none` 静默换成默认档位）；非 chat/rig 组合启动即
-  报错，`NUWAX_PATH` 自定义二进制仅告警；`NUWAX_THINKING_OFF` 未配置时按模型家族
-  自动推导（`qwen4*` → `chat_template_kwargs`，Qwen3.x 仍发 `none`），因此平台既有的
-  “关思考”参数即可生效，无需 Java 新增字段。测试：全套 2648+5 passed。
-- 未做（下一步）：客户端 `request_rejected` 失败通道、平台按模型下发、P0 旧会话
-  清除路径、以及 ACP 发版时把引擎依赖锁到带 `thinking_off` 的版本。
+- ACP 的会话档位校验和请求配置使用同一份目标 provider 映射。未声明时，仅对 `m10092`
+  的已验证 rig Chat 路由添加 `qwen4-35b-a3b`，与启动模型无关。显式 `{}` 停用推导。
+  使用该机制提交关闭请求前，检查运行中的引擎版本，包含 `NUWAX_PATH` 指定的引擎。
+- ACP 会检查当前会话从用户或项目 `config.toml` 加载的 provider。旧引擎从有效配置中
+  略去未知字段时，适配器会检查原始配置层中的关闭机制，避免将 `none` 误发给网关。
+- 选择 Vendor default 后，ACP 在下一次默认档位的 `turn/start` 里原子清除线程已保存的
+  effort。已用 Harness `0.18.84` 和回环网关验证，先发 `none`，切回默认后的首请求省略该字段。
+- 待接通客户端 `request_rejected` 失败通道、确认平台按模型下发，并将 ACP 依赖锁到支持
+  `thinking_off` 的发布版引擎。
 - 注意：旧引擎没有该字段且 `ModelProviderInfo` 不拒绝未知键，会**静默忽略**——
   启用前必须做 §7 的版本校验。
 
 ## 结论先行
 
-1. **根因不是"词表不同"，是同一台网关的两层校验词表互斥**：外层请求校验只接受
+1. **同一台网关的两层校验对关闭值不一致**。外层请求校验只接受
    `none/minimal/low/medium/high/xhigh/max`，模型模板只接受 `xhigh/high/low/off`。
    两者交集 `{low, high, xhigh}` 里没有"关闭"，所以**这台部署不存在任何能表达
    关闭的 `reasoning_effort` 值**。
 2. **因此不能靠 400 错误自愈**（我最初的 v1 方案已作废）：在两层错误之间来回，
    永远收敛不了。
-3. **修复分三步**：P0 平台让该路由走 Vendor default（省略字段）；P1 引擎 + ACP
-   增加窄版显式配置（仅 `chat_template_kwargs` 一种机制，仅 Qwen4 路由）；
-   P2 网关若能改，优先修网关。
+3. **P0 可以让该路由走 Vendor default**。P1 由引擎和 ACP 在明确关闭时使用
+   `chat_template_kwargs`，并按已实测的目标路由配置。
 4. **不做的事**：不按模型名全局映射、不把"省略后 200"记成"已关闭"、不跨 vendor
    猜关闭机制、不给最终用户暴露配置项。
 
@@ -75,6 +75,64 @@ body: {"model":"qwen4-35b-a3b", ..., "reasoning_effort":"none"}
 只预填 `<think>`。→ **这台部署当前默认关闭思考**，但"省略 = 关闭"只是该部署的模板
 默认，不能推广为通用保证。
 
+### 1.3 按网关记录 Chat 实测结果
+
+以下结果来自 2026-12-04 的对照请求。`200 仍有推理` 表示响应中还有推理内容或推理标记。
+结果绑定到 Base URL、Chat 协议和精确模型 ID，可用于选配置。
+
+| Base URL | 实测模型 | 顶层 `enable_thinking: false` | 嵌套 `chat_template_kwargs.enable_thinking: false` |
+|---|---|---|---|
+| `https://m10092.nuwax.com/v1` | `qwen4-35b-a3b` | 顶层开关没有改变默认生成提示 | 200，关闭生效；`/tokenize` 与显式开启对照通过 |
+| `https://token-plan-cn.xiaomimimo.com/v1` | `mimo-v2.6-flash` | 200，仍有推理 | 200，关闭生效；流式对照和 `thinking.type=disabled` 均通过 |
+| `https://open.bigmodel.cn/api/coding/paas/v4` | `GLM-5.3-Flash` | 400，明确拒绝关闭 | 200，仍有推理 |
+| `https://api.stepfun.com/step_plan/v1` | `step-5-preview`、`step-3.7-flash` | 200，仍有推理 | 200，仍有推理 |
+| `https://api.kimi.com/coding/v1` | `kimi-k3`、`kimi-k3.1-pro` | 200，仍有推理 | 200，仍有推理 |
+| `https://api.minimax.cn/v1` | `MiniMax-M3.1-Flash`、`MiniMax-M3` | 200，仍有推理 | 200，仍有推理 |
+
+MiMo Pro 的实际模型 ID 是 `mimo-v2.6-pro`。上表的关闭参数对照针对 Flash；Pro 的三协议默认请求结果见 §1.4。
+
+rig 目录缺少的模型通用信息可通过 `~/.nuwax-harness/models.d/*.toml` 覆盖。
+`vendor/overlay.toml` 和用户 overlay 的 `[effort.<模型>]` 可记录已验证的档位。
+和部署相关的关闭方式放在 provider 配置里。例如，Qwen4 直连路由可写为：
+
+```toml
+model = "qwen4-35b-a3b"
+model_provider = "qwen4-vllm"
+
+[model_providers.qwen4-vllm]
+name = "Qwen4 vLLM"
+base_url = "https://m10092.nuwax.com/v1"
+wire_api = "chat"
+experimental_bridge = "rig"
+env_key = "NUWAX_API_KEY"
+thinking_off = { "qwen4-35b-a3b" = "chat_template_kwargs" }
+```
+
+ACP 经代理地址访问同一个已验证后端时，可以在该路由的启动配置里显式设置
+`NUWAX_THINKING_OFF='{"qwen4-35b-a3b":"chat_template_kwargs"}'`。
+
+### 1.4 ACP 三协议回归
+
+2026-12-04，使用修复后的 ACP 工作区和本地 Harness 候选二进制
+（版本 `0.0.0`，SHA-256 前缀 `4f044198ef69`）对上述套餐地址发起真实会话。
+GLM 的 Anthropic 和 Responses 地址分别为 `https://open.bigmodel.cn/api/anthropic`
+与 `https://open.bigmodel.cn/api/v1`，Chat 地址见上表。
+
+| 模型 | Chat | Anthropic | Responses |
+|---|---|---|---|
+| `mimo-v2.6-flash` | 通过 | 通过 | 通过 |
+| `mimo-v2.6-pro` | 通过 | 通过 | 通过 |
+| `GLM-5.3-Flash` | 通过 | 通过 | 通过 |
+| `step-3.7-flash`、`step-5-preview` | 均通过 | 均通过 | 均通过 |
+| `kimi-k3`、`kimi-k3.1-pro` | 均通过 | 均通过 | 均通过 |
+| `MiniMax-M3.1-Flash`、`MiniMax-M3` | 均通过 | 均通过 | 均通过 |
+
+按正确模型 ID 统计，27 个组合均返回正常答案。每项各发出一次模型请求，均未注入 Qwen4 的模板开关。
+Step Responses 实测使用 Base URL `https://api.stepfun.com/step_plan/v1`。
+首次用 `mimo-v2.6` 请求返回 `400 Unsupported model`，该 ID 不纳入组合统计。
+GLM 的 Chat 显式 `low` 在前后两版均成功；Chat 和
+Anthropic 显式关闭时，前后两版均在出站前拒绝，抓包为零请求。上述检查覆盖短提示的首轮。
+
 ## 2. 根因链路
 
 1. 平台下发 `NUWAX_DISABLE_THINKING=1`（`agent_config.env`）；
@@ -85,8 +143,9 @@ body: {"model":"qwen4-35b-a3b", ..., "reasoning_effort":"none"}
 4. 引擎 chat 分支把它原样写成顶层 `reasoning_effort`（`convert_request.rs:135-143`）；
 5. 网关外层校验通过（`none` 合法），模板层拒绝（只认 `off`）→ 400。
 
-ACP 的 Vendor default 哨兵在 `CodexAcpClient.ts:1521` 被转成 `null`，所以
-"Vendor default" 到引擎是"未设置档位"，wire 上省略——这是 P0 成立的前提。
+ACP 将 Vendor default 的顶层 `effort` 转成 `null`。顶层 `null` 继承线程档位，所以适配器
+在需要清除旧档位时，同一条 `turn/start` 还发送 `collaborationMode.settings.reasoning_effort: null`。
+回环验收以首条网关请求不带 `reasoning_effort` 为准。
 
 ## 3. 设计原则（吸收两轮 codex review）
 
@@ -207,24 +266,22 @@ ACP 的 Vendor default 哨兵在 `CodexAcpClient.ts:1521` 被转成 `null`，所
 | 阶段 | 动作 | 发版 |
 |---|---|---|
 | P0 | 平台对该路由去掉 `NUWAX_DISABLE_THINKING`（并清掉 `CLAUDE_CODE_DISABLE_THINKING` 来源），走 Vendor default | 不需要 |
-| P1a | 客户端先支持 `request_rejected` 判定（可选，若想错误当轮即失败） | client beta |
-| P1b | ACP 发版：解析变量、写 provider、`canTurnOff`、终态 meta | adapter 版本 |
-| P1c | 引擎发版：`thinking_off` 字段 + 编码 + 豁免 | harness 版本 |
-| P2 | 网关把 `none`/关闭意图翻译成 `enable_thinking=false` 并去掉顶层 effort | 网关 |
+| P1a | 引擎发版，提供 `thinking_off` 字段和编码 | Harness |
+| P1b | ACP 锁定新版引擎，在已验证路由做抓包验收 | ACP |
+| 后续 | 接通 `request_rejected` | 按链路验证后发布 |
 
-回滚：字段未配置即旧行为，回滚只需撤掉平台的 `NUWAX_THINKING_OFF`；
-引擎与 ACP 的改动对未配置路由零影响。
+回滚时先恢复 P0 的 Vendor default 策略，再用 `NUWAX_THINKING_OFF={}` 停用自动映射。
+只撤映射且仍请求关闭时，当前网关会再次收到 `reasoning_effort: "none"` 并返回 400。
 
 ## 8. 风险与未决
 
 1. **Java 模型注册表能否按模型下发 `NUWAX_THINKING_OFF`**：未验证，是唯一外部依赖。
    若不能，退化为"独立 `qwen4-vllm` provider"方案。
-2. **`chat_template_kwargs` 是 vLLM/Qwen 专有**：只在显式配置时发送，禁止默认发送，
-   避免其他 OpenAI 兼容网关因未知字段 400。
+2. **`chat_template_kwargs` 是网关扩展**：Qwen4 vLLM 和 MiMo Flash 的指定路由已实测生效。
+   其他路由的行为以各自的验证结果为准。
 3. **`request_rejected` 的发布顺序**：若客户端未先支持，ACP 发版后这类错误仍会以
    文本形式出现，验收要按客户端版本分别判定。
-4. **省略的语义**：P0 之后 qwen4 是"未要求关闭"而非"已确认关闭"；若将来该部署默认
-   改为思考，需要 P1/P2 之一落地才能保证关闭。
+4. **省略的语义**：P0 之后由网关默认决定。若部署默认改为思考，需要启用 P1 才能明确关闭。
 5. **目录推断不参与**：v1 不用 rig 目录决定关闭机制（DeepSeek/Kimi/MiMo 等的
    `thinking.type` 形态留待有实测需求时再开）。
 

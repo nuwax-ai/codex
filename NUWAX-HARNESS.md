@@ -607,7 +607,7 @@ ACP 是 stdio 协议服务，由 ACP 宿主配置上述命令、工作目录和�
 | `NUWAX_MODEL_REASONING_EFFORT` | 可选：Default 模式使用的 effort 档位；不设则由适配器兜底（档位表首项 → `medium`）。**不影响 Plan 模式**（见 §4） |
 | `NUWAX_REASONING_EFFORT_LEVELS` | 可选：逗号分隔的 rig 档位词，声明后选表外档位在请求发出前报错。**只有这一种拼写**；适配器只做形状解析，实际校验由引擎执行 |
 | `NUWAX_DISABLE_THINKING` | `true`/`1`/`yes`/`on` = 把 effort 固定为 `none`（关闭思考）；始终思考的模型会拒绝，这时改给显式档位 |
-| `NUWAX_THINKING_OFF` | 可选：按模型 id 声明 Chat 线"关闭思考"的写法，JSON 对象如 `'{"qwen4-35b-a3b":"chat_template_kwargs"}'`。命中时改发 `chat_template_kwargs.enable_thinking=false` 并省略顶层 effort；未配置时仍发 `none`。仅 chat wire + rig 桥，当前只支持 `chat_template_kwargs`（2026-12-04 起；适配器解析后写进 provider 的 `thinking_off`）。**不设时适配器对 `qwen4*` 模型自动推导**，Qwen3.x 等仍发 `none`；显式设置优先——因此平台原有的“关思考”参数即可让 Qwen4 生效，无需新增下发字段 |
+| `NUWAX_THINKING_OFF` | 可选。按精确模型 ID 声明 rig Chat 线路的关闭方式，如 `'{"qwen4-35b-a3b":"chat_template_kwargs"}'`。`{}` 停用自动推导。未设置时目前只对已验证路由 `https://m10092.nuwax.com/v1` 的 `qwen4-35b-a3b` 自动配置，与启动模型无关。用该机制发送明确关闭请求需要运行中的 Harness 报告 `0.18.85` 或更新版本。更多实测组合及配置见 [Qwen4 实测与配置](my-docs/qwen4-thinking-off-2026-12-04.md#13-按网关记录-chat-实测结果) |
 | `NUWAX_PROVIDER_ID` / `NUWAX_PROVIDER_NAME` | 可选 provider ID / 展示名，不需要时不设 |
 | `NUWAX_CONFIG` | 可选 JSON 对象，传入会话配置；高级配置需核对网关覆盖优先级 |
 | `MODEL_PROVIDER` | 无活动网关时可选的 provider 选择；不要用它与环境网关表达矛盾选择 |
