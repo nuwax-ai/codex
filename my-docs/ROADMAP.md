@@ -142,8 +142,12 @@ main@342ed69a1 已通过 merge a5b25b043 集成并随晚间批次推送。
 - **三轴分离（2026-12-04 引擎侧已完成）**：`reasoning_effort_levels`（允许档位）/
   `reasoning_can_disable`（能否关）/ `thinking_off`（怎么编码关闭）三个独立事实；
   解析顺序 显式 > 机制 > 目录 toggle > false。待 ACP 接线。
-- **MiMo Chat 类型化试点**：`chat_dialect = "xiaomimimo"`，只把 reasoning 交给 rig 类型化
-  通道；该方言 `output_cap=Legacy`，不触发 `OutputCapRename`，旧注释可收窄。
+- **MiMo Chat 类型化试点**：降优先级——2026-12-04 真实网关实测 MiMo 走默认路径
+  （目录 toggle + `reasoning_effort:"none"`）已可关闭，三种关闭写法均生效；试点只剩语义收益。
+  若做：`chat_dialect = "xiaomimimo"`，只把 reasoning 交给 rig 类型化通道；该方言
+  `output_cap=Legacy`，不触发 `OutputCapRename`。
+- **三轴分离已真实验证**：Qwen4 / MiMo（chat + anthropic）/ GLM 回归共 11 个用例，
+  矩阵见规划文档"实施进展"。
 - 方案、改动面、验收与待拍板项见
   [thinking-control-axes-rig-plan-2026-12-04.md](thinking-control-axes-rig-plan-2026-12-04.md)。
 

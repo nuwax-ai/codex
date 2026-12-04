@@ -109,8 +109,8 @@ pub(crate) fn rig_reasoning(effort: Option<&ReasoningEffort>) -> Option<Reasonin
 ///    pre-existing rule, so GLM-5.3 and every self-hosted model without a
 ///    catalog row keep refusing an explicit off request.
 ///
-/// Callers pass `declared.is_empty()` as `tiers_declared`: with no tiers
-/// declared the wire is permissive and this axis is not consulted.
+/// The gate consults this axis only when tiers are declared and the request
+/// is an explicit off intent; an undeclared wire stays permissive as before.
 pub(crate) fn resolve_can_disable(provider: &codex_api::Provider, model: &str) -> bool {
     if let Some(explicit) = provider.reasoning_can_disable {
         return explicit;

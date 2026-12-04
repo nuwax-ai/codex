@@ -16,8 +16,33 @@ ACP `0aa030c4`），引擎 **0.18.85 尚未发布**。
   `reasoning_options` 读 toggle（DeepSeek/Kimi/MiMo 为 true，GLM-5.3 为 false，无行 ⇒ None）。
 - 证据：桥 **296 passed / 1 skipped**（串行），provider-info + models-manager **153 passed**，
   config 439，core schema 3；受影响 crate `cargo check --tests` 通过；schema 夹具已重生成。
+- **真实网关端到端（2026-12-04 晚，本地 debug 引擎 + 录包代理）**：
+
+  | 网关 / 线 | 配置 | 线上 body | 结果 |
+  |---|---|---|---|
+  | Qwen4 chat | none，未配置 | `reasoning_effort:"none"` | 400（旧行为保留） |
+  | Qwen4 chat | none + `thinking_off` | `chat_template_kwargs.enable_thinking=false`，无 effort | 200 |
+  | Qwen4 chat | high + `thinking_off` | `reasoning_effort:"high"` | 200 |
+  | Qwen4 chat | 工具回合 + 关闭 | 两条请求均带 ctk | 200 |
+  | MiMo chat | none，未配置 | `reasoning_effort:"none"` | 200（目录 toggle 放行） |
+  | MiMo chat | levels=[low,high] + none | `reasoning_effort:"none"` | 200（**三轴核心验证**） |
+  | MiMo chat | levels + `can_disable=false` + none | — | 本地拒绝，0 出站 |
+  | MiMo chat | levels=[low,high] + medium | — | 本地拒绝，0 出站 |
+  | MiMo anthropic | none | `thinking:{type:"disabled"}` | 200 |
+  | MiMo anthropic | levels + `can_disable=false` + none | — | rig 本地拒绝，0 出站 |
+  | GLM-5.3-Flash chat | levels + none（占位 key） | — | 本地拒绝，0 出站（兼容行） |
+
+  `max_tokens` 全程未被改名。MiMo 工具回合：默认思考时 assistant 的 `reasoning_content`
+  正确回放，关闭时不带。
+
+- **两条新实测事实**：(1) MiMo 的 chat 线对 `reasoning_effort:none`、
+  `thinking.type=disabled`、`chat_template_kwargs.enable_thinking=false` **三种写法都关闭
+  成功**，Responses 线 `reasoning.effort:none` 也关闭——MiMo 今天走默认路径即可关，
+  **M4 方言试点价值下降**（只剩让 rig 把 Off 编成 `thinking.type=disabled` 的语义收益）。
+  (2) MiMo 对 `reasoning_effort:low` 不识别为档位（reasoning 照常出现），与目录"只有 toggle"
+  一致；`levels=[low,high]` 只是我们自己的门，网关本身不认。
 - 待办：发版（版本号 **≥ 0.18.86**，0.18.85 已发且不含 `thinking_off`）、ACP 接线读
-  `reasoning_can_disable`、MiMo 试点（M4）。
+  `reasoning_can_disable`、M4 试点降优先级。
 
 ## 0. 结论先行
 
@@ -25,7 +50,7 @@ ACP `0aa030c4`），引擎 **0.18.85 尚未发布**。
 |---|---|---|
 | **rig 0.47.2** | **已完成（本地），随下个引擎版本发** | 0.47.1 与 0.47.2 对 rig-core 均只有目录刷新 + 版本号（源码 `diff -r` 一致）；CI 侧阻塞仍是每台 runner 的 vendor 刷新，脚本已修好 |
 | **三轴分离** | 先做，是方言试点的前置 | 现在 `reasoning_effort_levels` 一配就隐含"始终思考"，`can_disable` 硬编码 `false`，会把"有档位也能关"的厂商（DeepSeek/Kimi/MiMo）误判 |
-| **MiMo Chat 类型化试点** | 三轴之后做，范围只开 MiMo | 要切 rig 方言才能拿到类型化映射，而方言会连带 `parallel_tool_calls` 等字段的拒绝策略，必须逐厂商实测 |
+| **MiMo Chat 类型化试点** | **降优先级**（实测 MiMo 走默认路径已可关） | 关闭已由目录 toggle + 默认 `none` 覆盖；试点只剩"rig 把 Off 编成 `thinking.type=disabled`"的语义收益，且方言会连带 `parallel_tool_calls` 等字段的拒绝策略 |
 | **Qwen4 模板开关** | 保留为桥侧独立机制，与方言无关 | rig 目录**没有** `qwen4-35b-a3b` 这一行（目录里的 Qwen 条目是 OpenCode/Venice 托管端的 API 词表，与自建 vLLM 的 `xhigh/high/low/off` 不同），且 rig **没有任何 chat 方言**会把 `Off` 编成 `chat_template_kwargs`（`Compat.thinking_off` 只被 Anthropic 线读取）。codex 实测：通用方言同时收到 `Off` 和模板开关时仍发顶层 `reasoning_effort:"none"`，这台部署 400。所以 `thinking_off` 是桥侧独立编码，不依赖、也不等待方言试点 |
 
 ## 1. rig 0.47.1 升级（建议第一个做）
