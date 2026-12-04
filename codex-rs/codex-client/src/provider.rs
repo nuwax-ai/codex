@@ -37,6 +37,52 @@ impl RetryConfig {
     }
 }
 
+/// How a provider's model turns reasoning off on the Chat wire, when
+/// `reasoning_effort` is not the gateway's way to say it.
+///
+/// Fork (nuwax-codex, 2026-12-04): a vLLM deployment can validate
+/// `reasoning_effort` in two layers whose vocabularies disagree — the request
+/// schema accepts `none` and rejects `off`, while the model template accepts
+/// `off` and rejects `none` — so no effort word expresses "off". The template
+/// switch is the way in. The mechanism is looked up by the request's model id
+/// (see `Provider::thinking_off`), never applied provider-wide, so a gateway
+/// serving several models cannot apply one model's switch to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThinkingOff {
+    /// `chat_template_kwargs: {"enable_thinking": false}` beside `model`, as
+    /// vLLM and the Qwen templates take it.
+    ChatTemplateKwargs,
+}
+
+impl ThinkingOff {
+    /// The config value, as
+    /// `model_providers.<id>.thinking_off = { "<model>" = "<value>" }` spells it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ChatTemplateKwargs => "chat_template_kwargs",
+        }
+    }
+}
+
+impl std::str::FromStr for ThinkingOff {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "chat_template_kwargs" => Ok(Self::ChatTemplateKwargs),
+            other => Err(format!(
+                "unknown thinking-off mechanism `{other}`; expected `chat_template_kwargs`"
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for ThinkingOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// HTTP endpoint configuration used to talk to a concrete API deployment.
 ///
 /// Encapsulates base URL, default headers, query params, retry policy, and
@@ -71,6 +117,11 @@ pub struct Provider {
     /// The reasoning-effort tiers this provider's models take (fork
     /// extension). See `ModelProviderInfo::reasoning_effort_levels`.
     pub reasoning_effort_levels: Option<Vec<String>>,
+    /// The Chat wire's way to turn reasoning off, by model id (fork
+    /// extension). Empty or unset leaves the pre-existing behavior: an
+    /// explicit off request still goes out as `reasoning_effort: "none"`.
+    /// See `ThinkingOff`.
+    pub thinking_off: Option<HashMap<String, ThinkingOff>>,
 }
 
 impl Provider {

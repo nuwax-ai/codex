@@ -16,7 +16,6 @@ use http::HeaderMap;
 use tokio::sync::mpsc;
 
 use crate::client::RigProtocol;
-use crate::convert_request::responses_request_to_completion_request;
 
 /// Shared handle the stream pump fills with Rig events when the caller
 /// wants to record the bridge boundary (cassette mode). `None` = no
@@ -285,8 +284,17 @@ fn stream_via_rig_attempt(
                 }
             }
         }
+        // Fork (2026-12-04): the route's declared way to turn thinking off on
+        // the Chat wire, looked up by this request's model so one provider can
+        // serve models with different vocabularies.
+        let thinking_off = crate::reasoning_effort::thinking_off_for(api_provider, &request.model);
         let (mut completion_request, tool_meta) =
-            responses_request_to_completion_request(&conversion_request, protocol, &source)?;
+            crate::convert_request::responses_request_to_completion_request_with_thinking_off(
+                &conversion_request,
+                protocol,
+                &source,
+                thinking_off,
+            )?;
         // Fork (nuwax-codex): an explicit provider output budget overrides the
         // bridge's default cap (Anthropic requires max_tokens on the wire; Chat
         // accepts it optionally). The Responses passthrough is verbatim and
@@ -543,6 +551,7 @@ fn stream_via_rig_attempt(
                 &tiers_source,
                 &declared_levels,
                 request.reasoning.as_ref().and_then(|r| r.effort.as_ref()),
+                thinking_off,
             )?;
         }
         let stream_response = match protocol {

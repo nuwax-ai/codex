@@ -124,6 +124,17 @@ main@342ed69a1 已通过 merge a5b25b043 集成并随晚间批次推送。
   两个顺带修掉的 CI 脚本缺陷和重启步骤见
   [rig-upgrade-0.47.1-2026-12-01.md](rig-upgrade-0.47.1-2026-12-01.md)。
 
+## 3.2 进行中：Qwen4 关闭思考（2026-12-04 定稿）
+
+- **背景**：`qwen4-35b-a3b` 报 `unsupported reasoning_effort value: 'none'`。同
+  部署两层校验词表互斥（外层只认 none/minimal/…，模型模板只认 xhigh/high/low/off），
+  没有任何 `reasoning_effort` 值能表达"关闭"。
+- **方案**：P0 平台走 Vendor default（省略字段，不发版）；P1 引擎 + ACP 增加
+  `thinking_off`（首版只支持 `chat_template_kwargs`，按模型绑定）；P2 网关若能改优先修。
+  不做 400 自愈、不按模型名全局映射、不把"省略后 200"记成已关闭。
+- 完整行为契约、实施清单、验收判据与发布顺序见
+  [qwen4-thinking-off-2026-12-04.md](qwen4-thinking-off-2026-12-04.md)。
+
 ## 4. 收工条件
 
 核心模型能力、实际部署入口与 v0.18.14 正式发布均已完成；公开包已在 Mac ARM、Linux、

@@ -108,6 +108,7 @@ async fn responses_stream_includes_subagent_header_on_review() {
         anthropic_prompt_caching: None,
 
         reasoning_effort_levels: None,
+        thinking_off: None,
     };
 
     let codex_home = TempDir::new().expect("failed to create TempDir");
@@ -268,6 +269,7 @@ async fn responses_stream_includes_subagent_header_on_other() {
         anthropic_prompt_caching: None,
 
         reasoning_effort_levels: None,
+        thinking_off: None,
     };
 
     let codex_home = TempDir::new().expect("failed to create TempDir");
@@ -409,6 +411,7 @@ async fn responses_respects_model_info_overrides_from_config() {
         anthropic_prompt_caching: None,
 
         reasoning_effort_levels: None,
+        thinking_off: None,
     };
 
     let codex_home = TempDir::new().expect("failed to create TempDir");

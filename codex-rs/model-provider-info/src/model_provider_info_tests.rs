@@ -14,6 +14,7 @@ fn runtime_internal_metadata_opt_in_is_not_serialized_or_configurable() {
         anthropic_prompt_caching: None,
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
+        thinking_off: None,
         provider_id: None,
         include_internal_metadata: true,
         ..Default::default()
@@ -126,6 +127,7 @@ base_url = "http://localhost:11434/v1"
         anthropic_prompt_caching: None,
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
+        thinking_off: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -177,6 +179,7 @@ query_params = { api-version = "2025-04-01-preview" }
         anthropic_prompt_caching: None,
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
+        thinking_off: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -232,6 +235,7 @@ supports_standalone_web_search = true
         anthropic_prompt_caching: None,
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
+        thinking_off: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -483,6 +487,7 @@ fn test_create_amazon_bedrock_provider() {
             anthropic_prompt_caching: None,
             responses_trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
+            thinking_off: None,
             provider_id: None,
             include_internal_metadata: false,
         }
@@ -1455,4 +1460,110 @@ fn sign_in_auth_keeps_working_without_a_base_url() {
     let provider = bare_provider();
     assert!(provider.to_api_provider(Some(AuthMode::Chatgpt)).is_ok());
     assert!(provider.to_api_provider(Some(AuthMode::ApiKey)).is_ok());
+}
+
+#[test]
+fn thinking_off_mechanisms_are_parsed_by_model_and_unknown_ones_are_refused() {
+    // Fork (2026-12-04): the Chat wire's per-model off mechanism. The map is
+    // parsed when the provider is built, so an unknown value fails before any
+    // request and names the field instead of being silently dropped.
+    let mut info = ModelProviderInfo::create_openai_provider(/*base_url*/ Some(
+        "https://example.test/v1".to_string(),
+    ));
+    info.api_key = Some("sk-test".to_owned().into());
+    info.thinking_off = Some(maplit::hashmap! {
+        "qwen4-35b-a3b".to_string() => "chat_template_kwargs".to_string(),
+    });
+    let provider = info
+        .clone()
+        .to_api_provider(/*auth_mode*/ None)
+        .expect("a known mechanism resolves");
+    assert_eq!(
+        provider.thinking_off,
+        Some(maplit::hashmap! {
+            "qwen4-35b-a3b".to_string() => codex_client::ThinkingOff::ChatTemplateKwargs,
+        })
+    );
+
+    info.thinking_off = Some(maplit::hashmap! {
+        "qwen4-35b-a3b".to_string() => "enable_thinking".to_string(),
+    });
+    let error = info
+        .to_api_provider(/*auth_mode*/ None)
+        .expect_err("an unknown mechanism must not pass");
+    let message = error.to_string();
+    assert!(
+        message.contains("thinking_off") && message.contains("enable_thinking"),
+        "the refusal must name the field and the value: {message}"
+    );
+}
+
+#[test]
+fn validate_refuses_an_unknown_thinking_off_mechanism_at_load() {
+    // Fork (2026-12-04): config load validates the closed vocabulary, so a
+    // typo names the model and the field before any request is built.
+    let mut info = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+    info.wire_api = WireApi::Chat;
+    info.thinking_off = Some(maplit::hashmap! {
+        "qwen4-35b-a3b".to_string() => "chat_template_kwargs".to_string(),
+    });
+    info.validate().expect("a known mechanism passes");
+
+    info.thinking_off = Some(maplit::hashmap! {
+        "qwen4-35b-a3b".to_string() => "enable_thinking".to_string(),
+    });
+    let error = info
+        .validate()
+        .expect_err("an unknown mechanism must not pass");
+    assert!(
+        error.contains("qwen4-35b-a3b") && error.contains("thinking_off"),
+        "the refusal must name the model and the field: {error}"
+    );
+}
+
+#[test]
+fn thinking_off_requires_the_chat_wire_and_the_rig_bridge() {
+    // Fork (2026-12-04): only the chat wire through the rig bridge reads the
+    // map. Everywhere else the config would look applied while the wire kept
+    // its old behavior, so load refuses it.
+    let mut info = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+    info.thinking_off = Some(maplit::hashmap! {
+        "qwen4-35b-a3b".to_string() => "chat_template_kwargs".to_string(),
+    });
+    // The OpenAI seed provider defaults to the Responses wire.
+    let error = info
+        .validate()
+        .expect_err("the Responses wire does not read thinking_off");
+    assert!(
+        error.contains("chat wire"),
+        "the refusal must name the wire requirement: {error}"
+    );
+
+    info.wire_api = WireApi::Chat;
+    info.validate()
+        .expect("chat with the default (rig) bridge applies the map");
+
+    info.experimental_bridge = Some(ChatBridge::Genai);
+    let error = info
+        .validate()
+        .expect_err("the genai bridge does not read thinking_off");
+    assert!(
+        error.contains("rig"),
+        "the refusal must name the bridge requirement: {error}"
+    );
+
+    info.experimental_bridge = Some(ChatBridge::Rig);
+    info.validate().expect("the rig bridge applies the map");
+
+    info.wire_api = WireApi::Anthropic;
+    info.experimental_bridge = None;
+    let error = info
+        .validate()
+        .expect_err("the Anthropic wire does not read thinking_off");
+    assert!(error.contains("chat wire"), "{error}");
+
+    // An empty map is not a declaration.
+    info.thinking_off = Some(Default::default());
+    info.validate()
+        .expect("an empty map keeps every wire permissive");
 }

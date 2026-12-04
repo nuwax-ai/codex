@@ -61,6 +61,7 @@ fn bridged_responses_provider(server: &MockServer) -> ModelProviderInfo {
         anthropic_prompt_caching: None,
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
+        thinking_off: None,
     }
 }
 

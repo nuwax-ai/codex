@@ -215,6 +215,7 @@ fn model_provider_from_proto(
         anthropic_prompt_caching: None,
         responses_trailing_tool_result_user_turn: provider.responses_trailing_tool_result_user_turn,
         reasoning_effort_levels: None,
+        thinking_off: None,
         stream_max_retries: provider.stream_max_retries,
         stream_idle_timeout_ms: provider.stream_idle_timeout_ms,
         websocket_connect_timeout_ms: provider.websocket_connect_timeout_ms,
@@ -273,6 +274,11 @@ fn model_provider_to_proto(
         // tiers are a local provider concern, so a remote session keeps the
         // permissive default rather than the tiers its own config declared.
         reasoning_effort_levels: _,
+        // Fork (2026-12-04): the per-model Chat off mechanism is a local
+        // provider concern with no remote wire format; a remote session keeps
+        // the permissive default (an explicit off request still goes out as
+        // `reasoning_effort: "none"`).
+        thinking_off: _,
         // Fork: the declared model list rides the wire; None maps to empty.
         models,
         stream_max_retries,
@@ -702,6 +708,7 @@ mod tests {
             responses_trailing_tool_result_user_turn: Some(true),
             anthropic_prompt_caching: None,
             reasoning_effort_levels: None,
+            thinking_off: None,
         }
     }
 

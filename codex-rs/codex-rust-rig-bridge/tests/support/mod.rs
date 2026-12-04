@@ -194,6 +194,7 @@ fn local_provider(address: std::net::SocketAddr, effort_levels: Option<Vec<Strin
         // stays off so the passthrough is byte-for-byte.
         trailing_tool_result_user_turn: Some(false),
         reasoning_effort_levels: effort_levels,
+        thinking_off: None,
     }
 }
 

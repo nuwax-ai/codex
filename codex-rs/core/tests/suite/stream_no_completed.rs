@@ -86,6 +86,7 @@ async fn retries_on_early_close() {
         anthropic_prompt_caching: None,
 
         reasoning_effort_levels: None,
+        thinking_off: None,
     };
 
     let TestCodex { codex, .. } = test_codex()

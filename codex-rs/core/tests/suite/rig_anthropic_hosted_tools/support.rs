@@ -56,6 +56,7 @@ pub(super) fn anthropic_provider(base_url: &str) -> ModelProviderInfo {
         anthropic_prompt_caching: None,
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
+        thinking_off: None,
     }
 }
 

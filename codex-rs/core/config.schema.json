@@ -3308,6 +3308,13 @@
           "description": "Whether this provider supports the Responses API WebSocket transport.",
           "type": "boolean"
         },
+        "thinking_off": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Fork (nuwax-codex, 2026-12-04): how an explicit \"turn thinking off\" request is spelled on the Chat wire, by model id — for a gateway whose two validation layers disagree on `reasoning_effort`. A vLLM/Qwen deployment is the motivating case: its request schema accepts `none` and rejects `off`, while its model template accepts `off` and rejects `none`, so no effort word expresses \"off\"; the template switch `chat_template_kwargs: {\"enable_thinking\": false}` does.\n\nThe map is keyed by the exact model id sent on the wire, so a provider serving several models cannot apply one model's mechanism to another. Unset leaves the pre-existing behavior unchanged: an explicit off request still goes out as `reasoning_effort: \"none\"`. The only value implemented today is `chat_template_kwargs`; an unknown value is refused when the provider is built, naming this field. Only the chat wire through the `rig` bridge reads the map, so a non-empty map on any other wire or bridge is refused at config load rather than silently keeping the old behavior.",
+          "type": "object"
+        },
         "websocket_connect_timeout_ms": {
           "description": "Maximum time (in milliseconds) to wait for a websocket connection attempt before treating it as failed.",
           "format": "uint64",

@@ -95,6 +95,25 @@ pub(crate) fn rig_reasoning(effort: Option<&ReasoningEffort>) -> Option<Reasonin
     })
 }
 
+/// The Chat wire's way to turn reasoning off for `model`, as this provider
+/// declares it (`model_providers.<id>.thinking_off`).
+///
+/// Keyed by the exact model id sent on the wire: a provider serving several
+/// models must not apply one model's mechanism to another. `None` keeps the
+/// pre-existing behavior — an explicit off request still goes out as
+/// `reasoning_effort: "none"`. The Chat wire is the only one that reads it;
+/// Anthropic answers "off" through rig's typed channel and Responses is a
+/// verbatim passthrough.
+pub(crate) fn thinking_off_for(
+    provider: &codex_api::Provider,
+    model: &str,
+) -> Option<codex_client::ThinkingOff> {
+    provider
+        .thinking_off
+        .as_ref()
+        .and_then(|mechanisms| mechanisms.get(model).copied())
+}
+
 /// The tiers `words` names, as rig's effort levels, in the order given and
 /// without repeats. `None` — the field unset — is an empty list, which leaves
 /// the wire permissive.
@@ -154,8 +173,16 @@ pub(crate) fn check_declared(
     source: &str,
     declared: &[Effort],
     requested: Option<&ReasoningEffort>,
+    thinking_off: Option<codex_client::ThinkingOff>,
 ) -> Result<(), ApiError> {
     if declared.is_empty() {
+        return Ok(());
+    }
+    // An explicit off request is not the always-thinking refusal this gate
+    // exists for when the route declares a way to turn thinking off without an
+    // effort word: the mechanism says the wire can do it, so the tier list has
+    // nothing to say about it. Positive tiers still go through the check below.
+    if matches!(requested, Some(ReasoningEffort::None)) && thinking_off.is_some() {
         return Ok(());
     }
     let Some(effort) = requested else {
@@ -486,13 +513,19 @@ mod tests {
             ReasoningEffort::High,
             ReasoningEffort::Max,
         ] {
-            check_declared("NUWAX_REASONING_EFFORT_LEVELS", &declared, Some(&taken))
-                .expect("a declared tier is sent");
+            check_declared(
+                "NUWAX_REASONING_EFFORT_LEVELS",
+                &declared,
+                Some(&taken),
+                None,
+            )
+            .expect("a declared tier is sent");
         }
         let error = check_declared(
             "NUWAX_REASONING_EFFORT_LEVELS",
             &declared,
             Some(&ReasoningEffort::Medium),
+            None,
         )
         .expect_err("medium is not a GLM-5.3-Flash tier");
         let message = message_of(&error);
@@ -505,6 +538,7 @@ mod tests {
             "NUWAX_REASONING_EFFORT_LEVELS",
             &declared,
             Some(&ReasoningEffort::Ultra),
+            None,
         )
         .expect("ultra clamps onto a declared tier");
     }
@@ -521,6 +555,7 @@ mod tests {
                 "the effort tiers declared for model `glm-5.3-flash` (vendor catalog overlay)",
                 &declared,
                 Some(&effort),
+                None,
             )
             .expect_err("these gateways always think");
             // The refusal must name the model, so the operator knows which
@@ -538,6 +573,48 @@ mod tests {
         }
     }
 
+    /// A route that declares a Chat mechanism turns thinking off without an
+    /// effort word, so the tier gate must let that one intent through — and
+    /// only that one. Everything else keeps the always-thinking refusal.
+    #[test]
+    fn a_declared_off_mechanism_exempts_only_the_explicit_off_intent() {
+        let declared = levels(&["low", "high", "max"]).expect("a tier list");
+        let mechanism = Some(codex_client::ThinkingOff::ChatTemplateKwargs);
+        check_declared(
+            "NUWAX_REASONING_EFFORT_LEVELS",
+            &declared,
+            Some(&ReasoningEffort::None),
+            mechanism,
+        )
+        .expect("the declared mechanism is how this route turns thinking off");
+        check_declared(
+            "NUWAX_REASONING_EFFORT_LEVELS",
+            &declared,
+            Some(&ReasoningEffort::None),
+            None,
+        )
+        .expect_err("with no mechanism the route still always thinks");
+        for effort in [
+            ReasoningEffort::Persistent,
+            ReasoningEffort::Custom("deep".into()),
+        ] {
+            check_declared(
+                "NUWAX_REASONING_EFFORT_LEVELS",
+                &declared,
+                Some(&effort),
+                mechanism,
+            )
+            .expect_err("only an explicit off intent is exempt");
+        }
+        check_declared(
+            "NUWAX_REASONING_EFFORT_LEVELS",
+            &declared,
+            Some(&ReasoningEffort::Medium),
+            mechanism,
+        )
+        .expect_err("a route's mechanism does not make an undeclared tier legal");
+    }
+
     /// Nothing declared means nothing to check — the wire stays permissive,
     /// exactly as before any of this existed.
     #[test]
@@ -548,8 +625,13 @@ mod tests {
             ReasoningEffort::Medium,
             ReasoningEffort::Ultra,
         ] {
-            check_declared("NUWAX_REASONING_EFFORT_LEVELS", &undeclared, Some(&effort))
-                .expect("an undeclared provider checks nothing");
+            check_declared(
+                "NUWAX_REASONING_EFFORT_LEVELS",
+                &undeclared,
+                Some(&effort),
+                None,
+            )
+            .expect("an undeclared provider checks nothing");
         }
     }
 

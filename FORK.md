@@ -647,6 +647,22 @@ resume 在同一状态上再失败——永久原地打转。
 模型列表对无默认档的模型报 `defaultReasoningEffort: "none"` 占位，适配器已显式
 将其视为"未指定"而非档位。
 
+**关闭思考的显式机制 `thinking_off`（2026-12-04）**：vLLM/Qwen 一类部署把
+`reasoning_effort` 校了两遍，两层词表互斥——请求 schema 只认
+`none/minimal/low/medium/high/xhigh/max`，模型模板只认 `xhigh/high/low/off`，交集里
+没有"关闭"，所以 `none` 与 `off` 各被一层拒绝（实测见
+[my-docs/qwen4-thinking-off-2026-12-04.md](my-docs/qwen4-thinking-off-2026-12-04.md)）。
+契约：`model_providers.<id>.thinking_off`（TOML 内联表，键是**精确模型 id**）只支持
+`chat_template_kwargs`；命中时，显式关闭意图（`Some(ReasoningEffort::None)`）发
+`chat_template_kwargs: {"enable_thinking": false}` 且**不发** `reasoning_effort`。
+未配置时行为逐字不变（仍发 `"none"`）——默认不改旧路由的语义。按请求模型查表，
+一个 provider 服务多个模型也不会串用；未知值在 provider 构造期报错点名该字段。
+档位门（`check_declared`）对声明了机制的路线放过"显式关闭"，正数档位照旧校验。
+边界：只有 chat wire + rig 桥会读它，其它组合在**配置加载期**直接拒绝（否则配置看似
+生效、线上仍走旧行为）；Anthropic 走 rig 类型化通道，Responses 是透传；Vendor
+default（省略）不在此机制内，也不把"省略后的 200"记成"已关闭"。schema 夹具
+`core/config.schema.json` 已随生成器更新（`just write-config-schema`）。
+
 **审批默认问用户、不问模型（2026-11-10，适配器侧）**：上游 ACP 适配器的默认
 session mode 是 `agent`（"Auto review"：`approvalPolicy=on-request` +
 `approvalsReviewer=auto_review`），每个需要审批的动作都交给引擎的 guardian

@@ -416,6 +416,7 @@ mod trailing_tool_result_shim_tests {
             anthropic_prompt_caching: None,
             trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
+            thinking_off: None,
         };
         assert!(provider.trailing_tool_result_user_turn.unwrap_or(true));
     }

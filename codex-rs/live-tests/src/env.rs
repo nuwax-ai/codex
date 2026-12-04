@@ -58,6 +58,7 @@ pub fn vendor_provider(vendor: &str, base_url: &str) -> Provider {
         anthropic_prompt_caching: None,
         trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
+        thinking_off: None,
     }
 }
 

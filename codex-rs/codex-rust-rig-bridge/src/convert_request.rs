@@ -14,10 +14,22 @@ const RESPONSES_NOT_CONVERTIBLE_MSG: &str = "the Chat/Anthropic conversion pipel
                                              cannot serve the Responses wire; use the \
                                              same-protocol passthrough in `responses.rs`";
 
+/// The pre-2026-12-04 entry point, kept for tests: a route with no declared
+/// Chat mechanism converts exactly as it did before `thinking_off` existed.
+#[cfg(test)]
 pub(crate) fn responses_request_to_completion_request(
     request: &ResponsesApiRequest,
     protocol: RigProtocol,
     source: &str,
+) -> Result<(CompletionRequest, crate::request_tools::ToolMeta), ApiError> {
+    responses_request_to_completion_request_with_thinking_off(request, protocol, source, None)
+}
+
+pub(crate) fn responses_request_to_completion_request_with_thinking_off(
+    request: &ResponsesApiRequest,
+    protocol: RigProtocol,
+    source: &str,
+    thinking_off: Option<codex_client::ThinkingOff>,
 ) -> Result<(CompletionRequest, crate::request_tools::ToolMeta), ApiError> {
     if protocol == RigProtocol::Responses {
         return Err(ApiError::InvalidRequest {
@@ -134,12 +146,30 @@ pub(crate) fn responses_request_to_completion_request(
             // applying. rig scopes that rename to the model precisely because
             // this wire reaches compatible servers; an unbound wire is what
             // keeps it scoped. See FORK.md §10.
-            if let Some(effort) = request
+            // A route may declare its own Chat mechanism for turning thinking
+            // off (`model_providers.<id>.thinking_off`); an explicit off request
+            // then goes out as that mechanism instead of
+            // `reasoning_effort: "none"`, whose vocabulary its gateway may not
+            // share (vLLM validates the field twice, and `none` and `off` each
+            // fail one layer). Positive tiers are unchanged.
+            let effort = request
                 .reasoning
                 .as_ref()
-                .and_then(|reasoning| reasoning.effort.as_ref())
-            {
-                params.insert("reasoning_effort".into(), json!(effort.as_str()));
+                .and_then(|reasoning| reasoning.effort.as_ref());
+            match (effort, thinking_off) {
+                (
+                    Some(codex_protocol::openai_models::ReasoningEffort::None),
+                    Some(codex_client::ThinkingOff::ChatTemplateKwargs),
+                ) => {
+                    params.insert(
+                        "chat_template_kwargs".into(),
+                        json!({"enable_thinking": false}),
+                    );
+                }
+                (Some(effort), _) => {
+                    params.insert("reasoning_effort".into(), json!(effort.as_str()));
+                }
+                (None, _) => {}
             }
             if let Some(tier) = &request.service_tier {
                 params.insert("service_tier".into(), json!(tier));

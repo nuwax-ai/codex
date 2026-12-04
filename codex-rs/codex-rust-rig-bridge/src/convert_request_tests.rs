@@ -741,6 +741,89 @@ mod mapping {
         assert!(req.options.reasoning.is_none());
     }
 
+    /// Fork (2026-12-04): a route that declares
+    /// `thinking_off = { "<model>" = "chat_template_kwargs" }` gets the
+    /// template switch for an explicit off request, and no `reasoning_effort`.
+    /// The motivating deployment validates that field twice — the request
+    /// schema accepts `none` and rejects `off`, the model template the reverse
+    /// — so no effort word expresses "off" there.
+    #[test]
+    fn a_declared_template_switch_replaces_the_effort_on_an_off_request() {
+        let mut request = base_request(vec![user_text("hi")]);
+        request.reasoning = Some(codex_api::Reasoning {
+            effort: Some(ReasoningEffort::None),
+            summary: None,
+            context: None,
+        });
+        let (req, _) = super::responses_request_to_completion_request_with_thinking_off(
+            &request,
+            RigProtocol::Chat,
+            "test",
+            Some(codex_client::ThinkingOff::ChatTemplateKwargs),
+        )
+        .expect("convertible");
+        let params = req.additional_params.expect("params present");
+        assert_eq!(
+            params["chat_template_kwargs"],
+            serde_json::json!({"enable_thinking": false})
+        );
+        assert!(
+            params.get("reasoning_effort").is_none(),
+            "the template switch replaces the effort, it does not join it: {params}"
+        );
+    }
+
+    /// The same off request on a route that declares nothing keeps the exact
+    /// pre-2026-12-04 shape: `reasoning_effort: "none"` and no template switch.
+    /// This is the regression guard for every other gateway.
+    #[test]
+    fn an_unconfigured_route_still_sends_none() {
+        let mut request = base_request(vec![user_text("hi")]);
+        request.reasoning = Some(codex_api::Reasoning {
+            effort: Some(ReasoningEffort::None),
+            summary: None,
+            context: None,
+        });
+        let (req, _) = super::responses_request_to_completion_request_with_thinking_off(
+            &request,
+            RigProtocol::Chat,
+            "test",
+            None,
+        )
+        .expect("convertible");
+        let params = req.additional_params.expect("params present");
+        assert_eq!(params["reasoning_effort"], "none");
+        assert!(
+            params.get("chat_template_kwargs").is_none(),
+            "an unconfigured route must not learn a template switch: {params}"
+        );
+    }
+
+    /// A positive tier is not the off intent: the template switch must not
+    /// swallow it, and the effort still goes out as before.
+    #[test]
+    fn a_positive_tier_keeps_the_effort_beside_a_declared_mechanism() {
+        let mut request = base_request(vec![user_text("hi")]);
+        request.reasoning = Some(codex_api::Reasoning {
+            effort: Some(ReasoningEffort::High),
+            summary: None,
+            context: None,
+        });
+        let (req, _) = super::responses_request_to_completion_request_with_thinking_off(
+            &request,
+            RigProtocol::Chat,
+            "test",
+            Some(codex_client::ThinkingOff::ChatTemplateKwargs),
+        )
+        .expect("convertible");
+        let params = req.additional_params.expect("params present");
+        assert_eq!(params["reasoning_effort"], "high");
+        assert!(
+            params.get("chat_template_kwargs").is_none(),
+            "the mechanism is for the off intent only: {params}"
+        );
+    }
+
     /// Fork (2026-11-10): an unset effort must stay unset on BOTH wires. The
     /// adapter used to invent `medium` for the session identity, which the
     /// collaboration-mode apply then wrote into the thread settings; gateways

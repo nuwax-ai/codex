@@ -100,6 +100,7 @@ async fn continue_after_stream_error() {
         anthropic_prompt_caching: None,
 
         reasoning_effort_levels: None,
+        thinking_off: None,
     };
 
     let TestCodex { codex, .. } = test_codex()

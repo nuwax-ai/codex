@@ -5,6 +5,7 @@ mod telemetry;
 
 pub use crate::provider::Provider;
 pub use crate::provider::RetryConfig;
+pub use crate::provider::ThinkingOff;
 pub use crate::retry::RetryOn;
 pub use crate::retry::RetryOperation;
 pub use crate::retry::RetryPolicy;

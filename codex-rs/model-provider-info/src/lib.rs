@@ -30,6 +30,7 @@ use std::num::NonZeroU64;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 use std::time::Duration;
@@ -343,6 +344,24 @@ pub struct ModelProviderInfo {
     /// Chat checks it in the bridge, because rig's Chat dialect would rename
     /// the output cap in exchange (FORK.md §10).
     pub reasoning_effort_levels: Option<Vec<String>>,
+    /// Fork (nuwax-codex, 2026-12-04): how an explicit "turn thinking off"
+    /// request is spelled on the Chat wire, by model id — for a gateway whose
+    /// two validation layers disagree on `reasoning_effort`. A vLLM/Qwen
+    /// deployment is the motivating case: its request schema accepts `none`
+    /// and rejects `off`, while its model template accepts `off` and rejects
+    /// `none`, so no effort word expresses "off"; the template switch
+    /// `chat_template_kwargs: {"enable_thinking": false}` does.
+    ///
+    /// The map is keyed by the exact model id sent on the wire, so a provider
+    /// serving several models cannot apply one model's mechanism to another.
+    /// Unset leaves the pre-existing behavior unchanged: an explicit off
+    /// request still goes out as `reasoning_effort: "none"`. The only value
+    /// implemented today is `chat_template_kwargs`; an unknown value is
+    /// refused when the provider is built, naming this field. Only the chat
+    /// wire through the `rig` bridge reads the map, so a non-empty map on any
+    /// other wire or bridge is refused at config load rather than silently
+    /// keeping the old behavior.
+    pub thinking_off: Option<HashMap<String, String>>,
     /// Fork (nuwax-codex): the model slugs this provider serves, declared by
     /// the user. When set, `/model` lists exactly these slugs — replacing the
     /// bundled OpenAI seed that env-key providers without a catalog URL would
@@ -496,6 +515,30 @@ other non-default provider fields are not supported"
     }
 
     pub fn validate(&self) -> std::result::Result<(), String> {
+        // Fork (2026-12-04): the Chat wire's per-model off mechanism is a
+        // closed vocabulary, so a typo must fail at config load instead of at
+        // the first request that happens to name that model.
+        if let Some(mechanisms) = &self.thinking_off
+            && !mechanisms.is_empty()
+        {
+            for (model, mechanism) in mechanisms {
+                codex_client::ThinkingOff::from_str(mechanism)
+                    .map_err(|error| format!("thinking_off for model `{model}`: {error}"))?;
+            }
+            // Only one path applies it. Accepting the map anywhere else would
+            // look configured while the wire kept its old behavior.
+            if self.wire_api != WireApi::Chat {
+                return Err(format!(
+                    "thinking_off applies to the chat wire only; this provider uses `{}`",
+                    self.wire_api
+                ));
+            }
+            if !matches!(self.experimental_bridge, None | Some(ChatBridge::Rig)) {
+                return Err("thinking_off is implemented by the rig bridge only; leave \
+                     experimental_bridge unset or set it to `rig`"
+                    .to_string());
+            }
+        }
         if self.is_gcp() {
             self.validate_gcp_credential_file()?;
         }
@@ -773,6 +816,30 @@ other non-default provider fields are not supported"
             anthropic_prompt_caching: self.anthropic_prompt_caching,
             trailing_tool_result_user_turn: self.responses_trailing_tool_result_user_turn,
             reasoning_effort_levels: self.reasoning_effort_levels.clone(),
+            // Parsed here, not at deserialization: the field is a string map so
+            // `ModelProviderInfo` keeps one schema, and an unknown mechanism
+            // fails provider construction (before any request) naming the
+            // model and the field, rather than being silently dropped.
+            thinking_off: self
+                .thinking_off
+                .as_ref()
+                .map(|mechanisms| {
+                    mechanisms
+                        .iter()
+                        .map(|(model, mechanism)| {
+                            codex_client::ThinkingOff::from_str(mechanism)
+                                .map(|parsed| (model.clone(), parsed))
+                                .map_err(|error| {
+                                    CodexErr::InvalidRequest(format!(
+                                        "model_providers.<id>.thinking_off for model `{model}` \
+                                         of provider `{}`: {error}",
+                                        self.name
+                                    ))
+                                })
+                        })
+                        .collect::<CodexResult<HashMap<String, codex_client::ThinkingOff>>>()
+                })
+                .transpose()?,
         })
     }
 
@@ -909,6 +976,7 @@ other non-default provider fields are not supported"
             anthropic_prompt_caching: None,
             responses_trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
+            thinking_off: None,
             provider_id: None,
             include_internal_metadata: true,
         }
@@ -961,6 +1029,7 @@ other non-default provider fields are not supported"
             anthropic_prompt_caching: None,
             responses_trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
+            thinking_off: None,
             provider_id: None,
             include_internal_metadata: false,
         }
@@ -1014,6 +1083,7 @@ other non-default provider fields are not supported"
             anthropic_prompt_caching: None,
             responses_trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
+            thinking_off: None,
             include_internal_metadata: false,
         }
     }
@@ -1382,6 +1452,7 @@ pub fn create_oss_provider_with_base_url(base_url: &str, wire_api: WireApi) -> M
         anthropic_prompt_caching: None,
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
+        thinking_off: None,
         provider_id: None,
         include_internal_metadata: false,
     }
