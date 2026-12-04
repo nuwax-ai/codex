@@ -176,6 +176,20 @@ M5a 复用现有 `ChatTemplateKwargs` 变体和普通 Chat 传输，保持 `max_
 M5b 增加 `ThinkingOff::ThinkingType` 一个变体，仅在显式 Off 命中配置时编码
 `thinking.type=disabled`，省略顶层 effort。正档位所需的方言参数留给 M6 试点。
 
+### 3.1 rig 支持边界（rig-core 0.47.2 源码核对，2026-12-04）
+
+方案对 rig 的依赖分三档；**首版（M5a/M5b）只建在第 ① 档上**。
+
+| 档 | rig 提供什么 | 0.47.2 现状 | 本方案如何使用 |
+|---|---|---|---|
+| **① 原始 body 透传** | `CompletionRequest.additional_params` 经 `deep_merge` 进最终 body（`completion/options/merge.rs:865`）；openai 方言不校验未知键 | ✅ 稳定 | **`thinking_off` 的全部编码都在这一档**：`chat_template_kwargs` / `thinking:{type:disabled}` 都是往 `additional_params` 写一个键，rig 原样发出。Qwen4 真机抓包已验证：模板开关到达、无 `reasoning_effort`、`max_tokens` 未改名 |
+| **② 按方言的类型化映射** | `Reasoning::Off` → 厂商写法，由 `Dialect` 决定：DeepSeek `thinking.disabled`（`openai/options.rs:703`）、MiMo `thinking.disabled`（`:1222`）、Z.AI、MiniMax M3 同形 | ✅ 存在，但**只在选中该方言时生效** | 我们走 openai 方言 + 自定义 base_url，**不触发**这层。切方言的代价：该方言的 OptionMap 会把每条 chat 都发的 `parallel_tool_calls` / `store` / `prompt_cache_key` 判为 `Unsupported`（需 `OnUnsupported::Ignore` 静默跳过，违反 fork 不静默丢弃原则）；绑定 `ModelFacts` 会触发 `OutputCapRename` 把 `max_tokens` 改成 `max_completion_tokens`（`client.rs:370-386` 记录过）。**留给 M6 独立试点**，且 codex 限定"独立选一条已验证路由" |
+| **③ rig 目录 / `ModelFacts` 推断** | 用 `ReasoningSupport::can_disable` 判 Off 是否合法 | ⚠️ 对自建模型无目录行；绑 facts 即触发改名 | **不用于自建模型**。方案里的"目录 toggle"只作为我们自己三轴解析（`resolve_can_disable`）的输入，不交给 rig 裁决 |
+
+**对 Qwen4-35b-a3b 的具体结论**：rig 目录无此行（`models.json` 里 qwen4 仅 `qwen4-max`，且是 OpenCode 托管词表）；rig 没有任何 chat 方言会编码 `chat_template_kwargs`（`grep providers/` 仅出现在 llamacpp/together 的 extension 字段）；`can_disable()` 对它返回 `None`。因此 **Qwen4 的关闭完全是 harness 自己的逻辑，rig 只是管道**——这也是内置窄表必须按端点三元组匹配的原因：rig 目录描述的是托管端点，对自建部署没有话语权。
+
+**rig 0.47.0 → 0.47.2 对本方案的影响**：无。三档接口（`additional_params` 合并、`Dialect::with_key` / `OpenAIConfig::with_dialect`、`ModelFacts`）均未变动——0.47.0→0.47.1 只刷目录 + 两个测试文件，0.47.1→0.47.2 rig-core 源码 `diff -r` 一致。目录快照刷新脚本已改为按 `Cargo.lock` 选 rig 版本。
+
 ## 4. ACP 与会话状态
 
 移除 `verifiedThinkingOff` 按精确模型名自动推导的路径。ACP 的模型选择、档位选择、快捷
