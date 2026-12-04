@@ -1247,9 +1247,6 @@ pub struct Config {
     /// Fork (nuwax-codex): when `false`, MCP tools are advertised directly in
     /// the initial tool list instead of being deferred behind `tool_search`.
     pub tool_search_enabled: bool,
-    /// 用户显式设置的 `[tools] tool_search`。下游需要区分「默认 true」与
-    /// 「用户要求开启」，只传布尔会让 `NUWAX_TOOL_SEARCH=true` 静默无效。
-    pub tool_search_explicit: Option<bool>,
 
     /// Policy for collecting and validating tool runtimes.
     pub tool_registry: ToolRegistryConfig,
@@ -1907,7 +1904,7 @@ impl Config {
             model_auto_compact_token_limit: self.model_auto_compact_token_limit,
             model_auto_compact_ratio: self.model_auto_compact_ratio,
             tool_output_token_limit: self.tool_output_token_limit,
-            tool_search_enabled: self.tool_search_explicit,
+            tool_search_enabled: (!self.tool_search_enabled).then_some(false),
             // 输出上限决定「一次能吐多少」：小上限的模型写大文件会被服务端截断，
             // 需要额外的分块提示（见 models-manager/prompt-large-files.md）。
             max_output_tokens: self.model_provider.max_output_tokens,
@@ -4284,10 +4281,6 @@ impl Config {
             resolve_experimental_request_user_input_enabled(&cfg);
         let update_plan_enabled = resolve_update_plan_enabled(&cfg);
         let tool_search_enabled = resolve_tool_search_enabled(&cfg);
-        let tool_search_explicit = cfg
-            .tools
-            .as_ref()
-            .and_then(|tools| tools.tool_search);
         let tool_registry = ToolRegistryConfig {
             error_on_tool_collisions: cfg
                 .features
@@ -5085,7 +5078,6 @@ impl Config {
             web_search_config,
             experimental_request_user_input_enabled,
             tool_search_enabled,
-            tool_search_explicit,
             update_plan_enabled,
             tool_registry,
             code_mode,

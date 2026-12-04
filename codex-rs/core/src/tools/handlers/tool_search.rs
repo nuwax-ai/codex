@@ -220,10 +220,7 @@ impl ToolSearchHandler {
 
         let args = match payload {
             ToolPayload::ToolSearch { arguments } => arguments,
-            // chat 协议没有 hosted 通道，tool_search 以普通 function 发送；模型
-            // 调回来的 payload 是 Function 而不是 ToolSearch，这里一并接受。
-            // `nested` 只用于后续的 code-mode 排名策略，不该拦 payload 类型。
-            ToolPayload::Function { arguments } => super::parse_arguments(&arguments)?,
+            ToolPayload::Function { arguments } if nested => super::parse_arguments(&arguments)?,
             _ => {
                 return Err(FunctionCallError::Fatal(format!(
                     "{TOOL_SEARCH_TOOL_NAME} handler received unsupported payload"

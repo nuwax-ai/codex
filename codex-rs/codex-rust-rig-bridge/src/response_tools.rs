@@ -159,33 +159,16 @@ impl PendingTools {
             // `RespondToModel` error the model can act on, which is strictly
             // better than discarding the turn.
             let arguments = unparsed_arguments.unwrap_or(arguments);
-            // `tool_search` 在 chat 协议上按普通 function 声明发出，模型回传的也是
-            // function call；但它的执行链路只认 `ToolSearchCall`（payload → 专用
-            // handler → `ToolSearchOutput`）。在入口归一化，后续才不会出现 orphan。
-            let mut item = if call.function.name.as_ref() == "tool_search" {
-                ResponseItem::ToolSearchCall {
-                    encrypted_content: None,
-                    id: Some(ResponseItemId::from_server(id.clone())),
-                    call_id: Some(call_id.clone()),
-                    status: None,
-                    execution: "client".to_string(),
-                    arguments: serde_json::from_str(&arguments).unwrap_or_else(|_| {
-                        serde_json::json!({ "query": arguments })
-                    }),
-                    internal_chat_message_metadata_passthrough: None,
-                }
-            } else {
-                ResponseItem::FunctionCall {
-                    id: Some(ResponseItemId::from_server(id.clone())),
-                    status: None,
-                    call_id: call_id.clone(),
-                    name: call.function.name.to_string(),
-                    namespace: None,
-                    arguments: String::new(),
-                    encrypted_function_args: None,
-                    internal_chat_message_metadata_passthrough: None,
-                    encrypted_content: None,
-                }
+            let mut item = ResponseItem::FunctionCall {
+                id: Some(ResponseItemId::from_server(id.clone())),
+                status: None,
+                call_id: call_id.clone(),
+                name: call.function.name.to_string(),
+                namespace: None,
+                arguments: String::new(),
+                encrypted_function_args: None,
+                internal_chat_message_metadata_passthrough: None,
+                encrypted_content: None,
             };
             let added = item.clone();
             if let ResponseItem::FunctionCall {
