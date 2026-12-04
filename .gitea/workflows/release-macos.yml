@@ -1,0 +1,709 @@
+name: release-gitea-macos-only
+
+# Gitea-side port of .github/workflows/release.yml. The GitHub workflow is
+# untouched and stays the official release path until this one is proven.
+#
+# Design constraints found by running it on the real host (2026-11-06):
+#   * Jobs run in HOST mode (runs-on: linux-host / macos-host / windows-host).
+#     Container jobs cannot see the host artifact directory, cannot resolve the
+#     instance by its compose service name, and this network blocks github.com
+#     inside containers, so `uses: actions/checkout` and `upload-artifact` are
+#     unusable. Host mode makes artifacts, caches and pre-seeded archives plain
+#     host paths.
+#   * No GitHub actions at all: checkout is `git clone` against the instance,
+#     Zig is downloaded by shell, artifacts are copied to $CI_ARTIFACTS_DIR.
+#   * Rust toolchain, Zig and the cargo mirror are pre-installed on the host by
+#     scripts/gitea-ci/install-host-runner.sh; each job only puts them on PATH.
+#   * rusty_v8 archives come from a host directory (GitHub Releases is
+#     unreachable from this network); see scripts/gitea-ci/README.md.
+#
+# Trigger with a tag: git tag v0.18.30 && git push origin v0.18.30
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Tag to build (e.g. v0.18.29); defaults to the pushed tag"
+        required: false
+
+# libgit2 (cargo's default git transport) cannot update the v8 git dependency on
+# this network and overflows Windows' MAX_PATH; the git CLI can (with
+# core.longpaths + LongPathsEnabled, see gitea-ops/bootstrap/windows-runner.md).
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-host
+            target: aarch64-apple-darwin
+            ext: ""
+          - runner: macos-host
+            target: x86_64-apple-darwin
+            ext: ""
+          # aarch64-pc-windows-msvc is DISABLED here on purpose (2026-11-11).
+          #
+          # GitHub does not cross-compile this target either: release.yml runs it
+          # on `windows-11-arm`, a native ARM64 runner with its own cl.exe. Our
+          # windows-host is x64, so the target needs the VS ARM64 toolset
+          # (VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe) — which is not
+          # installed. The 2026-11-06 run failed with "fatal error: 'assert.h'
+          # file not found" because cc-rs fell back to PATH clang with no MSVC
+          # include paths (scripts/gitea-ci/win-build.cmd now refuses that
+          # fallback and names the missing component instead).
+          #
+          # Re-enable by installing the component and uncommenting:
+          #   VS Installer -> Build Tools 2022 -> Individual components ->
+          #   "MSVC v143 - VS 2022 C++ ARM64 build tools (latest)"
+          # - runner: windows-host
+          #   target: aarch64-pc-windows-msvc
+          #   ext: ".exe"
+    runs-on: ${{ matrix.runner }}
+    steps:
+      # Gitea does not expose `needs.<job>.outputs` here (it evaluated to an
+      # empty string and the checkout got `--branch ""`), so every job derives
+      # the version from the tag that triggered it.
+      - name: Resolve version
+        shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="${REQUESTED_TAG:-${GITHUB_REF_NAME}}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a stable tag: $tag" >&2; exit 1; }
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "VERSION=${tag#v}" >> "$GITHUB_ENV"
+
+      # No actions/checkout: job containers have no GitHub access on this
+      # network, and host mode makes a plain clone the simplest option.
+      - name: Check out the tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # A runner that cannot reach the instance on the configured address
+          # (this Windows box is on another subnet) may set CI_GITEA_BASE.
+          server="${CI_GITEA_BASE:-${GITHUB_SERVER_URL%/}}"
+          host="${server#http://}"; host="${host#https://}"
+          auth=""; [ -n "${GH_TOKEN:-}" ] && auth="oauth2:${GH_TOKEN}@"
+          url="http://${auth}${host}/${GITHUB_REPOSITORY}.git"
+          rm -rf ./* ./.git 2>/dev/null || true
+          if git clone --depth 1 --branch "${TAG}" "${url}" . 2>/tmp/clone.err; then
+            echo "checked out ${TAG} with git"
+          else
+            # macOS runners refuse the git connection even though curl to the
+            # very same instance answers 200 (Local Network privacy applies per
+            # binary). The archive API is the way in.
+            echo "git clone failed, falling back to the archive API:"
+            sed -n '1,4p' /tmp/clone.err
+            curl -fsSL -H "Authorization: token ${GH_TOKEN}" \
+              "${server}/api/v1/repos/${GITHUB_REPOSITORY}/archive/${TAG}.tar.gz" \
+              | tar -xz --strip-components=1
+            echo "checked out ${TAG} from the API archive"
+          fi
+
+      # Host-mode runners keep their state on a big disk, but the layout
+      # differs per OS (the Linux box has /data/nvme*, the Macs use $HOME).
+      - name: Resolve CI paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          # `uname -s` rather than runner.os: Gitea's runner.os does not match
+          # the GitHub casing here, and a wrong match silently picked the macOS
+          # layout on the Linux box.
+          case "$(uname -s)" in
+            Linux)
+              # Each Linux runner exports where its disks are (the box that
+              # hosts Gitea uses /data/nvme*; the others use /srv/ci).
+              root="${CI_DATA_ROOT:-/data/nvme1/gitea-ci}"
+              cache="${CI_CACHE_ROOT:-/data/nvme0/ci-cache}"
+              cargo_home="${CI_CARGO_HOME:-$root/toolchain/cargo}"
+              rustup_home="${CI_RUSTUP_HOME:-$root/toolchain/rustup}"
+              zig_dir="${CI_ZIG_DIR:-$root/toolchain/zig}"
+              ;;
+            Darwin)
+              root="$HOME/ci"; cache="$HOME/ci-cache"
+              cargo_home="$HOME/ci-toolchain/cargo"; rustup_home="$HOME/ci-toolchain/rustup"
+              zig_dir="$HOME/ci-toolchain/zig"
+              ;;
+            MINGW*|MSYS*|CYGWIN*)
+              root="C:/ci"; cache="C:/ci/cache"
+              cargo_home="$HOME/.cargo"; rustup_home="$HOME/.rustup"
+              zig_dir="$root/toolchain/zig"
+              ;;
+            *)
+              root="$HOME/ci"; cache="$HOME/ci-cache"
+              cargo_home="$HOME/ci-toolchain/cargo"; rustup_home="$HOME/ci-toolchain/rustup"
+              zig_dir="$HOME/ci-toolchain/zig"
+              ;;
+          esac
+          mkdir -p "$root/artifacts" "$cache/rusty_v8"
+          {
+            echo "CI_DATA_ROOT=$root"
+            echo "CI_CACHE_ROOT=$cache"
+            echo "CARGO_HOME=$cargo_home"
+            echo "RUSTUP_HOME=$rustup_home"
+            echo "CI_ZIG_DIR=$zig_dir"
+            echo "CARGO_TARGET_DIR=$cache/target/${{ matrix.target }}"
+            echo "ARTIFACTS_DIR=$root/artifacts"
+            # Size cargo's parallelism from this host's RAM.
+            #
+            # History: a 2026-11-12 incident (three jobs each building with full
+            # -j) took the 62 GB host to 72 GB, filled swap and left sshd unable
+            # to answer, so the rule was "30 GB per parallel unit, cap 3". That
+            # was far too conservative: measured rustc resident memory is ~1.5-3
+            # GB for the bulk of a build (10 GB only at the biggest link peaks),
+            # and the single-unit hosts were compiling for 1.5-2 hours.
+            #
+            # Current rule (2026-11-19): budget 6 GB per parallel rustc, cap 4,
+            # and prefer `MemAvailable` on Linux so a host that also serves gitea
+            # and containers is not over-committed (the 31 GB runner has ~15 GB
+            # used by other services):
+            #   62 GB host (idle)  -> 4 units per job, 2 jobs = ~48 GB peak budget
+            #   31 GB host         -> 2 units per job, 2 jobs = ~24 GB peak budget
+            #   16 GB mac mini     -> 2 units per job (one job at a time)
+            #   34 GB windows host -> 4 units per job
+            # Override per runner with CI_CARGO_JOBS.
+            #
+            # Memory size has to be read per OS: /proc/meminfo only exists on
+            # Linux, and `awk: can't open file /proc/meminfo` failed the whole
+            # macOS job under `set -e` (2026-11-13, task 293).
+            case "$(uname -s)" in
+              Linux)
+                # MemAvailable, not MemTotal: the CI host also serves gitea and
+                # its containers, which can hold half of a 31 GB box.
+                mem_gb=$(awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo)
+                [ "${mem_gb:-0}" -lt 1 ] && mem_gb=$(awk '/MemTotal/ {printf "%d", $2/1048576}' /proc/meminfo)
+                ;;
+              Darwin) mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 )) ;;
+              MINGW*|MSYS*|CYGWIN*)
+                # Git Bash on windows-host: ask the OS instead of guessing.
+                # Four concurrent codex rustc runs (~10 GB each) hard-hung the
+                # 34 GB box on 2026-11-13, so this number must be real.
+                mem_gb=$(powershell -NoProfile -Command \
+                  "[int][math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)" 2>/dev/null)
+                case "$mem_gb" in ''|*[!0-9]*) mem_gb=16 ;; esac
+                ;;
+              *) mem_gb=16 ;;
+            esac
+            jobs=$(( mem_gb / 6 ))
+            [ "$jobs" -lt 1 ] && jobs=1
+            [ "$jobs" -gt 4 ] && jobs=4
+            echo "CARGO_BUILD_JOBS=${CI_CARGO_JOBS:-$jobs}"
+          } >> "$GITHUB_ENV"
+
+      - name: Put the host toolchain on PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -d "${CARGO_HOME}/bin" ] || {
+            echo "missing ${CARGO_HOME}/bin (run scripts/gitea-ci/install-host-runner.sh)" >&2
+            exit 1
+          }
+          # A runner without the vendored-source config silently falls back to
+          # whatever registry mirror its ~/.cargo points at, and the job then
+          # dies 40 minutes later on `unable to update registry crates-io /
+          # transfer too slow` (observed on the second Linux runner, 2026-11-06).
+          # Fail fast and name the fix instead.
+          if [ "$(uname -s)" = "Linux" ]; then
+            if ! grep -qs "vendored-sources" "${CARGO_HOME}/config.toml" 2>/dev/null \
+               && ! grep -qs "vendored-sources" "$HOME/.cargo/config.toml" 2>/dev/null; then
+              echo "no vendored-source cargo config on this runner: crates would be" >&2
+              echo "fetched from the network and the job would die on a slow mirror." >&2
+              echo "fix: bash scripts/gitea-ci/vendor-deps.sh --install <vendor-dir> \\" >&2
+              echo "        --cargo-home \"${CARGO_HOME}\"" >&2
+              exit 1
+            fi
+            # Fork (2026-11-24): "a vendor config exists" is not "the vendor dir
+            # matches Cargo.lock". After the rig 0.46 -> 0.47 bump this config
+            # was still present and the grep above still passed; the three
+            # Linux jobs then failed ~40 minutes in with "failed to select a
+            # version for the requirement rig-core = "=0.47"". Resolve the
+            # lockfile against the vendor dir instead: offline, seconds, and it
+            # names the crate that is missing or at the wrong version.
+            vendor_dir="$(sed -n 's/^directory *= *"\(.*\)"$/\1/p' "${CARGO_HOME}/config.toml" | head -1)"
+            if [ -z "${vendor_dir}" ] || [ ! -d "${vendor_dir}" ]; then
+              echo "cannot locate the vendor dir behind ${CARGO_HOME}/config.toml" >&2
+              exit 1
+            fi
+            if ! bash "${GITHUB_WORKSPACE}/scripts/gitea-ci/sync-vendor.sh" \
+                   --repo "${GITHUB_WORKSPACE}/codex-rs" --vendor "${vendor_dir}" --check; then
+              echo "" >&2
+              echo "the vendor dir is stale for this Cargo.lock (see the cargo error above)." >&2
+              echo "It cannot be refreshed on this runner: cargo vendor opens a git db per" >&2
+              echo "git dependency (rusty_v8 pulls ~20 submodules). Fix it from a host whose" >&2
+              echo "cargo cache holds the pinned git checkouts, then rsync the dir here:" >&2
+              echo "  bash scripts/gitea-ci/sync-vendor.sh --repo codex-rs --vendor <vendor-dir> \\" >&2
+              echo "       --cargo-home <cargo-home> --toolchain <toolchain>" >&2
+              exit 1
+            fi
+          fi
+          echo "${CARGO_HOME}/bin" >> "$GITHUB_PATH"
+          # Zig is only needed for the musl targets, which only the Linux host
+          # builds; on macOS/Windows the directory simply does not exist.
+          if [ -d "${CI_ZIG_DIR}" ]; then
+            echo "${CI_ZIG_DIR}" >> "$GITHUB_PATH"
+          fi
+          # aarch64 musl is cross-compiled on an x86 host: the musl tools script
+          # prefers <arch>-linux-musl-gcc over the host musl-gcc.
+          if [ -d "${CI_DATA_ROOT}/tools/aarch64-linux-musl-cross/bin" ]; then
+            echo "${CI_DATA_ROOT}/tools/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Runner inventory
+        shell: bash
+        run: bash scripts/gitea-ci/runner-inventory.sh
+
+      - name: Rust target
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target list --installed | grep -qx "${{ matrix.target }}" ||
+            rustup target add --toolchain "$(rustc --version | awk '{print $2}')" "${{ matrix.target }}"
+          rustc --version
+
+      - name: Linux build dependencies
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v pkg-config >/dev/null || { echo "pkg-config is required (apt-get install pkg-config libcap-dev)" >&2; exit 1; }
+
+      - name: Windows long paths
+        if: ${{ contains(matrix.target, 'windows') }}
+        shell: bash
+        run: git config --global core.longpaths true
+
+      - name: musl build tools
+        if: ${{ contains(matrix.target, 'unknown-linux-musl') }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          # github.com is not reachable from these hosts; the tarball is mirrored
+          # in the same bucket the archives go to (the script still verifies the
+          # pinned sha256).
+          OPENSSL_SOURCE_URL: https://s3.nuwax.com:9443/nuwax-packages/ci-gitea/deps/openssl-3.6.4.tar.gz
+        run: |
+          set -euo pipefail
+          zig version
+          # Several jobs share one host here, and two apt-get runs at once die on
+          # the dpkg lock. Serialize the package installation per machine.
+          flock /tmp/codex-musl-tools.lock \
+            bash "${GITHUB_WORKSPACE}/.github/scripts/install-musl-build-tools.sh"
+
+      - name: Configure rusty_v8 from the host archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # Pre-seeded by scripts/gitea-ci/fetch-rusty-v8.sh: GitHub Releases is
+          # not reachable from this network.
+          base="${CI_CACHE_ROOT}/rusty_v8/${TARGET}"
+          [ -d "$base" ] || { echo "missing ${base}; run scripts/gitea-ci/fetch-rusty-v8.sh --target ${TARGET}" >&2; exit 1; }
+          archive="$(find "$base" -maxdepth 1 \( -name '*.a.gz' -o -name '*.lib.gz' \) | head -1)"
+          binding="$(find "$base" -maxdepth 1 -name 'src_binding_*.rs' | head -1)"
+          [ -n "$archive" ] && [ -n "$binding" ] || { echo "incomplete V8 pair in ${base}" >&2; exit 1; }
+          echo "RUSTY_V8_ARCHIVE=${archive}" >> "$GITHUB_ENV"
+          echo "RUSTY_V8_SRC_BINDING_PATH=${binding}" >> "$GITHUB_ENV"
+
+      - name: Build bwrap and export digest
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${GITHUB_WORKSPACE}/codex-rs"
+          cargo build --target ${{ matrix.target }} --release --bin bwrap
+          digest="$(sha256sum "${CARGO_TARGET_DIR}/${{ matrix.target }}/release/bwrap" | awk '{print $1}')"
+          echo "CODEX_BWRAP_SHA256=${digest}" >> "$GITHUB_ENV"
+
+      - name: Stamp release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${GITHUB_WORKSPACE}/codex-rs"
+          sed -i.bak -E 's/^version = "0\.0\.0"$/version = "'"${VERSION}"'"/' Cargo.toml
+          rm -f Cargo.toml.bak
+
+      - name: Build main binary and Code Mode host
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            *windows*)
+              # Needs the VS developer environment for the C dependencies.
+              cmd //c "scripts\\gitea-ci\\win-build.cmd" "${{ matrix.target }}" \
+                --release -p codex-cli --bin codex \
+                -p codex-code-mode-host --bin codex-code-mode-host
+              ;;
+            *)
+              cd "${GITHUB_WORKSPACE}/codex-rs"
+              # Fork (2026-11-12): keep the musl linker's memory down. The
+              # musl-cross toolchain ships GNU ld 2.37, which cached every input
+              # symbol table while linking this binary: `aarch64-unknown-linux-musl`
+              # died with "final link failed: memory exhausted" on a 62 GB host
+              # that still had 43 GB free either side of the spike.
+              # `--no-keep-memory` re-reads them instead of holding them, and
+              # `--reduce-memory-overheads` trades a little link time for a much
+              # smaller working set. (Switching to lld is not an option: this gcc
+              # driver finds ld only inside its own toolchain, so `-fuse-ld=lld`
+              # reports "cannot find 'ld'" and `-B/usr/bin` picks up the host `as`.)
+              case "${{ matrix.target }}" in
+                *unknown-linux-musl)
+                  export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,--no-keep-memory -C link-arg=-Wl,--reduce-memory-overheads"
+                  ;;
+              esac
+              cargo build --target ${{ matrix.target }} --release \
+                -p codex-cli --bin codex \
+                -p codex-code-mode-host --bin codex-code-mode-host
+              ;;
+          esac
+
+      - name: Build Windows sandbox helpers
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            *windows*)
+              cmd //c "scripts\\gitea-ci\\win-build.cmd" "${{ matrix.target }}" \
+                --release -p codex-windows-sandbox \
+                --bin codex-windows-sandbox-setup --bin codex-command-runner
+              ;;
+            *) echo "not a Windows target"; ;;
+          esac
+
+      - name: Strip
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            *windows*) echo "no strip for ${{ matrix.target }}"; exit 0 ;;
+          esac
+          for name in codex codex-code-mode-host; do
+            bin="${CARGO_TARGET_DIR}/${{ matrix.target }}/release/${name}"
+            if [ "${{ runner.os }}" = "Linux" ]; then strip "$bin"; else strip -x "$bin"; fi
+          done
+
+      - name: Package archive
+        shell: bash
+        # No env mapping on purpose: CI_HTTP_PROXY comes from the runner's own
+        # environment, so each host is configured once (systemd / user env)
+        # instead of every workflow hardcoding an office proxy address.
+        run: |
+          set -euo pipefail
+          if [ -n "${CI_HTTP_PROXY:-}" ]; then
+            export https_proxy="${CI_HTTP_PROXY}" http_proxy="${CI_HTTP_PROXY}"
+            export no_proxy="localhost,127.0.0.1,192.168.0.0/16,10.0.0.0/8,.local"
+            echo "fetching bundled tools through ${CI_HTTP_PROXY}"
+          fi
+          mkdir -p "${ARTIFACTS_DIR}"
+          python3 "${GITHUB_WORKSPACE}/.github/scripts/package_nuwax_release.py" \
+            --build-dir "${CARGO_TARGET_DIR}/${{ matrix.target }}/release" \
+            --output-dir "${ARTIFACTS_DIR}" \
+            --version "${VERSION}" \
+            --target "${{ matrix.target }}" \
+            --github-output "${GITHUB_OUTPUT}" \
+            --replace-existing
+          ls -la "${ARTIFACTS_DIR}"
+
+      # Each runner publishes its own archive so the artifacts are reachable
+      # from anywhere, instead of living on whichever machine built them.
+      - name: Upload the archive
+        shell: bash
+        env:
+          S3_BASE: https://s3.nuwax.com:9443/nuwax-packages
+          S3_AK: ${{ secrets.NUWAX_UPLOAD_ACCESS_KEY }}
+          S3_SK: ${{ secrets.NUWAX_UPLOAD_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${S3_AK:-}" ] || [ -z "${S3_SK:-}" ]; then
+            echo "no S3 credentials configured; keeping the archive local"
+            exit 0
+          fi
+          tool="$(command -v nuwax-upload || true)"
+          if [ -z "${tool}" ]; then
+            for candidate in "${CI_DATA_ROOT}/bin/nuwax-upload" \
+                             "${CI_DATA_ROOT}/bin/npm-global/bin/nuwax-upload" \
+                             "${CI_DATA_ROOT}/bin/npm-global/nuwax-upload.cmd" \
+                             "$HOME/ci/bin/nuwax-upload" \
+                             "$HOME/.npm-global/bin/nuwax-upload" \
+                             "$HOME/AppData/Roaming/npm/nuwax-upload.cmd"; do
+              [ -x "${candidate}" ] && tool="${candidate}" && break
+            done
+          fi
+          if [ -z "${tool}" ] && command -v npm >/dev/null 2>&1; then
+            prefix="${CI_DATA_ROOT}/bin/npm-global"
+            mkdir -p "${prefix}"
+            npm install -g --prefix "${prefix}" nuwax-upload \
+              --registry=https://registry.npmmirror.com >/dev/null 2>&1 || true
+            for candidate in "${prefix}/bin/nuwax-upload" "${prefix}/nuwax-upload.cmd"; do
+              [ -x "${candidate}" ] && tool="${candidate}" && break
+            done
+          fi
+          [ -n "${tool}" ] || { echo "nuwax-upload is not installed on this runner" >&2; exit 1; }
+          archive="$(ls "${ARTIFACTS_DIR}"/nuwax-codex-"${VERSION}"-"${{ matrix.target }}".* | head -1)"
+          # A host runs several jobs against the same ARTIFACTS_DIR, so the
+          # entry must not live there: it would be overwritten by a sibling job.
+          entry="$(mktemp -d)/entry.json"
+          python3 "${GITHUB_WORKSPACE}/scripts/gitea-ci/release-manifest.py" entry \
+            --archive "${archive}" \
+            --version "${VERSION}" \
+            --target "${{ matrix.target }}" \
+            --base-url "${S3_BASE}/ci-gitea/${VERSION}/${{ matrix.target }}" \
+            --out "${entry}"
+          "${tool}" --access-key "${S3_AK}" --secret-key "${S3_SK}" \
+            --prefix "ci-gitea/${VERSION}/${{ matrix.target }}" \
+            "${archive}" "${entry}"
+
+      # Second destination for the same file: npm's postinstall downloads from
+      # Aliyun OSS keyed by version+target, so the publish job must not depend on
+      # which host happened to build the archive. Layout matches
+      # npm/bin/runtime.js: nuwax-codex/v<version>/nuwax-codex-<version>-<target>.<ext>
+      - name: Upload the archive to Aliyun OSS
+        shell: bash
+        env:
+          OSS_AK: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_SK: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OSS_AK:-}" ] || [ -z "${OSS_SK:-}" ]; then
+            echo "no OSS credentials configured; npm publishing stays unavailable" >&2
+            exit 1
+          fi
+          tool="$(command -v nuwax-ossutil || true)"
+          if [ -z "${tool}" ]; then
+            for candidate in "${CI_DATA_ROOT}/bin/npm-global/bin/nuwax-ossutil" \
+                             "${CI_DATA_ROOT}/bin/npm-global/nuwax-ossutil.cmd" \
+                             "$HOME/.npm-global/bin/nuwax-ossutil" \
+                             "$HOME/AppData/Roaming/npm/nuwax-ossutil.cmd"; do
+              [ -x "${candidate}" ] && tool="${candidate}" && break
+            done
+          fi
+          if [ -z "${tool}" ]; then
+            # Runners whose npm prefix is /usr/local cannot install globally
+            # without sudo, so bootstrap into a private prefix instead.
+            prefix="${CI_DATA_ROOT}/bin/npm-global"
+            mkdir -p "${prefix}"
+            npm install -g --prefix "${prefix}" nuwax-ossutil \
+              --registry=https://registry.npmmirror.com >/dev/null 2>&1 || true
+            tool="$(command -v nuwax-ossutil || true)"
+            if [ -z "${tool}" ] && [ -x "${prefix}/bin/nuwax-ossutil" ]; then
+              tool="${prefix}/bin/nuwax-ossutil"
+            fi
+            if [ -z "${tool}" ] && [ -x "${prefix}/nuwax-ossutil.cmd" ]; then
+              tool="${prefix}/nuwax-ossutil.cmd"
+            fi
+          fi
+          [ -n "${tool}" ] || { echo "nuwax-ossutil is not installed on this runner" >&2; exit 1; }
+          archive="$(ls "${ARTIFACTS_DIR}"/nuwax-codex-"${VERSION}"-"${{ matrix.target }}".* | head -1)"
+          "${tool}" config --endpoint oss-rg-china-mainland.aliyuncs.com \
+            --key-id "${OSS_AK}" --key-secret "${OSS_SK}" --bucket nuwa-packages
+          "${tool}" upload -r "nuwax-codex/${TAG}" "${archive}"
+          echo "oss://nuwa-packages/nuwax-codex/${TAG}/$(basename "${archive}")"
+
+  # Publishing (OSS upload + npm publish) stays manual until the archives above
+  # are verified: this pipeline is new, and a half-built release must not reach
+  # a registry. See .github/workflows/release.yml for the OSS layout.
+  verify-artifacts:
+    name: verify artifacts
+    needs: [build]
+    runs-on: linux-host
+    env:
+      S3_BASE: https://s3.nuwax.com:9443/nuwax-packages
+      REQUESTED_TAG: ${{ inputs.tag_name }}
+    steps:
+      # The manifest is assembled by the helper script in the repository.
+      - name: Check out the tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${REQUESTED_TAG:-${GITHUB_REF_NAME}}"
+          server="${CI_GITEA_BASE:-${GITHUB_SERVER_URL%/}}"
+          host="${server#http://}"; host="${host#https://}"
+          auth=""; [ -n "${GH_TOKEN:-}" ] && auth="oauth2:${GH_TOKEN}@"
+          rm -rf ./* ./.git 2>/dev/null || true
+          git clone --depth 1 --branch "${tag}" "http://${auth}${host}/${GITHUB_REPOSITORY}.git" .
+
+      - name: Verify the archives and publish manifest.json
+        shell: bash
+        env:
+          S3_AK: ${{ secrets.NUWAX_UPLOAD_ACCESS_KEY }}
+          S3_SK: ${{ secrets.NUWAX_UPLOAD_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          tag="${REQUESTED_TAG:-${GITHUB_REF_NAME}}"
+          version="${tag#v}"
+          # aarch64-pc-windows-msvc is absent until the VS ARM64 toolset is
+          # installed on windows-host (see the matrix comment); GitHub is the
+          # only builder of that target today.
+          targets=(aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu \
+                   x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+                   x86_64-pc-windows-msvc)
+          entries="$(mktemp -d)"
+          found=0
+          for t in "${targets[@]}"; do
+            ext=tar.gz; case "$t" in *windows*) ext=zip ;; esac
+            url="${S3_BASE}/ci-gitea/${version}/${t}/nuwax-codex-${version}-${t}.${ext}"
+            code="$(curl -s -o /dev/null -w '%{http_code}' -I --max-time 30 "$url" || echo 000)"
+            echo "$t -> HTTP $code"
+            if [ "$code" = "200" ]; then
+              found=$((found + 1))
+              curl -fsS --max-time 30 "${S3_BASE}/ci-gitea/${version}/${t}/entry.json" \
+                -o "${entries}/${t}.json"
+            fi
+          done
+          echo "archives reachable: ${found}/${#targets[@]}"
+          [ "${found}" -ge "${#targets[@]}" ] || {
+            echo "expected all ${#targets[@]} platform archives on S3" >&2
+            exit 1
+          }
+
+          python3 scripts/gitea-ci/release-manifest.py assemble \
+            --entries "${entries}" \
+            --version "${version}" \
+            --tag "${tag}" \
+            --base-url "${S3_BASE}/ci-gitea/${version}" \
+            --repository "${GITHUB_REPOSITORY:-}" \
+            --commit "${GITHUB_SHA:-}" \
+            --out "${entries}/manifest.json"
+
+          if [ -z "${S3_AK:-}" ] || [ -z "${S3_SK:-}" ]; then
+            echo "no S3 credentials configured; manifest left at ${entries}/manifest.json"
+            exit 0
+          fi
+          tool="$(command -v nuwax-upload || true)"
+          if [ -z "${tool}" ]; then
+            for candidate in /data/nvme1/gitea-ci/bin/nuwax-upload \
+                             "${HOME}/ci/data/bin/nuwax-upload" \
+                             "${HOME}/.npm-global/bin/nuwax-upload"; do
+              [ -x "${candidate}" ] && tool="${candidate}" && break
+            done
+          fi
+          [ -n "${tool}" ] || { echo "nuwax-upload is not installed on this runner" >&2; exit 1; }
+          "${tool}" --access-key "${S3_AK}" --secret-key "${S3_SK}" \
+            --prefix "ci-gitea/${version}" "${entries}/manifest.json"
+          echo "manifest: ${S3_BASE}/ci-gitea/${version}/manifest.json"
+
+  # Publishes the npm package (Gitea is the preferred path; see FORK.md §8).
+  # Runs only after every build job succeeded and the S3 manifest verified, so a
+  # half-built release never reaches the registry — npm rejects a same-version
+  # republish, which would make the version permanently broken.
+  publish-npm:
+    name: publish npm
+    needs: [build, verify-artifacts]
+    runs-on: linux-host
+    env:
+      REQUESTED_TAG: ${{ inputs.tag_name }}
+      OSS_BASE: https://nuwa-packages.oss-rg-china-mainland.aliyuncs.com/nuwax-codex
+    steps:
+      - name: Resolve version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${REQUESTED_TAG:-${GITHUB_REF_NAME}}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a stable tag: $tag" >&2; exit 1; }
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "VERSION=${tag#v}" >> "$GITHUB_ENV"
+
+      - name: Check out the tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          server="${CI_GITEA_BASE:-${GITHUB_SERVER_URL%/}}"
+          host="${server#http://}"; host="${host#https://}"
+          auth=""; [ -n "${GH_TOKEN:-}" ] && auth="oauth2:${GH_TOKEN}@"
+          rm -rf ./* ./.git 2>/dev/null || true
+          if git clone --depth 1 --branch "${TAG}" "http://${auth}${host}/${GITHUB_REPOSITORY}.git" .; then
+            echo "checked out ${TAG} with git"
+          else
+            curl -fsSL -H "Authorization: token ${GH_TOKEN}" \
+              "${server}/api/v1/repos/${GITHUB_REPOSITORY}/archive/${TAG}.tar.gz" \
+              | tar -xz --strip-components=1
+            echo "checked out ${TAG} from the API archive"
+          fi
+
+      # Every asset must already be downloadable: publishing first creates a
+      # window where installs 404, and a failed upload afterwards cannot be fixed
+      # by re-running (npm refuses a second publish of the same version).
+      - name: Verify the archives on the CDN
+        shell: bash
+        run: |
+          set -euo pipefail
+          targets=(aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu \
+                   x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+                   x86_64-pc-windows-msvc)
+          found=0
+          for t in "${targets[@]}"; do
+            ext=tar.gz; case "$t" in *windows*) ext=zip ;; esac
+            url="${OSS_BASE}/${TAG}/nuwax-codex-${VERSION}-${t}.${ext}"
+            code="$(curl -s -o /dev/null -w '%{http_code}' -I --max-time 60 "$url" || echo 000)"
+            echo "$t -> HTTP $code"
+            [ "$code" = "200" ] && found=$((found + 1))
+          done
+          echo "assets reachable: ${found}/${#targets[@]}"
+          [ "$found" -eq "${#targets[@]}" ] || {
+            echo "refusing to publish: expected ${#targets[@]} platform archives under ${OSS_BASE}/${TAG}" >&2
+            exit 1
+          }
+          # aarch64-pc-windows-msvc is not built here (no VS ARM64 toolset on
+          # windows-host); GitHub still builds it. Publish anyway only when an
+          # operator pre-seeded that asset, and say so loudly either way.
+          armwin="${OSS_BASE}/${TAG}/nuwax-codex-${VERSION}-aarch64-pc-windows-msvc.zip"
+          armwin_code="$(curl -s -o /dev/null -w '%{http_code}' -I --max-time 60 "$armwin" || echo 000)"
+          if [ "$armwin_code" = "200" ]; then
+            echo "aarch64-pc-windows-msvc -> HTTP 200"
+          else
+            echo "WARNING: aarch64-pc-windows-msvc is missing (HTTP ${armwin_code});" >&2
+            echo "         Windows-on-ARM installs will fail until it is uploaded." >&2
+          fi
+
+      - name: Publish to npm (latest)
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "${NODE_AUTH_TOKEN:-}" ] || { echo "NPM_TOKEN secret is not configured" >&2; exit 1; }
+          command -v node >/dev/null || { echo "node is required on this runner" >&2; exit 1; }
+          bash npm/publish/update-base-package.sh "${VERSION}"
+          printf '//registry.npmjs.org/:_authToken=%s\n' "${NODE_AUTH_TOKEN}" > "${HOME}/.npmrc"
+          cd npm
+          npm publish --access public --registry=https://registry.npmjs.org
+          # "Job succeeded" is not "users can install it". npm answers a publish
+          # with 202 while the version is still propagating; the CLI prints
+          # "+ pkg@version" and exits 0, so a slow or stuck publication reads as
+          # a green job. On 2026-11-24 that looked like a staged version for
+          # ~2 minutes (0.18.61 published 07:12:11Z, visible 07:14:16Z) and cost
+          # a false-alarm investigation. Poll the registry until the exact
+          # version resolves, and name the two outcomes explicitly on failure.
+          echo "==> verifying that @nuwax-ai/nuwax-harness@${VERSION} is downloadable"
+          deadline=$((SECONDS + 900))
+          while :; do
+            if npm view "@nuwax-ai/nuwax-harness@${VERSION}" version \
+                 --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+              echo "    registry serves ${VERSION}"
+              break
+            fi
+            if [ "${SECONDS}" -ge "${deadline}" ]; then
+              echo "" >&2
+              echo "npm accepted the publish but the version never became" >&2
+              echo "downloadable within 15 minutes. Two known causes:" >&2
+              echo "  * propagation: npm's CDN can take a few minutes; check again" >&2
+              echo "    with: npm view @nuwax-ai/nuwax-harness@${VERSION} version" >&2
+              echo "  * a dangling staged version: re-publishing the same version" >&2
+              echo "    then fails with 409 'Cannot publish over previously staged" >&2
+              echo "    version'; that needs npm support to clear." >&2
+              exit 1
+            fi
+            sleep 20
+          done
