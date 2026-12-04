@@ -25,7 +25,9 @@ Electron 客户端（`nuwax-client`）三处各一处改动；网关侧可选优
 - ACP 侧（2026-12-04 已落库）：`NUWAX_THINKING_OFF`（JSON 模型→机制）解析校验后
   写进 gateway provider 的 `thinking_off`；`routeCanTurnOff` 统一放行四处档位入口
   （含 `applyModelChange` 不再把 `none` 静默换成默认档位）；非 chat/rig 组合启动即
-  报错，`NUWAX_PATH` 自定义二进制仅告警。测试：全套 2648 passed / 39 skipped。
+  报错，`NUWAX_PATH` 自定义二进制仅告警；`NUWAX_THINKING_OFF` 未配置时按模型家族
+  自动推导（`qwen4*` → `chat_template_kwargs`，Qwen3.x 仍发 `none`），因此平台既有的
+  “关思考”参数即可生效，无需 Java 新增字段。测试：全套 2648+5 passed。
 - 未做（下一步）：客户端 `request_rejected` 失败通道、平台按模型下发、P0 旧会话
   清除路径、以及 ACP 发版时把引擎依赖锁到带 `thinking_off` 的版本。
 - 注意：旧引擎没有该字段且 `ModelProviderInfo` 不拒绝未知键，会**静默忽略**——
