@@ -49,9 +49,9 @@ ACP `0aa030c4`），引擎 **0.18.85 尚未发布**。
     0.47.2 → 已用 `scripts/refresh_vendor_catalog.py --rig <0.47.2 models.json>` 重生成
     （`rig_generated_at` 2026-11-18 → 2026-11-23，refreshed 93 / added 0，177KB）。
     rig 升级后此脚本是必跑项。
-  - P1 `mimo-v2.6` 无目录行：目录里只有 `mimo-v2.6-flash/-pro/-pro-ultraspeed`（rig 0.47.2
-    也一样，无裸 `mimo-v2.6`）。部署请用 flash/pro；若平台坚持裸名，需 overlay 别名或
-    `reasoning_can_disable = true`。本轮未改目录数据。
+  - P1 `mimo-v2.6` 无目录行：用户更正——小米没有裸名 `mimo-v2.6`，之前发错，实际是
+    **`mimo-v2.6-pro`**。目录里 `mimo-v2.6-flash` / `mimo-v2.6-pro` 都有 `toggle` 行，
+    两个正确模型名都能走目录推断，**无需任何数据或配置改动**。
   - P2 `reasoning_can_disable = false` 单独设置是空操作（门只在声明档位时运行）→ 加载期
     拒绝并点名 `reasoning_effort_levels`；`true` 单独设置无害（只会放宽）。
   - P2 provider 级标量会整体覆盖目录按模型推断 → 文档明示只在单模型家族 provider 上声明。
