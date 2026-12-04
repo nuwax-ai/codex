@@ -12,7 +12,7 @@ ACP `0aa030c4`），引擎 **0.18.85 尚未发布**。
 | **rig 0.47.1** | **单独先做，和功能解耦** | 代码侧已验证零行为差异（只有目录 `family` 标签 + 两个测试文件），唯一阻塞是每台 CI runner 的 vendor 目录刷新，脚本已修好 |
 | **三轴分离** | 先做，是方言试点的前置 | 现在 `reasoning_effort_levels` 一配就隐含"始终思考"，`can_disable` 硬编码 `false`，会把"有档位也能关"的厂商（DeepSeek/Kimi/MiMo）误判 |
 | **MiMo Chat 类型化试点** | 三轴之后做，范围只开 MiMo | 要切 rig 方言才能拿到类型化映射，而方言会连带 `parallel_tool_calls` 等字段的拒绝策略，必须逐厂商实测 |
-| **Qwen4 模板例外** | 保留，不进方言 | codex 实测：通用方言同时收到 `Off` 和模板开关时仍发顶层 `reasoning_effort:"none"`，这台部署 400 |
+| **Qwen4 模板开关** | 保留为桥侧独立机制，与方言无关 | rig 目录**没有** `qwen4-35b-a3b` 这一行（目录里的 Qwen 条目是 OpenCode/Venice 托管端的 API 词表，与自建 vLLM 的 `xhigh/high/low/off` 不同），且 rig **没有任何 chat 方言**会把 `Off` 编成 `chat_template_kwargs`（`Compat.thinking_off` 只被 Anthropic 线读取）。codex 实测：通用方言同时收到 `Off` 和模板开关时仍发顶层 `reasoning_effort:"none"`，这台部署 400。所以 `thinking_off` 是桥侧独立编码，不依赖、也不等待方言试点 |
 
 ## 1. rig 0.47.1 升级（建议第一个做）
 
@@ -91,7 +91,7 @@ thinking_off = { "mimo-v2.6-flash" = "chat_template_kwargs" }   # v1 唯一机�
 | `true` | 无 | 合法但 chat 线发 `reasoning_effort:"none"`（现状），**记 warn**：未声明机制 |
 | `false` | 有 | **冲突，拒绝**：说不能关却配了关闭机制 |
 | 未声明 | 有 | 推断为 `true`（机制存在即可关） |
-| 未声明 | 无 | **保持现状**：有档位 ⇒ 视为始终思考（向后兼容，GLM-5.3 行为不变） |
+| 未声明 | 无 | 有目录行且 `reasoning_options` 含 `toggle` ⇒ 推断 `true`（§2.3.1）；否则**保持现状**：有档位 ⇒ 视为始终思考（GLM-5.3 行为不变） |
 
 - `check_declared`：把"`rig_effort()==None` ⇒ 拒绝"改成"`can_disable==false` ⇒ 拒绝"；
   `can_disable` 由上表解析，不再从"是否声明了档位"推断。
@@ -104,6 +104,22 @@ thinking_off = { "mimo-v2.6-flash" = "chat_template_kwargs" }   # v1 唯一机�
 可以用，但 rig 的 `Listed` 要求 `levels` 非空才表达 `can_disable`，而我们要表达
 "可关 + 不校验档位"。所以在 `ModelProviderInfo` 层用独立字段表达，组装 `ModelSpec`
 时再合成 `Listed`/`Unknown`。
+
+### 2.3.1 rig 目录本身就是三轴建模的（佐证）
+
+rig 0.47.1 的 `catalog/models.json` 用 `reasoning_options` **数组**并列记录多种控制：
+`qwen4-max`（opencode-go）= `toggle` + `effort[low,high,xhigh]` + `budget_tokens`；
+`deepseek-v4-*` = `toggle` + `effort[low,high,max]`；`kimi-k2.6` = `toggle`。
+这正是"能关"与"有哪些档位"彼此独立的数据形态——我们现在的"声明档位 ⇒ 始终思考"
+比 rig 目录自己表达的能力还窄。
+
+**未声明 `reasoning_can_disable` 时的推断顺序**（只用于有目录行的模型）：
+
+1. rig 目录该模型 `reasoning_options` 含 `toggle` ⇒ 推断 `true`；
+2. 否则保持兼容行"视为始终思考"（GLM-5.3 只有 `effort[low,high,max]`，无 toggle）。
+
+自建部署（`qwen4-35b-a3b` 等无目录行）永远走第 2 步，直到显式声明——不按名字猜。
+`thinking_off` 的存在本身已隐含 `true`（§2.2 表第 4 行），两者不冲突。
 
 ### 2.4 改动面
 
@@ -143,8 +159,8 @@ thinking_off = { "mimo-v2.6-flash" = "chat_template_kwargs" }   # v1 唯一机�
    和 `store:false`、`prompt_cache_key` 会被方言拒绝。`Ignore` 下 rig 只 warn 并跳过。
 4. 因该方言 `output_cap=Legacy`，**不需要**绑 `ModelFacts`，`OutputCapRename` 不会触发；
    `check_declared` 继续在桥侧做（与 `can_disable` 三轴联动）。
-5. Qwen4 模板例外保持独立：`thinking_off` 命中时不走类型化 `Off`（codex 实测通用方言会同时发
-   `reasoning_effort:"none"`）。
+5. Qwen4 模板开关保持独立：`thinking_off` 命中时由桥侧直接编码、不走类型化 `Off`——rig 无此模型
+   元数据、chat 方言也无模板开关映射（§0），且 codex 实测通用方言会同时发 `reasoning_effort:"none"`。
 
 ### 3.3 验收（必须真实网关，codex 已有基线）
 
