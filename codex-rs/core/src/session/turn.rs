@@ -118,6 +118,7 @@ use codex_protocol::protocol::HookExecutionMode;
 use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::PlanDeltaEvent;
 use codex_protocol::protocol::ReasoningContentDeltaEvent;
+use codex_protocol::protocol::ReasoningControlEvent;
 use codex_protocol::protocol::ReasoningRawContentDeltaEvent;
 use codex_protocol::protocol::SafetyBufferingEvent;
 use codex_protocol::protocol::SessionSource;
@@ -2785,6 +2786,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         | EventMsg::RealtimeConversationClosed(_)
         | EventMsg::ModelReroute(_)
         | EventMsg::ModelVerification(_)
+        | EventMsg::ReasoningControl(_)
         | EventMsg::TurnModerationMetadata(_)
         | EventMsg::SafetyBuffering(_)
         | EventMsg::ContextCompacted(_)
@@ -3839,6 +3841,24 @@ async fn try_run_sampling_request(
                     turn_context
                         .server_model_warning_emitted
                         .store(true, Ordering::Relaxed);
+                }
+            }
+            ResponseEvent::ReasoningControl(event) => {
+                // Fork (2026-12-04): once per turn, and never as an assistant
+                // message — the rollout policy lists it as transient.
+                if !turn_context
+                    .reasoning_control_emitted
+                    .swap(true, Ordering::Relaxed)
+                {
+                    sess.send_event(
+                        &turn_context,
+                        EventMsg::ReasoningControl(ReasoningControlEvent {
+                            requested: event.requested,
+                            effective: event.effective,
+                            reason: event.reason,
+                        }),
+                    )
+                    .await;
                 }
             }
             ResponseEvent::ModelVerifications(verifications) => {

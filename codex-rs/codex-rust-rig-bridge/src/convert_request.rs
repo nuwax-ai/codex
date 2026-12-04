@@ -22,14 +22,17 @@ pub(crate) fn responses_request_to_completion_request(
     protocol: RigProtocol,
     source: &str,
 ) -> Result<(CompletionRequest, crate::request_tools::ToolMeta), ApiError> {
-    responses_request_to_completion_request_with_thinking_off(request, protocol, source, None)
+    responses_request_to_completion_request_with_off_decision(request, protocol, source, None)
 }
 
-pub(crate) fn responses_request_to_completion_request_with_thinking_off(
+/// `off_decision` is the Chat wire's resolved response to an explicit "reasoning
+/// off" intent ([`crate::reasoning_effort::resolve_off_decision`]); `None` on
+/// the Anthropic wire and in tests that predate it.
+pub(crate) fn responses_request_to_completion_request_with_off_decision(
     request: &ResponsesApiRequest,
     protocol: RigProtocol,
     source: &str,
-    thinking_off: Option<codex_client::ThinkingOff>,
+    off_decision: Option<crate::reasoning_effort::OffDecision>,
 ) -> Result<(CompletionRequest, crate::request_tools::ToolMeta), ApiError> {
     if protocol == RigProtocol::Responses {
         return Err(ApiError::InvalidRequest {
@@ -146,26 +149,35 @@ pub(crate) fn responses_request_to_completion_request_with_thinking_off(
             // applying. rig scopes that rename to the model precisely because
             // this wire reaches compatible servers; an unbound wire is what
             // keeps it scoped. See FORK.md §10.
-            // A route may declare its own Chat mechanism for turning thinking
-            // off (`model_providers.<id>.thinking_off`); an explicit off request
-            // then goes out as that mechanism instead of
-            // `reasoning_effort: "none"`, whose vocabulary its gateway may not
-            // share (vLLM validates the field twice, and `none` and `off` each
-            // fail one layer). Positive tiers are unchanged.
+            // The off intent is encoded from the resolved decision, never from
+            // the raw effort: a mechanism goes out as its own field and never
+            // beside `reasoning_effort` (a vLLM that validates the field twice
+            // 400s on the pair), a verified `none` route keeps the old word,
+            // and an unknown route sends nothing so the deployment default
+            // decides. Positive tiers are unchanged.
             let effort = request
                 .reasoning
                 .as_ref()
                 .and_then(|reasoning| reasoning.effort.as_ref());
-            match (effort, thinking_off) {
+            match (effort, off_decision) {
                 (
                     Some(codex_protocol::openai_models::ReasoningEffort::None),
-                    Some(codex_client::ThinkingOff::ChatTemplateKwargs),
+                    Some(crate::reasoning_effort::OffDecision::Mechanism(
+                        codex_client::ThinkingOff::ChatTemplateKwargs,
+                    )),
                 ) => {
                     params.insert(
                         "chat_template_kwargs".into(),
                         json!({"enable_thinking": false}),
                     );
                 }
+                (
+                    Some(codex_protocol::openai_models::ReasoningEffort::None),
+                    Some(
+                        crate::reasoning_effort::OffDecision::VendorDefault(_)
+                        | crate::reasoning_effort::OffDecision::Refuse,
+                    ),
+                ) => {}
                 (Some(effort), _) => {
                     params.insert("reasoning_effort".into(), json!(effort.as_str()));
                 }

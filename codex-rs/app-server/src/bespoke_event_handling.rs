@@ -49,6 +49,7 @@ use codex_app_server_protocol::PermissionsRequestApprovalParams;
 use codex_app_server_protocol::PermissionsRequestApprovalResponse;
 use codex_app_server_protocol::RawResponseCompletedNotification;
 use codex_app_server_protocol::RawResponseItemCompletedNotification;
+use codex_app_server_protocol::ReasoningControlNotification;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequestPayload;
@@ -407,6 +408,18 @@ pub(crate) async fn apply_bespoke_event_handling(
             };
             outgoing
                 .send_server_notification(ServerNotification::ModelRerouted(notification))
+                .await;
+        }
+        EventMsg::ReasoningControl(event) => {
+            let notification = ReasoningControlNotification {
+                thread_id: conversation_id.to_string(),
+                turn_id: event_turn_id.clone(),
+                requested: event.requested,
+                effective: event.effective,
+                reason: event.reason,
+            };
+            outgoing
+                .send_server_notification(ServerNotification::ReasoningControl(notification))
                 .await;
         }
         EventMsg::ModelVerification(event) => {

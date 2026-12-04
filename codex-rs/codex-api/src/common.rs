@@ -131,6 +131,10 @@ pub enum ResponseEvent {
     },
     RateLimits(RateLimitSnapshot),
     ModelsEtag(String),
+    /// Fork (nuwax-codex, 2026-12-04): an explicit "reasoning off" request was
+    /// sent with the vendor default because the route has no known off
+    /// encoding. Informational; the stream continues.
+    ReasoningControl(crate::ReasoningControlEvent),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

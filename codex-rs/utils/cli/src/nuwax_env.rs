@@ -47,6 +47,23 @@ const BRIDGE_ENV: &str = "NUWAX_BRIDGE";
 /// compatible with, so the `NUWAX_` name is the only one. Which words are
 /// tiers is rig's to answer — see `parse_effort_levels`.
 const REASONING_EFFORT_LEVELS_ENV: &str = "NUWAX_REASONING_EFFORT_LEVELS";
+/// Fork (2026-12-04): `{ "<model>": "<mechanism>" }` — how an explicit
+/// "reasoning off" request is spelled on the Chat wire, per exact model.
+/// New name; ACP 1.2.72 shipped `NUWAX_THINKING_OFF`, which the adapter keeps
+/// as a deprecated alias and strips before spawning the engine, so the engine
+/// reads only this spelling.
+const THINKING_OFF_STYLE_ENV: &str = "NUWAX_THINKING_OFF_STYLE";
+/// Provider ids whose built-in definition the config loader rebuilds; a
+/// `thinking_off` map seeded onto them would be dropped by that merge and the
+/// variable would look effective while nothing read it.
+const BUILT_IN_PROVIDER_IDS: &[&str] = &[
+    "openai",
+    "amazon-bedrock",
+    "amazon-bedrock-runtime",
+    "gcp",
+    "ollama",
+    "lmstudio",
+];
 
 /// The raw environment inputs, owned so the production reader can move the
 /// `var_os` values. Non-Unicode values surface as a diagnosable error
@@ -64,6 +81,7 @@ pub struct NuwaxEnvInput {
     pub stream_idle_timeout_ms: Option<OsString>,
     pub bridge: Option<OsString>,
     pub reasoning_effort_levels: Option<OsString>,
+    pub thinking_off_style: Option<OsString>,
 }
 
 /// Reads the group from the real process environment exactly once per call
@@ -81,6 +99,7 @@ pub fn from_process() -> NuwaxEnvInput {
         stream_idle_timeout_ms: std::env::var_os(STREAM_IDLE_TIMEOUT_MS_ENV),
         bridge: std::env::var_os(BRIDGE_ENV),
         reasoning_effort_levels: std::env::var_os(REASONING_EFFORT_LEVELS_ENV),
+        thinking_off_style: std::env::var_os(THINKING_OFF_STYLE_ENV),
     }
 }
 
@@ -108,12 +127,21 @@ pub fn nuwax_env_overrides(
         input.reasoning_effort_levels.as_deref(),
         REASONING_EFFORT_LEVELS_ENV,
     )?;
+    let thinking_off_style =
+        parse_thinking_off_style(input.thinking_off_style.as_deref(), THINKING_OFF_STYLE_ENV)?;
     if cli_provider.is_some() {
         if reasoning_effort_levels.is_some() {
             return Err(format!(
                 "{REASONING_EFFORT_LEVELS_ENV} cannot be attached to an explicit \
                  provider selection; set `reasoning_effort_levels` on that provider \
                  in config.toml instead"
+            ));
+        }
+        if thinking_off_style.is_some() {
+            return Err(format!(
+                "{THINKING_OFF_STYLE_ENV} cannot be attached to an explicit \
+                 provider selection; set `thinking_off` on that provider in \
+                 config.toml instead"
             ));
         }
         // The group is unused; §5.2 forbids failing a valid CLI config on
@@ -133,7 +161,13 @@ pub fn nuwax_env_overrides(
             .and_then(|(_, value)| value.as_str())
             .unwrap_or_default();
         if selected != NUWAX_ENV_PROVIDER_ID {
-            return reasoning_effort_levels_seeds(reasoning_effort_levels.as_deref(), existing);
+            let mut seeds =
+                reasoning_effort_levels_seeds(reasoning_effort_levels.as_deref(), existing)?;
+            seeds.extend(thinking_off_style_seeds(
+                thinking_off_style.as_deref(),
+                existing,
+            )?);
+            return Ok(seeds);
         }
     }
     // Do not validate an environment model that an explicit selection replaces.
@@ -185,6 +219,10 @@ pub fn nuwax_env_overrides(
         let mut seeds = seed_model_only(model)?;
         seeds.extend(reasoning_effort_levels_seeds(
             reasoning_effort_levels.as_deref(),
+            existing,
+        )?);
+        seeds.extend(thinking_off_style_seeds(
+            thinking_off_style.as_deref(),
             existing,
         )?);
         return Ok(seeds);
@@ -329,6 +367,13 @@ pub fn nuwax_env_overrides(
             Value::Array(levels.into_iter().map(Value::String).collect()),
         );
     }
+    if let Some(styles) = thinking_off_style {
+        let mut map = Table::new();
+        for (model, mechanism) in styles {
+            map.insert(model, Value::String(mechanism));
+        }
+        provider.insert("thinking_off".into(), Value::Table(map));
+    }
     seeds.push((
         format!("model_providers.{NUWAX_ENV_PROVIDER_ID}"),
         Value::Table(provider),
@@ -360,6 +405,117 @@ fn seed_model_only(model: Option<&str>) -> Result<Vec<(String, Value)>, String> 
     };
     let model = require_non_blank(Some(model), MODEL_ENV)?;
     Ok(vec![("model".into(), Value::String(model.to_string()))])
+}
+
+/// Parses `{ "<model>": "<mechanism>" }` into pairs, in document order. Only
+/// the shape is checked here: non-empty ids without surrounding blanks and a
+/// non-empty mechanism word. Which mechanisms exist is the engine's to answer
+/// at provider construction, where an unknown one is refused by name.
+fn parse_thinking_off_style(
+    value: Option<&std::ffi::OsStr>,
+    env_name: &str,
+) -> Result<Option<Vec<(String, String)>>, String> {
+    let Some(raw) = unicode(value, env_name)? else {
+        return Ok(None);
+    };
+    let invalid = |detail: &str| {
+        format!(
+            "Invalid {env_name}: {detail}; expected a JSON object such as \
+             {{\"<model>\":\"chat_template_kwargs\"}}"
+        )
+    };
+    let trimmed = require_non_blank(Some(raw.trim()), env_name)?.trim();
+    let parsed: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|error| invalid(&format!("not valid JSON ({error})")))?;
+    let map = match parsed {
+        serde_json::Value::Object(map) => map,
+        _ => {
+            return Err(invalid(
+                "expected a JSON object mapping model ids to mechanisms",
+            ));
+        }
+    };
+    if map.is_empty() {
+        return Err(invalid("expected at least one model"));
+    }
+    let mut styles = Vec::with_capacity(map.len());
+    for (model, mechanism) in map {
+        if model.trim().is_empty() || model != model.trim() {
+            return Err(invalid(
+                "model ids must be non-empty and have no surrounding whitespace",
+            ));
+        }
+        let mechanism = match mechanism {
+            serde_json::Value::String(mechanism) => mechanism,
+            _ => {
+                return Err(invalid(&format!(
+                    "mechanism for `{model}` must be a string"
+                )));
+            }
+        };
+        if mechanism.trim().is_empty() {
+            return Err(invalid(&format!("mechanism for `{model}` is blank")));
+        }
+        styles.push((model, mechanism));
+    }
+    Ok(Some(styles))
+}
+
+/// Seeds the off-style map onto the provider `-c` selected, addressed by its
+/// config key. Same attachment rule as the tier list: an explicit `-c` map on
+/// the same provider wins; no provider to attach to is an error. A built-in
+/// provider id is refused: the loader rebuilds those from their built-in
+/// definition and drops fields they do not support, so the map would silently
+/// never apply.
+fn thinking_off_style_seeds(
+    styles: Option<&[(String, String)]>,
+    existing: &[(String, Value)],
+) -> Result<Vec<(String, Value)>, String> {
+    let Some(styles) = styles else {
+        return Ok(Vec::new());
+    };
+    let provider = existing
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "model_provider")
+        .and_then(|(_, value)| value.as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            existing.iter().rev().find_map(|(key, value)| {
+                key.strip_prefix("model_providers.")
+                    .filter(|_| value.get("base_url").is_some())
+                    .map(str::to_owned)
+            })
+        });
+    let Some(provider) = provider else {
+        return Err(format!(
+            "{THINKING_OFF_STYLE_ENV} names off styles but no provider was selected \
+             here; pass `-c model_provider=<id>` for the provider it describes, or set \
+             `thinking_off` on that provider in config.toml"
+        ));
+    };
+    if BUILT_IN_PROVIDER_IDS.contains(&provider.as_str()) {
+        return Err(format!(
+            "{THINKING_OFF_STYLE_ENV} cannot be attached to the built-in provider \
+             `{provider}`: the loader rebuilds built-in providers from their own \
+             definition and would drop the field. Declare a custom provider and select \
+             it with `-c model_provider=<id>`"
+        ));
+    }
+    if existing
+        .iter()
+        .any(|(key, _)| key == &format!("model_providers.{provider}.thinking_off"))
+    {
+        return Ok(Vec::new());
+    }
+    let mut map = Table::new();
+    for (model, mechanism) in styles {
+        map.insert(model.clone(), Value::String(mechanism.clone()));
+    }
+    Ok(vec![(
+        format!("model_providers.{provider}.thinking_off"),
+        Value::Table(map),
+    )])
 }
 
 /// Seeds the declared tier list onto the provider `-c` selected, addressed by

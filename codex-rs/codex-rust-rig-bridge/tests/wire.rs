@@ -21,6 +21,8 @@ mod identity_replay_tests;
 mod max_tokens_tests;
 #[path = "wire/mcp_structured_media_tests.rs"]
 mod mcp_structured_media_tests;
+#[path = "wire/off_decision_tests.rs"]
+mod off_decision_tests;
 #[path = "wire/pause_turn_tests.rs"]
 mod pause_turn_tests;
 #[path = "wire/request_id_tests.rs"]

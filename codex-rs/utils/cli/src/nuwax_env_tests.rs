@@ -1014,3 +1014,180 @@ fn an_empty_tier_list_is_refused_rather_than_meaning_no_tiers() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// NUWAX_THINKING_OFF_STYLE (fork 2026-12-04): how an explicit off is spelled
+// ---------------------------------------------------------------------------
+
+fn with_style(mut input: NuwaxEnvInput, raw: &str) -> NuwaxEnvInput {
+    input.thinking_off_style = Some(raw.to_string().into());
+    input
+}
+
+fn provider_field<'a>(
+    seeds: &'a [(String, Value)],
+    provider: &str,
+    field: &str,
+) -> Option<&'a Value> {
+    seeds
+        .iter()
+        .find(|(key, _)| key == &format!("model_providers.{provider}"))
+        .and_then(|(_, value)| value.get(field))
+}
+
+#[test]
+fn thinking_off_style_seeds_the_temporary_provider_in_the_full_group() {
+    let seeds = nuwax_env_overrides(
+        with_style(full_group_input(), r#"{"m1":"chat_template_kwargs"}"#),
+        None,
+        None,
+        &[],
+    )
+    .expect("seeds");
+    let map = provider_field(&seeds, "nuwax_env", "thinking_off").expect("seeded");
+    assert_eq!(
+        map.get("m1").and_then(Value::as_str),
+        Some("chat_template_kwargs")
+    );
+    // An explicit -c map on the same key wins over the environment. The
+    // group is inactive here (no base URL), so only the model seed and the
+    // style lookup run; the explicit key suppresses the seed.
+    let existing = vec![(
+        "model_providers.nuwax_env.thinking_off".to_string(),
+        toml::Value::Table(toml::Table::from_iter([(
+            "m1".to_string(),
+            toml::Value::String("thinking_type".into()),
+        )])),
+    )];
+    let mut existing = existing;
+    existing.push(("model_provider".to_string(), Value::String("my-gw".into())));
+    existing.push((
+        "model_providers.my-gw.thinking_off".to_string(),
+        toml::Value::Table(toml::Table::from_iter([(
+            "m1".to_string(),
+            toml::Value::String("thinking_type".into()),
+        )])),
+    ));
+    let seeds = nuwax_env_overrides(
+        with_style(
+            input(Some("m1"), None, None, None),
+            r#"{"m1":"chat_template_kwargs"}"#,
+        ),
+        None,
+        None,
+        &existing,
+    )
+    .expect("seeds");
+    assert!(
+        !seeds
+            .iter()
+            .any(|(key, _)| key == "model_providers.my-gw.thinking_off"),
+        "an explicit -c map wins: {seeds:?}"
+    );
+}
+
+#[test]
+fn thinking_off_style_attaches_to_an_explicit_c_provider_selection() {
+    let existing = vec![("model_provider".to_string(), Value::String("my-gw".into()))];
+    let seeds = nuwax_env_overrides(
+        with_style(
+            input(
+                Some("m1"),
+                Some("https://gw.example"),
+                Some("chat"),
+                Some("k"),
+            ),
+            r#"{"m1":"chat_template_kwargs"}"#,
+        ),
+        None,
+        None,
+        &existing,
+    )
+    .expect("seeds");
+    let seeded = seeds
+        .iter()
+        .find(|(key, _)| key == "model_providers.my-gw.thinking_off")
+        .map(|(_, value)| value.clone())
+        .expect("attached to the selected provider");
+    assert_eq!(
+        seeded.get("m1").and_then(Value::as_str),
+        Some("chat_template_kwargs")
+    );
+}
+
+#[test]
+fn thinking_off_style_refuses_built_in_providers_by_name() {
+    let existing = vec![("model_provider".to_string(), Value::String("openai".into()))];
+    let error = nuwax_env_overrides(
+        with_style(
+            input(
+                Some("m1"),
+                Some("https://gw.example"),
+                Some("chat"),
+                Some("k"),
+            ),
+            r#"{"m1":"chat_template_kwargs"}"#,
+        ),
+        None,
+        None,
+        &existing,
+    )
+    .expect_err("built-in providers rebuild from their own definition");
+    assert!(
+        error.contains("NUWAX_THINKING_OFF_STYLE") && error.contains("`openai`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn thinking_off_style_without_a_selected_provider_fails_fast() {
+    // Group inactive (no base URL), tiers absent, and nothing selects a
+    // provider: the value would never be read, so refuse it by name.
+    let error = nuwax_env_overrides(
+        with_style(
+            input(Some("m1"), None, None, None),
+            r#"{"m1":"chat_template_kwargs"}"#,
+        ),
+        None,
+        None,
+        &[],
+    )
+    .expect_err("no provider to attach to");
+    assert!(error.contains("NUWAX_THINKING_OFF_STYLE"), "{error}");
+}
+
+#[test]
+fn thinking_off_style_rejects_malformed_json_shapes() {
+    for (raw, expected) in [
+        ("not json", "not valid JSON"),
+        (r#""chat_template_kwargs""#, "expected a JSON object"),
+        ("{}", "at least one model"),
+        (r#"{"":"chat_template_kwargs"}"#, "non-empty"),
+        (
+            r#"{" m1":"chat_template_kwargs"}"#,
+            "surrounding whitespace",
+        ),
+        (r#"{"m1":42}"#, "must be a string"),
+        (r#"{"m1":"   "}"#, "blank"),
+        ("   ", "blank"),
+    ] {
+        let error = nuwax_env_overrides(with_style(full_group_input(), raw), None, None, &[])
+            .expect_err("malformed value must fail fast");
+        assert!(
+            error.contains("NUWAX_THINKING_OFF_STYLE") && error.contains(expected),
+            "{raw:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn thinking_off_style_is_ignored_with_an_explicit_cli_provider() {
+    let seeds = nuwax_env_overrides(
+        with_style(full_group_input(), r#"{"m1":"chat_template_kwargs"}"#),
+        None,
+        Some("my-gw"),
+        &[],
+    )
+    .expect_err("an explicit typed provider selection cannot be attached to");
+    assert!(seeds.contains("NUWAX_THINKING_OFF_STYLE"), "{seeds}");
+}

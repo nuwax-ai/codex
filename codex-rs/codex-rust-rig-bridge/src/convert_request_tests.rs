@@ -755,11 +755,13 @@ mod mapping {
             summary: None,
             context: None,
         });
-        let (req, _) = super::responses_request_to_completion_request_with_thinking_off(
+        let (req, _) = super::responses_request_to_completion_request_with_off_decision(
             &request,
             RigProtocol::Chat,
             "test",
-            Some(codex_client::ThinkingOff::ChatTemplateKwargs),
+            Some(crate::reasoning_effort::OffDecision::Mechanism(
+                codex_client::ThinkingOff::ChatTemplateKwargs,
+            )),
         )
         .expect("convertible");
         let params = req.additional_params.expect("params present");
@@ -784,7 +786,7 @@ mod mapping {
             summary: None,
             context: None,
         });
-        let (req, _) = super::responses_request_to_completion_request_with_thinking_off(
+        let (req, _) = super::responses_request_to_completion_request_with_off_decision(
             &request,
             RigProtocol::Chat,
             "test",
@@ -809,11 +811,13 @@ mod mapping {
             summary: None,
             context: None,
         });
-        let (req, _) = super::responses_request_to_completion_request_with_thinking_off(
+        let (req, _) = super::responses_request_to_completion_request_with_off_decision(
             &request,
             RigProtocol::Chat,
             "test",
-            Some(codex_client::ThinkingOff::ChatTemplateKwargs),
+            Some(crate::reasoning_effort::OffDecision::Mechanism(
+                codex_client::ThinkingOff::ChatTemplateKwargs,
+            )),
         )
         .expect("convertible");
         let params = req.additional_params.expect("params present");

@@ -1579,6 +1579,12 @@ pub enum EventMsg {
 
     /// Backend recommends additional account verification for this turn.
     ModelVerification(ModelVerificationEvent),
+    /// Fork (nuwax-codex, 2026-12-04): the turn asked to turn reasoning off
+    /// but the route has no known off encoding, so this request went out with
+    /// the vendor default. Informational: the turn continues normally, nothing
+    /// is written to the assistant history, and the session's Off choice is
+    /// left as the user set it. Emitted at most once per turn.
+    ReasoningControl(ReasoningControlEvent),
 
     /// Backend moderation metadata intended for first-party turn presentation.
     TurnModerationMetadata(TurnModerationMetadataEvent),
@@ -2412,6 +2418,39 @@ pub enum ModelVerification {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
 pub struct ModelVerificationEvent {
     pub verifications: Vec<ModelVerification>,
+}
+
+/// Fork (nuwax-codex, 2026-12-04): what a Chat request did with an explicit
+/// "reasoning off" intent. `effective` names the encoding actually sent (or
+/// `vendor_default` when none was known); `reason` says why when it fell back.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum ReasoningControlEffective {
+    /// `chat_template_kwargs.enable_thinking=false` (or the configured mechanism).
+    Mechanism,
+    /// `reasoning_effort:"none"` on a route verified to take it.
+    EffortNone,
+    /// Nothing was sent; the deployment default decides.
+    VendorDefault,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum ReasoningControlFallbackReason {
+    /// No metadata and no declared mechanism for this exact route.
+    OffEncodingUnknown,
+    /// The provider says the model can be turned off but named no encoding
+    /// and no verified record matched.
+    CapabilityWithoutEncoding,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct ReasoningControlEvent {
+    pub requested: ReasoningEffortConfig,
+    pub effective: ReasoningControlEffective,
+    pub reason: Option<ReasoningControlFallbackReason>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]

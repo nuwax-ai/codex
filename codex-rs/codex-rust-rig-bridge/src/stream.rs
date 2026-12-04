@@ -284,16 +284,30 @@ fn stream_via_rig_attempt(
                 }
             }
         }
-        // Fork (2026-12-04): the route's declared way to turn thinking off on
-        // the Chat wire, looked up by this request's model so one provider can
-        // serve models with different vocabularies.
-        let thinking_off = crate::reasoning_effort::thinking_off_for(api_provider, &request.model);
+        // Fork (2026-12-04, plan §2.0): the Chat wire's response to an explicit
+        // "reasoning off" intent, resolved once per request from the provider's
+        // declarations and the verified-route table, then shared by the gate
+        // (below) and the encoder so the two cannot disagree. Only an explicit
+        // `Some(ReasoningEffort::None)` consults it; positive tiers keep the
+        // tier gate and the `reasoning_effort` encoding.
+        let off_decision = (protocol == RigProtocol::Chat
+            && matches!(
+                request.reasoning.as_ref().and_then(|r| r.effort.as_ref()),
+                Some(codex_protocol::openai_models::ReasoningEffort::None)
+            ))
+        .then(|| {
+            crate::reasoning_effort::resolve_off_decision(
+                api_provider,
+                &api_provider.base_url,
+                &request.model,
+            )
+        });
         let (mut completion_request, tool_meta) =
-            crate::convert_request::responses_request_to_completion_request_with_thinking_off(
+            crate::convert_request::responses_request_to_completion_request_with_off_decision(
                 &conversion_request,
                 protocol,
                 &source,
-                thinking_off,
+                off_decision,
             )?;
         // Fork (nuwax-codex): an explicit provider output budget overrides the
         // bridge's default cap (Anthropic requires max_tokens on the wire; Chat
@@ -548,17 +562,37 @@ fn stream_via_rig_attempt(
         };
         // The "can reasoning be turned off" axis (fork 2026-12-04): the
         // provider's explicit setting, else a `thinking_off` mechanism, else
-        // the vendor catalog's `toggle`, else false. Resolved once so the Chat
-        // gate and the Anthropic typed channel cannot disagree.
+        // the vendor catalog's `toggle`, else false. Resolved once so the
+        // Anthropic typed channel and the Chat gate cannot disagree.
         let can_disable =
             crate::reasoning_effort::resolve_can_disable(api_provider, &request.model);
         if protocol == RigProtocol::Chat {
-            crate::reasoning_effort::check_declared(
-                &tiers_source,
-                &declared_levels,
-                request.reasoning.as_ref().and_then(|r| r.effort.as_ref()),
-                can_disable,
-            )?;
+            match off_decision {
+                // An explicit off intent is governed by the Off decision: the
+                // decision already consulted `reasoning_can_disable`, the
+                // mechanism and the verified routes. Sending it through the
+                // tier gate would refuse an unknown model the moment tiers are
+                // declared, before any encoding could be chosen.
+                Some(crate::reasoning_effort::OffDecision::Refuse) => {
+                    return Err(ApiError::InvalidRequest {
+                        message: crate::reasoning_effort::OffDecision::refusal_message(
+                            &tiers_source,
+                            &declared_levels,
+                            &request.model,
+                        ),
+                    });
+                }
+                Some(_) => {}
+                // Positive tiers and an unset effort keep the tier gate.
+                None => {
+                    crate::reasoning_effort::check_declared(
+                        &tiers_source,
+                        &declared_levels,
+                        request.reasoning.as_ref().and_then(|r| r.effort.as_ref()),
+                        can_disable,
+                    )?;
+                }
+            }
         }
         let stream_response = match protocol {
             RigProtocol::Chat => {
@@ -614,6 +648,24 @@ fn stream_via_rig_attempt(
         };
 
         let (tx, rx) = mpsc::channel(RESPONSE_STREAM_CHANNEL_CAPACITY);
+
+        // Fork (2026-12-04, plan §2.0): the request went out with the vendor
+        // default although the user explicitly turned reasoning off. Say so
+        // before the first model event; core turns this into a per-turn notice
+        // (never an assistant message) and dedupes per turn, so retries and
+        // tool continuations within one turn report it once.
+        if let Some(crate::reasoning_effort::OffDecision::VendorDefault(reason)) = off_decision {
+            let _ = tx
+                .send(Ok(codex_api::ResponseEvent::ReasoningControl(
+                    codex_api::ReasoningControlEvent {
+                        requested: codex_protocol::openai_models::ReasoningEffort::None,
+                        effective:
+                            codex_protocol::protocol::ReasoningControlEffective::VendorDefault,
+                        reason: Some(reason),
+                    },
+                )))
+                .await;
+        }
 
         let custom_tool_names = std::sync::Arc::new(tool_meta.custom_names);
         // Filled by the pump when the attempt ends PAUSED; the chainer below

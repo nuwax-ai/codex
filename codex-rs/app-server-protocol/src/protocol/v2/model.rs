@@ -192,6 +192,20 @@ pub struct ModelReroutedNotification {
     pub reason: ModelRerouteReason,
 }
 
+/// Fork (nuwax-codex, 2026-12-04): an explicit "reasoning off" request went
+/// out with the vendor default because the route has no known off encoding.
+/// Informational; the turn continues. Once per turn.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ReasoningControlNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub requested: codex_protocol::openai_models::ReasoningEffort,
+    pub effective: codex_protocol::protocol::ReasoningControlEffective,
+    pub reason: Option<codex_protocol::protocol::ReasoningControlFallbackReason>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]

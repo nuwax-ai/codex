@@ -24,6 +24,7 @@ pub use codex_client::RequestTelemetry;
 pub use codex_client::ReqwestTransport;
 pub use codex_client::StreamResponse;
 pub use codex_client::TransportError;
+pub use codex_protocol::protocol::ReasoningControlEvent;
 
 pub use crate::api_bridge::map_api_error;
 pub use crate::auth::AgentIdentityTelemetry;

@@ -78,6 +78,7 @@ fn the_groups_seeds_pass_the_reserved_provider_isolation_check() {
         stream_idle_timeout_ms: Some(owned("120000")),
         bridge: Some(owned("rig")),
         reasoning_effort_levels: Some(owned("low,high,max")),
+        thinking_off_style: Some(owned(r#"{"env-model":"chat_template_kwargs"}"#)),
     };
     if let Err(error) =
         validate_env_group_isolation(&stack(vec![seed_layer(input)]), NUWAX_ENV_PROVIDER_ID)

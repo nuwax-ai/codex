@@ -247,6 +247,9 @@ impl ChatWidget {
             ServerNotification::ModelVerification(notification) => {
                 self.on_app_server_model_verification(&notification.verifications)
             }
+            // Fork (2026-12-04): informational; the TUI shows nothing for it
+            // in this pass. Electron renders it as a non-assistant notice.
+            ServerNotification::ReasoningControl(_) => {}
             ServerNotification::ModelSafetyBufferingUpdated(notification) => {
                 self.on_model_safety_buffering_updated(notification, replay_kind)
             }

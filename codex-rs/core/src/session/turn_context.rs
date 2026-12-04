@@ -399,6 +399,9 @@ pub struct TurnContext {
     turn_grants: Arc<StdMutex<TurnGrants>>,
     pub(crate) server_model_warning_emitted: AtomicBool,
     pub(crate) model_verification_emitted: AtomicBool,
+    /// Fork (2026-12-04): the "reasoning off fell back to vendor default"
+    /// notice is reported once per turn, across retries and tool continuations.
+    pub(crate) reasoning_control_emitted: AtomicBool,
     /// Effective cyber treatment for this turn, including any child-agent inheritance.
     pub(crate) cyber_access_program: Option<CyberAccessProgram>,
 }
@@ -481,6 +484,7 @@ impl TurnContext {
             turn_grants: Arc::default(),
             server_model_warning_emitted: AtomicBool::new(false),
             model_verification_emitted: AtomicBool::new(false),
+            reasoning_control_emitted: AtomicBool::new(false),
             cyber_access_program: None,
         }
     }
@@ -897,6 +901,9 @@ impl TurnContext {
             model_verification_emitted: AtomicBool::new(
                 self.model_verification_emitted.load(Ordering::Relaxed),
             ),
+            reasoning_control_emitted: AtomicBool::new(
+                self.reasoning_control_emitted.load(Ordering::Relaxed),
+            ),
             cyber_access_program: self.cyber_access_program,
         }
     }
@@ -1178,6 +1185,7 @@ impl Session {
             turn_grants: Arc::default(),
             server_model_warning_emitted: AtomicBool::new(false),
             model_verification_emitted: AtomicBool::new(false),
+            reasoning_control_emitted: AtomicBool::new(false),
             cyber_access_program: None,
         }
     }

@@ -273,7 +273,7 @@ provider 常用字段：
 | `request_max_retries` / `stream_max_retries` / `stream_idle_timeout_ms` | 可选；重试与流空闲超时 |
 | `reasoning_effort_levels` | 可选；该网关的模型真实接受的 effort 档位(如 `["low","high","max"]`)，见 §4 |
 | `thinking_off` | 可选；Chat 线上"关闭思考"的显式机制，**按模型 id** 配置，如 `thinking_off = { "qwen4-35b-a3b" = "chat_template_kwargs" }`。命中时显式关闭发 `chat_template_kwargs = { enable_thinking = false }` 并省略 `reasoning_effort`；未配置时行为不变（仍发 `none`）。仅 **chat wire + rig 桥**（其它 wire/桥在配置加载期拒绝，避免“配置了却没生效”）；当前只支持 `chat_template_kwargs`，未知值同样在加载期报错（2026-12-04 起） |
-| `reasoning_can_disable` | 可选，三态：`true` = 显式关闭合法；`false` = 关闭在发请求前拒绝（须与 `reasoning_effort_levels` 同配，且不得与非空 `thinking_off` 并存，否则加载期报错）；不设 = 有 `thinking_off` 机制 ⇒ true，否则厂商目录该模型有 `toggle` ⇒ true，否则沿用"声明档位即始终思考"。**provider 级**：会整体覆盖目录的按模型推断，只在单模型家族的 provider 上声明。与 `reasoning_effort_levels`（允许档位）、`thinking_off`（怎么编码关闭）三轴独立（2026-12-04 起） |
+| `reasoning_can_disable` | 可选，三态：`true` = 显式关闭合法；`false` = 关闭在发请求前拒绝（须与 `reasoning_effort_levels` 同配，且不得与非空 `thinking_off` 并存，否则加载期报错）；不设 = 有 `thinking_off` 机制 ⇒ true，否则厂商目录该模型有 `toggle` ⇒ true，否则沿用"声明档位即始终思考"。**provider 级**：会整体覆盖目录的按模型推断，只在单模型家族的 provider 上声明。与 `reasoning_effort_levels`（允许档位）、`thinking_off`（怎么编码关闭）三轴独立。**Chat 显式 Off 的决策顺序**：`false` → 本地拒绝；精确模型 `thinking_off` 条目 → 按声明编码；`true` → 只跳过内置"禁止"记录、继续查编码；已验证路由表（按规范化 Base URL + 精确模型 id）→ `none` 或拒绝；其余 → 厂商默认 + 提示（2026-12-04 起） |
 | `api_key` | **方式一（默认）**：直接保存的 API key（TUI 向导默认方式，输入框隐藏、配置文件 0600）。与 `env_key`/`experimental_bearer_token`/`auth`/`aws` 互斥，冲突启动即报错；错误、日志与 `config/read` 层视图均不回显该值 |
 | `models` | 可选；该 provider 服务的模型 slug 列表。声明后 `/model` 恰好列出这些模型（不再显示与本 provider 无关的内置 GPT 种子）；每个 slug 的窗口/档位元数据仍从内置厂商目录按 slug 解析，未知 slug 用占位元数据（272k 窗口）并告警。空列表、空串、重复 slug（不分大小写）启动即报错。`-m`/`NUWAX_MODEL` 选声明外的模型不受限制 |
 
@@ -608,7 +608,7 @@ ACP 是 stdio 协议服务，由 ACP 宿主配置上述命令、工作目录和�
 | `NUWAX_MODEL_REASONING_EFFORT` | 可选：Default 模式使用的 effort 档位；不设则由适配器兜底（档位表首项 → `medium`）。**不影响 Plan 模式**（见 §4） |
 | `NUWAX_REASONING_EFFORT_LEVELS` | 可选：逗号分隔的 rig 档位词，声明后选表外档位在请求发出前报错。**只有这一种拼写**；适配器只做形状解析，实际校验由引擎执行 |
 | `NUWAX_DISABLE_THINKING` | `true`/`1`/`yes`/`on` = 把 effort 固定为 `none`（关闭思考）；始终思考的模型会拒绝，这时改给显式档位 |
-| `NUWAX_THINKING_OFF` | 可选。按精确模型 ID 声明 rig Chat 线路的关闭方式，如 `'{"qwen4-35b-a3b":"chat_template_kwargs"}'`。`{}` 停用自动推导。未设置时按**精确模型 id** 自动配置：网关服务 `qwen4-35b-a3b` 即写入（与部署地址无关；其它 Qwen4 id 不推导）。该机制需要引擎本身支持 `thinking_off` 字段（随含该字段的引擎版本发布；ACP 与 Harness 配套发版，不按引擎版本号门禁——源码构建的引擎报告 `0.0.0` 属正常）。更多实测组合及配置见 [Qwen4 实测与配置](my-docs/qwen4-thinking-off-2026-12-04.md#13-按网关记录-chat-实测结果) |
+| `NUWAX_THINKING_OFF_STYLE` | 可选（原名 `NUWAX_THINKING_OFF`，ACP 1.2.72 用旧名发版，适配器保留旧名为别名并按解析后的 JSON 判冲突；**引擎只认新名**）：JSON `{ "<精确模型 id>": "<机制>" }`，声明该模型在 Chat 线上"关闭思考"的写法。首版机制：`chat_template_kwargs`（vLLM/sglang/Qwen 自建）。显式 Off 命中条目时按声明编码且**不发** `reasoning_effort`。未设置时按下面的 Chat 契约决定：命中已验证路由表 → 发 `reasoning_effort:"none"`（MiMo Token Plan flash/pro）；已确认不可关（GLM-5.3-Flash Coding Plan）→ 发请求前拒绝；其余 → **省略**并提示"本轮使用厂商默认"。可随完整启动组或附着到 `-c model_provider=<自定义 id>`；附着内置 provider（openai 等）报错（2026-12-04 起） |
 | `NUWAX_PROVIDER_ID` / `NUWAX_PROVIDER_NAME` | 可选 provider ID / 展示名，不需要时不设 |
 | `NUWAX_CONFIG` | 可选 JSON 对象，传入会话配置；高级配置需核对网关覆盖优先级 |
 | `MODEL_PROVIDER` | 无活动网关时可选的 provider 选择；不要用它与环境网关表达矛盾选择 |

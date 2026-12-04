@@ -697,6 +697,25 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   一个可关模型而写 `true`，会同时放行同一 provider 上始终思考的模型。只应在单模型家族的
   provider 上声明；多家族 provider 保持不设，交给目录按模型决定。
 - 无档位声明（`declared.is_empty()`）时线仍宽松，这条轴不被查询。
+- **Chat 显式 Off 的五步决策（2026-12-05 M5a）**：桥在 `stream.rs` 对每个显式
+  `Some(ReasoningEffort::None)` 请求解析一次 `OffDecision`，档位门与编码器共用：
+  ① `reasoning_can_disable=false` → 本地拒绝；② 精确模型有 `thinking_off` 条目 → 按声明
+  编码（Qwen4：只发模板开关、不发 effort）；③ `=true` → **只跳过④的禁止记录，继续查编码**
+  （避免 MiMo 显式 true 提前回退丢掉 `none`）；④ 内置窄表 `VERIFIED_ROUTES`（桥接层常量，
+  按**规范化 Base URL（含路径、不含 query）+ 精确模型 id** 匹配；首版：MiMo Token Plan
+  flash/pro → `none`，GLM-5.3-Flash Coding Plan → 禁止）；⑤ 其余 → **省略**并发一次
+  `ReasoningControl` 通知。显式 Off **先于**档位门分流——否则未知模型一旦声明档位，`none`
+  会在旧的档位拒绝分支被提前拒掉。正数档位不受影响。
+- **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
+  （`TurnContext::reasoning_control_emitted`，重试与工具续步合并）→ `EventMsg::ReasoningControl`
+  → app-server `reasoningControl` 通知（`threadId/turnId/requested/effective/reason`）。它是
+  瞬态事件（rollout 不持久化、不进助手历史），不改写会话保存的 Off 选择；TUI 本轮不渲染，
+  Electron 在 M5c 按 `sessionId+turnId` 去重消费。
+- `NUWAX_THINKING_OFF_STYLE`（引擎新名，ACP 旧名 `NUWAX_THINKING_OFF` 留别名）：
+  `nuwax_env.rs` 解析 JSON 映射种进 provider `thinking_off`——随完整启动组，或附着到
+  `-c model_provider=<自定义 id>`；间接选中（config.toml/profile）报错点名变量；附着内置
+  provider（openai/amazon-bedrock*/gcp/ollama/lmstudio）报错——加载器会用内置定义重建它们并
+  丢弃该字段。`thinking_off` 已加入 `env_group_isolation` 白名单。
 - 目录快照：在仓库根目录执行 `make update-model-catalog`，按 `Cargo.lock` 锁定的
   rig-core 快照刷新 `models-manager/vendor/catalog.json`。`_meta.rig_path` 和
   `rig_generated_at` 记录来源。rig 升级后需要显式运行该目标，让 `toggle` 推断使用新目录。

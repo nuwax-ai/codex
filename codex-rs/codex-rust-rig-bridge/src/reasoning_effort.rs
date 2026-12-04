@@ -24,6 +24,8 @@ use std::sync::LazyLock;
 
 use codex_api::ApiError;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::ReasoningControlFallbackReason;
+use reqwest_rig as reqwest13;
 use rig_core::catalog::ModelSpec;
 use rig_core::catalog::ReasoningSupport;
 use rig_core::completion::Effort;
@@ -125,6 +127,144 @@ pub(crate) fn resolve_can_disable(provider: &codex_api::Provider, model: &str) -
         return toggle;
     }
     false
+}
+
+/// What the Chat wire does with an explicit "reasoning off" intent on one
+/// route, decided once per request and shared by the gate and the encoder
+/// (fork 2026-12-04, plan §2.0). Resolution, first match wins:
+///
+/// 1. `reasoning_can_disable = false` → [`Self::Refuse`]: the operator said
+///    this route cannot be turned off; refuse before anything is sent.
+/// 2. A `thinking_off` entry for the exact model → [`Self::Mechanism`].
+/// 3. `reasoning_can_disable = true` → only skips step 4's *forbidden*
+///    records; encoding records in step 4 still apply.
+/// 4. The verified-route table ([`verified_route`]): a `none` record →
+///    [`Self::EffortNone`]; a forbidden record (not skipped) → [`Self::Refuse`].
+/// 5. Otherwise [`Self::VendorDefault`]: send nothing, let the deployment
+///    default decide, and tell the user this request was not explicitly
+///    turned off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OffDecision {
+    Refuse,
+    Mechanism(codex_client::ThinkingOff),
+    EffortNone,
+    VendorDefault(ReasoningControlFallbackReason),
+}
+
+impl OffDecision {
+    /// The refusal text for [`Self::Refuse`], naming the knob to change.
+    pub(crate) fn refusal_message(source: &str, declared: &[Effort], model: &str) -> String {
+        format!(
+            "{source} say this gateway's models always think, so reasoning cannot be \
+             turned off for `{model}`; this model takes {}. Set \
+             model_providers.<id>.reasoning_can_disable = true if this model can be \
+             turned off, or declare a thinking_off entry for it",
+            tier_list(declared)
+        )
+    }
+}
+
+/// A verified Chat route: exact request model, wire, and the normalized base
+/// URL (scheme, host, port, path; no query — the bridge appends query params
+/// separately and a gateway may route on them). Same model on another
+/// endpoint is a different route and gets no record.
+struct VerifiedRoute {
+    base_url: &'static str,
+    model: &'static str,
+    off: VerifiedOff,
+}
+
+enum VerifiedOff {
+    /// The gateway takes `reasoning_effort:"none"` for thinking off.
+    EffortNone,
+    /// The gateway refuses to turn thinking off for this model.
+    Forbidden,
+}
+
+/// Routes with real-gateway evidence for how they spell "reasoning off".
+/// Every entry needs a recorded probe (see plan §7.1); never infer from a
+/// model name. Keep sorted by base URL for review.
+const VERIFIED_ROUTES: &[VerifiedRoute] = &[
+    // 2026-12-04: `reasoning_effort:"none"`, `thinking.type=disabled` and
+    // `chat_template_kwargs.enable_thinking=false` all produced
+    // `reasoning_chars=0` on both mimo-v2.6-flash and mimo-v2.6-pro.
+    VerifiedRoute {
+        base_url: "https://token-plan-cn.xiaomimimo.com/v1",
+        model: "mimo-v2.6-flash",
+        off: VerifiedOff::EffortNone,
+    },
+    VerifiedRoute {
+        base_url: "https://token-plan-cn.xiaomimimo.com/v1",
+        model: "mimo-v2.6-pro",
+        off: VerifiedOff::EffortNone,
+    },
+    // GLM-5.3 on the Coding Plan rejects thinking off with a 400 that names
+    // the model; refuse here instead of paying for that round trip.
+    VerifiedRoute {
+        base_url: "https://open.bigmodel.cn/api/coding/paas/v4",
+        model: "GLM-5.3-Flash",
+        off: VerifiedOff::Forbidden,
+    },
+];
+
+/// The normalized base URL a request goes to, matching what the bridge
+/// actually dials: scheme (ws→http), host, port and path, no query or
+/// fragment, no trailing slash.
+pub(crate) fn normalized_base_url(base_url: &str) -> Option<String> {
+    let mut url = reqwest13::Url::parse(base_url).ok()?;
+    match url.scheme() {
+        "ws" => {
+            let _ = url.set_scheme("http");
+        }
+        "wss" => {
+            let _ = url.set_scheme("https");
+        }
+        _ => {}
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.to_string().trim_end_matches('/').to_owned())
+}
+
+fn verified_route(base_url: &str, model: &str) -> Option<&'static VerifiedOff> {
+    // A base URL with its own query is not a verified route: the bridge moves
+    // the query onto every request and a gateway may route on it, so the
+    // evidence does not transfer. Check before normalizing, which drops it.
+    let parsed = reqwest13::Url::parse(base_url).ok()?;
+    if parsed.query().is_some() {
+        return None;
+    }
+    let normalized = normalized_base_url(base_url)?;
+    VERIFIED_ROUTES
+        .iter()
+        .find(|route| route.base_url == normalized && route.model == model)
+        .map(|route| &route.off)
+}
+
+/// Resolve the Chat wire's response to an explicit off intent. `base_url` is
+/// the provider's configured base URL (query included); `model` is the exact
+/// request model.
+pub(crate) fn resolve_off_decision(
+    provider: &codex_api::Provider,
+    base_url: &str,
+    model: &str,
+) -> OffDecision {
+    if provider.reasoning_can_disable == Some(false) {
+        return OffDecision::Refuse;
+    }
+    if let Some(mechanism) = thinking_off_for(provider, model) {
+        return OffDecision::Mechanism(mechanism);
+    }
+    let skip_forbidden = provider.reasoning_can_disable == Some(true);
+    match verified_route(base_url, model) {
+        Some(VerifiedOff::EffortNone) => OffDecision::EffortNone,
+        Some(VerifiedOff::Forbidden) if !skip_forbidden => OffDecision::Refuse,
+        _ => OffDecision::VendorDefault(if provider.reasoning_can_disable == Some(true) {
+            ReasoningControlFallbackReason::CapabilityWithoutEncoding
+        } else {
+            ReasoningControlFallbackReason::OffEncodingUnknown
+        }),
+    }
 }
 
 /// The Chat wire's way to turn reasoning off for `model`, as this provider
@@ -786,5 +926,151 @@ mod tests {
             "the message must say what an empty list would mean: {}",
             message_of(&error)
         );
+    }
+
+    fn test_provider(base_url: &str) -> codex_api::Provider {
+        codex_api::Provider {
+            name: "test".into(),
+            base_url: base_url.into(),
+            query_params: None,
+            headers: http::HeaderMap::new(),
+            retry: codex_api::RetryConfig {
+                max_attempts: 1,
+                base_delay: std::time::Duration::ZERO,
+                retry_429: false,
+                retry_5xx: false,
+                retry_transport: false,
+            },
+            stream_idle_timeout: std::time::Duration::from_secs(1),
+            max_output_tokens: None,
+            hosted_results_replay: None,
+            anthropic_prompt_caching: None,
+            trailing_tool_result_user_turn: None,
+            reasoning_effort_levels: None,
+            thinking_off: None,
+            reasoning_can_disable: None,
+        }
+    }
+
+    fn mimo(base_url: &str) -> codex_api::Provider {
+        test_provider(base_url)
+    }
+
+    /// The Chat wire's response to an explicit off intent, in decision order.
+    #[test]
+    fn off_decision_follows_the_five_steps() {
+        // 1. Explicit `false` refuses, whatever else is declared.
+        let mut provider = mimo("https://token-plan-cn.xiaomimimo.com/v1");
+        provider.reasoning_can_disable = Some(false);
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "mimo-v2.6-flash"),
+            OffDecision::Refuse
+        );
+        // 2. An exact-model mechanism is encoded as that mechanism.
+        let mut provider = test_provider("https://m10092.nuwax.com/v1");
+        provider.thinking_off = Some(
+            [(
+                "qwen4-35b-a3b".to_owned(),
+                codex_client::ThinkingOff::ChatTemplateKwargs,
+            )]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "qwen4-35b-a3b"),
+            OffDecision::Mechanism(codex_client::ThinkingOff::ChatTemplateKwargs)
+        );
+        // 3. `true` does not stop the lookup: the verified `none` record still applies.
+        let mut provider = mimo("https://token-plan-cn.xiaomimimo.com/v1");
+        provider.reasoning_can_disable = Some(true);
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "mimo-v2.6-flash"),
+            OffDecision::EffortNone
+        );
+        // 4. Verified routes: `none` on MiMo, forbidden on GLM-5.3-Flash's
+        //    Coding Plan, and `true` skips only the forbidden record.
+        let provider = mimo("https://token-plan-cn.xiaomimimo.com/v1");
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "mimo-v2.6-pro"),
+            OffDecision::EffortNone
+        );
+        let provider = test_provider("https://open.bigmodel.cn/api/coding/paas/v4");
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "GLM-5.3-Flash"),
+            OffDecision::Refuse
+        );
+        let mut provider = test_provider("https://open.bigmodel.cn/api/coding/paas/v4");
+        provider.reasoning_can_disable = Some(true);
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "GLM-5.3-Flash"),
+            OffDecision::VendorDefault(ReasoningControlFallbackReason::CapabilityWithoutEncoding)
+        );
+        // 5. Everything else falls back to the vendor default, with the
+        //    reason naming which axis was missing.
+        let provider = test_provider("https://m10092.nuwax.com/v1");
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "qwen4-35b-a3b"),
+            OffDecision::VendorDefault(ReasoningControlFallbackReason::OffEncodingUnknown)
+        );
+        let mut provider = test_provider("https://m10092.nuwax.com/v1");
+        provider.reasoning_can_disable = Some(true);
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "qwen4-35b-a3b"),
+            OffDecision::VendorDefault(ReasoningControlFallbackReason::CapabilityWithoutEncoding)
+        );
+    }
+
+    /// Verified records are bound to the exact endpoint: same model on another
+    /// host, port or path inherits nothing, and a base URL with its own query
+    /// does not match (the bridge appends query params separately).
+    #[test]
+    fn verified_routes_match_the_normalized_endpoint_only() {
+        let mimo_route = "https://token-plan-cn.xiaomimimo.com/v1";
+        let provider = test_provider("https://token-plan-cn.xiaomimimo.com/v1/");
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "mimo-v2.6-flash"),
+            OffDecision::EffortNone,
+            "a trailing slash is the same endpoint"
+        );
+        for other in [
+            "https://token-plan-cn.xiaomimimo.com",
+            "https://token-plan-cn.xiaomimimo.com/anthropic",
+            "https://token-plan-cn.xiaomimimo.com:8443/v1",
+            "https://example.xiaomimimo.com/v1",
+        ] {
+            let provider = test_provider(other);
+            assert_eq!(
+                resolve_off_decision(&provider, &provider.base_url, "mimo-v2.6-flash"),
+                OffDecision::VendorDefault(ReasoningControlFallbackReason::OffEncodingUnknown),
+                "{other} must not inherit the record"
+            );
+        }
+        let provider = test_provider(&format!("{mimo_route}?tenant=other"));
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "mimo-v2.6-flash"),
+            OffDecision::VendorDefault(ReasoningControlFallbackReason::OffEncodingUnknown),
+            "a base URL with its own query is not a verified route"
+        );
+        // An explicit default port is the same endpoint after normalization.
+        let provider = test_provider("https://token-plan-cn.xiaomimimo.com:443/v1");
+        assert_eq!(
+            resolve_off_decision(&provider, &provider.base_url, "mimo-v2.6-flash"),
+            OffDecision::EffortNone
+        );
+    }
+
+    /// The refusal names the model, the tiers and the knob to change.
+    #[test]
+    fn off_refusal_names_model_tiers_and_knob() {
+        let provider = test_provider("https://open.bigmodel.cn/api/coding/paas/v4");
+        let declared = levels(&["low", "high", "max"]).expect("tiers");
+        let message = OffDecision::refusal_message(
+            "the effort tiers declared for model `GLM-5.3-Flash`",
+            &declared,
+            "GLM-5.3-Flash",
+        );
+        assert!(message.contains("GLM-5.3-Flash"));
+        assert!(message.contains("`max`"));
+        assert!(message.contains("reasoning_can_disable"));
     }
 }

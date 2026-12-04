@@ -8,6 +8,26 @@ rig 0.47.2 和刷新后的目录快照。ACP `1.2.72` 已使用旧变量 `NUWAX_
 **输入**：Qwen4 真机矩阵、nuwaxcode / opencode 抓包、上游 `variant.ts` 方言设计，
 以及用户关于自定义模型默认使用厂商设置、显式配置关闭方式的决定。
 
+## 实施进展（2026-12-05 凌晨：M5a 已落库，待 M5c 联调）
+
+- **引擎 M5a 完成**：`OffDecision` 五步决策（`reasoning_effort::resolve_off_decision`），
+  桥接层常量窄表 `VERIFIED_ROUTES`（规范化 Base URL + 精确模型；首版 MiMo Token Plan
+  flash/pro `none`、GLM-5.3-Flash Coding Plan 禁止；带 query 的 base URL 不命中）；
+  显式 Off 在 `stream.rs` 先于档位门分流，编码按决策（模板开关 / `none` / 省略）；
+  回退通知 `ResponseEvent::ReasoningControl` → core 每轮一次 → app-server
+  `reasoningControl`（瞬态，不进历史；TUI 不渲染）。
+- `NUWAX_THINKING_OFF_STYLE` 引擎种子：完整启动组 / `-c model_provider=<自定义 id>`；
+  间接选中与内置 provider 均报错点名；`thinking_off` 入 `env_group_isolation` 白名单。
+- **测试**：桥 lib **299 passed / 1 skipped**（+3 单测：五步决策、端点匹配、拒绝文案）；
+  桥 wire **+5**（最终 HTTP body：Vendor default 省略、模板开关无 effort、`false` 零请求、
+  未知路由回退且只报一次、正档位不受影响）；`codex-utils-cli` **+6**（种子/附着/内置拒绝/
+  无 provider 拒绝/非法 JSON/显式 CLI provider）；`codex-config` 隔离 fixture 含 `thinking_off`；
+  `nuwax_env_group_isolation` smoke 2/2。protocol/rollout/trace/otel/tui/app-server 编译通过。
+  `record_context_updates_…persists_split_file_system_policy_to_rollout` 在 HEAD 基线上同样失败
+  （已 stash 验证），与本改动无关。
+- **待办**：M5c（ACP 撤推导、新旧名兼容、`fallbackEffort` 按 Chat 门控、Electron 消费通知）；
+  发版顺序：引擎先发 → ACP 锁版本联调。
+
 ## 0. 结论先行
 
 | 发现 / 决策 | 要点 |
