@@ -12,7 +12,8 @@
 |---|---|
 | **nuwaxcode / opencode 都不是"做对了"，是"没发"** | 抓包实证：两者对自定义 `openai-compatible` 的 qwen4 **均不发任何 reasoning 字段**，`CLAUDE_CODE_DISABLE_THINKING` / `NUWAX_DISABLE_THINKING` 被**完全忽略**；模型能答是因为 m10092 **默认关**。若部署默认改为开，两者会静默开始思考。 |
 | **harness 的问题只有一个词** | `reasoning_effort:"none"` 是 OpenAI 私有词表；没有其它厂商用它表达关闭（上游方言表也印证：DeepSeek `thinking.disabled`、GLM `chat_template_kwargs.enable_thinking`、MiniMax `thinking_mode`、Kimi `thinking`）。 |
-| **方案：三层** | ① 环境变量面板（用户可显式选写法/档位/能否关）；② `thinking_off` 泛化为 **body 层 Overlay**（一套编码支持多家拼写）；③ ACP 侧"能力缺失 ⇒ 降级"规则替代精确 id 白名单。 |
+| **用户决策（2026-12-04）** | (a) **无元数据的模型默认省略**，不做任何参数设置——否则 agent 无法正常使用模型；只有用户**显式设置环境变量**才改写请求。(b) **不新增 `omit` 模式**（省略就是默认行为，不需要一个变量来表达）。(c) 新环境变量必须有明确设计理由、含义不重叠；先调研其它 agent 的参数再定（§2 调研、§2.1 最终清单）。 |
+| **方案：三层** | ① 环境变量面板（**收敛为 1 个新增**：`NUWAX_THINKING_OFF`；`CAN_DISABLE` 与 `CHAT_REASONING_MODE` 不做，理由见 §2.1）；② `thinking_off` 泛化为 **body 层 Overlay**（一套编码支持多家拼写）；③ ACP 侧**停止自动推导**，无元数据 ⇒ 省略。 |
 | **上游可借鉴的是抽象，不是数据** | 上游 qwen 的模板开关只在厂商专属 provider（nvidia 等）生效，`openai-compatible` 自定义路由拿不到；我们用的是**同一 Overlay 思路**，但面向自定义网关。 |
 
 ## 1. 抓包证据（同一路由 `m10092/v1` + `qwen4-35b-a3b`）
@@ -30,41 +31,47 @@
 新版 `nvidiaChat` 的 `toggleOnly("qwen") ⇒ templateToggle("enable_thinking")` 只对
 `providerID==="nvidia"` 生效，自定义路由拿不到。
 
-## 2. 环境变量面板（新增，全部可选，未设置 = 旧行为）
+## 2. 环境变量面板（调研后收敛）
 
-设计原则：**懂的人能精确表达；不懂的人零配置不变**。非法值一律 fail-fast 点名变量。
-`NUWAX_` 为正名，`CODEX_` 为别名（沿用现有别名规则：两种拼写冲突即报错）。
+### 2.0 设计原则（用户要求）
 
-| 变量 | 取值 | 作用 | 落点 |
+1. **默认不干预**：没有元数据的模型，引擎**一个 reasoning 字段都不发**（与 opencode / nuwaxcode
+   一致），保证任何模型开箱能用；只有用户显式设置变量才改写。
+2. **一个变量只回答一个问题**，变量之间不重叠；每个变量能说清"没有它时会怎样"。
+3. **非法值 fail-fast 点名变量**；`NUWAX_` 正名、`CODEX_` 别名沿用现有规则。
+
+### 2.1 其它 agent 的参数对比
+
+| agent | 怎么表达"关思考" | 怎么表达"怎么关" | 启发 |
 |---|---|---|---|
-| **`NUWAX_THINKING_OFF`**（已有，ACP 侧） | JSON `{ "<model>": "<mechanism>" }`，机制见 §3 | 按模型声明关闭写法；`{}` 停用自动推导 | provider `thinking_off` |
-| **`NUWAX_REASONING_CAN_DISABLE`**（新） | `true` / `false` | 显式声明"能否关"（三态轴的显式态）；`false` 须与 `NUWAX_REASONING_EFFORT_LEVELS` 同配 | provider `reasoning_can_disable` |
-| **`NUWAX_REASONING_EFFORT_LEVELS`**（已有） | 逗号档位表 | 允许哪些正数档位 | provider `reasoning_effort_levels` |
-| **`NUWAX_MODEL_REASONING_EFFORT`**（已有） | 档位词 / `none` | 本次请求的档位 / 关闭意图 | `model_reasoning_effort` |
-| **`NUWAX_DISABLE_THINKING`**（已有） | `1/true/yes/on` | 把 effort 固定为 `none`（**意图**） | ACP → `effort=none` |
-| **`NUWAX_CHAT_REASONING_MODE`**（新） | `effort`（默认）/ `template` / `omit` | **chat 线编码策略**：`effort`=发 `reasoning_effort`（旧行为）；`template`=显式关闭时改发 `chat_template_kwargs.enable_thinking=false`（等价于对**所有**模型配 `thinking_off`，适合 vLLM/sglang 自建部署）；`omit`=显式关闭时**省略**字段（依赖部署默认关，与 nuwaxcode 行为一致，并打 warn） | 桥编码分支 |
+| **opencode（上游）** | 用户选 `variant`（`none`/`low`/`high`/`thinking`…），**没有环境变量** | 按 provider 包名 + 模型 id 的**方言表**决定写法（`packages/core/src/variant.ts`）；配置文件可按模型声明 `capabilities.reasoning: {supported, toggle, effort[], budget}` | "能力声明"与"写法"分离；写法由**方言表**而非用户决定；自定义 `openai-compatible` 路由无方言 ⇒ **不发** |
+| **nuwaxcode** | 无（不读任何关闭变量） | 无 | 不发字段；靠部署默认 |
+| **claude-code** | `CLAUDE_CODE_DISABLE_THINKING`、`MAX_THINKING_TOKENS` | 固定 Anthropic 写法 | 意图变量只有开关与预算，不暴露写法 |
+| **codex CLI（上游）** | `CODEX_MODEL_REASONING_EFFORT` | 固定 OpenAI 写法 | 同上 |
+| **harness（现状）** | `NUWAX_DISABLE_THINKING`（意图）、`NUWAX_MODEL_REASONING_EFFORT`、`NUWAX_REASONING_EFFORT_LEVELS`（档位门）、`NUWAX_THINKING_OFF`（按模型写法，ACP） | — | 已经比同类多一个"写法"维度，因为它要服务多家兼容网关 |
 
-### 2.1 为什么要 `NUWAX_CHAT_REASONING_MODE`
+结论：**其它 agent 都不暴露"写法"**，因为它们面向固定协议；harness 面向多家兼容网关，写法
+维度是必要的那一个。但"能否关"（`CAN_DISABLE`）与"编码策略"（`CHAT_REASONING_MODE`）
+与现有变量重叠，**不新增**：
 
-`thinking_off` 是按模型 map，适合"一个 provider 多模型"；但自建部署用户通常**整条路由**
-都是同一种网关（vLLM/sglang 全部吃模板开关），让他为每个模型 id 写一遍 map 很烦。
-`NUWAX_CHAT_REASONING_MODE=template` 一个变量覆盖整条路由，`thinking_off` 的按模型
-条目仍可叠加（map 优先于 mode）。`omit` 给"我知道这台默认关、就想跟 nuwaxcode 一样"
-的用户一个**显式**选择，并记录 warn（不把"省略后的 200"当已关闭）。
+| 原拟变量 | 不做的理由 | 由谁覆盖 |
+|---|---|---|
+| `NUWAX_REASONING_CAN_DISABLE` | "能否关"已由 `NUWAX_REASONING_EFFORT_LEVELS`（声明档位即启动门）+ 目录 toggle + `THINKING_OFF` 隐含 三者决定；再加一个布尔会让用户困惑"配了 LEVELS 还要不要配 CAN_DISABLE" | 保留 config.toml 的 provider 字段 `reasoning_can_disable`（给 config.toml 用户），**不做环境变量** |
+| `NUWAX_CHAT_REASONING_MODE` | `template` 等价于对所有模型配 `THINKING_OFF`；`omit` 就是默认行为（用户决策 b）；`effort` 也是默认 | `NUWAX_THINKING_OFF` 已能表达 |
+| `omit` 模式 | 与默认行为重复，且制造"配了但没关"的模糊 | 默认即省略 |
 
-### 2.2 引擎侧接线（`utils/cli/src/nuwax_env.rs`）
+### 2.2 最终清单（只新增/补齐 1 个）
 
-现有机制：`NUWAX_*` 启动组 → `nuwax_env_overrides()` → 种进 `model_providers.nuwax-env.*`。
-新增两个种子，照 `reasoning_effort_levels` 的模式（可附着到显式选中的 provider，或随组）：
+| 变量 | 取值 | 回答的问题 | 未设置时 |
+|---|---|---|---|
+| **`NUWAX_THINKING_OFF`**（ACP 已有，**补引擎侧种子**） | JSON `{ "<model>": "<mechanism>" }`，首版机制：`chat_template_kwargs`、`thinking_type` | 关闭时线上怎么写（按模型） | 无元数据 ⇒ **省略字段**；有目录档位 ⇒ 发 `reasoning_effort:"none"`（旧行为） |
+| `NUWAX_DISABLE_THINKING`（已有） | `1/true/yes/on` | 意图：把 effort 钉成 `none` | 不关闭 |
+| `NUWAX_MODEL_REASONING_EFFORT`（已有） | 档位词 / `none` | 本次要哪个档位 | 厂商默认 |
+| `NUWAX_REASONING_EFFORT_LEVELS`（已有） | 逗号档位表 | 允许哪些正数档位（启动门） | 不校验 |
 
-- `NUWAX_THINKING_OFF`：解析 JSON → `thinking_off = { "<model>" = "<mechanism>" }`（引擎
-  `validate()` 已校验机制词表与 chat+rig 约束；这里只做形状解析，与 ACP 侧解析器**同一语法**）。
-- `NUWAX_REASONING_CAN_DISABLE`：解析 `true/false` → `reasoning_can_disable`。
-- `NUWAX_CHAT_REASONING_MODE`：新 provider 字段 `chat_reasoning_mode`（枚举，默认 `effort`），
-  `validate()`：`template`/`omit` 要求 chat + rig（同 `thinking_off` 的守卫）。
-
-CLI 直跑（不经 ACP）的用户由此获得与 ACP 相同的表达能力；ACP 侧继续把它消费进 gateway
-provider（已做 `NUWAX_THINKING_OFF`，补 `CAN_DISABLE` 与 `MODE` 两项即可）。
+引擎侧接线：`nuwax_env.rs` 新增 `NUWAX_THINKING_OFF` 种子 → provider `thinking_off`
+（可附着显式选中的 provider 或随启动组），`validate()` 已校验机制词表与 chat+rig。
+CLI 直跑由此获得与 ACP 相同的表达能力。
 
 ## 3. `thinking_off` 泛化：body 层 Overlay
 
@@ -97,21 +104,21 @@ pub enum ChatReasoningOverlay {
 `template_thinking`、`template_thinking_mode`。首版只新增 **`thinking_type`**（MiMo/DeepSeek/Kimi
 三家都实测认），其余待有需求再开，避免"配置能过校验却没有实现"（minimax 复审原则）。
 
-## 4. ACP 侧：能力缺失 ⇒ 降级（替代精确 id 白名单）
+## 4. ACP 侧：停止自动推导（用户决策 a）
 
-当前：`verifiedThinkingOff` 对精确 `qwen4-35b-a3b` 推导模板开关。改为**规则**：
+当前 `verifiedThinkingOff` 对精确 `qwen4-35b-a3b` 自动推导模板开关——**撤掉**。改为：
 
 ```
-若 NUWAX_CHAT_REASONING_MODE 显式设置 → 用它（用户说了算）
-否则若模型在目录有 toggle 行且用户未声明档位 → 推导 thinking_type（DeepSeek/Kimi/MiMo 族）
-否则若模型无目录行（自建）且 provider 为 chat+rig → 推导 chat_template_kwargs，
-     并 warn "unlisted model on a self-hosted route: derived the template switch; set
-     NUWAX_THINKING_OFF='{}' to opt out"
-否则 → 不推导（旧行为，发 none）
+NUWAX_THINKING_OFF 显式设置 → 写进 gateway provider（含磁盘 config.toml provider）
+否则 → 不写任何 thinking_off；引擎按默认：无元数据省略 / 有档位发 none
 ```
 
-这样 Qwen4 自建零配置可用（比 nuwaxcode 多一步**显式关**），DeepSeek/Kimi/MiMo 自动走
-正确拼写，GLM（目录无 toggle）保持拒绝；任何一步用户都可用环境变量覆盖或关掉。
+Qwen4 m10092 的两种可用法：(1) **什么都不配**：`NUWAX_DISABLE_THINKING=1` + `THINKING_OFF`
+未设 → 无元数据 ⇒ **省略** → 200（部署默认关）；(2) 要**显式**关：`NUWAX_THINKING_OFF=
+'{"qwen4-35b-a3b":"chat_template_kwargs"}'` → 模板开关。两条路都通，且都是用户可见的行为。
+
+注意：当前引擎对"有档位声明但无机制"仍发 `reasoning_effort:"none"`（MiMo 路径实测能关）。
+这是**有元数据**的情况，不在"默认省略"范围内——保持不变，否则 MiMo 的关闭会退化成"不发"。
 
 ## 5. 失败通道（仍未做，一起排）
 
@@ -125,9 +132,9 @@ pub enum ChatReasoningOverlay {
 
 | M | 内容 | 验收 |
 |---|---|---|
-| **M5a** | 引擎：`NUWAX_CHAT_REASONING_MODE` + `NUWAX_REASONING_CAN_DISABLE` + `NUWAX_THINKING_OFF` 种子；`chat_reasoning_mode` 字段；`omit` 分支 + warn | 单测：三模式 × 显式关闭/正数档位；真机 Qwen4 三模式抓包 |
+| **M5a** | 引擎：`NUWAX_THINKING_OFF` 种子（仅此一个）；补一条"无元数据 + 显式关闭 ⇒ 省略字段"的锁定测试（当前已如此，防止回退） | 单测：种子形状/附着；真机 Qwen4：不配 ⇒ 省略 200；配 ⇒ 模板开关 200 |
 | **M5b** | 引擎：`ChatReasoningOverlay` + `thinking_type` 变体；`validate()` 词表扩展 | 真机 MiMo chat：`thinking_type` 关闭生效、无 `reasoning_effort` |
-| **M5c** | ACP：消费三个变量；降级规则替代白名单；`canTurnOff` 读 `reasoning_can_disable` | ACP 单测 + Qwen4/DeepSeek/GLM 三路由 e2e |
+| **M5c** | ACP：撤掉 `verifiedThinkingOff` 自动推导；`canTurnOff` 读 `reasoning_can_disable`（config.toml 路径）；版本门槛改 0.18.86 | ACP 单测 + Qwen4（不配/配）/GLM（拒绝）三路由 e2e |
 | **M5d** | 失败通道（引擎变体 → ACP kind → 客户端判定） | 400/本地拒绝均标失败、不进历史 |
 | M6 | DeepSeek "开 + 档位"成对编码（正数档位叠加 `thinking:enabled`） | DeepSeek 真机 |
 
@@ -135,13 +142,14 @@ M5a–c 可合并进 **0.18.86**（与已落库的 `thinking_off` / 三轴一起
 
 ## 7. 风险与边界
 
-1. **`omit` 的语义**：只是"不发"，不保证关；warn 必须可见。文档明示"依赖部署默认"。
-2. **推导的误伤面**：无目录行的自建模型一律推导模板开关，若某网关拒收未知字段会 400——
-   这是上游 nvidia 分支同样的赌注；逃生口 `{}` 一行即可，且日志可见。
+1. **默认省略的语义**：无元数据模型不发字段，关不关由部署默认决定（与 opencode 一致）；
+   文档明示"要显式关就配 `NUWAX_THINKING_OFF`"。
+2. **有档位声明但无机制仍发 `none`**：MiMo 实测可关；Qwen4 这类若用户声明了档位又没配机制
+   会 400——拒绝文案已点名 `THINKING_OFF`/`reasoning_can_disable`，属配置不完整而非引擎问题。
 3. **`thinking_type` 与 `reasoning_effort` 的互斥**：命中 overlay 时**绝不**同时发 effort
    （Qwen4 实测同时发会 400）。
-4. **环境变量数量**：新增 2 个（`CAN_DISABLE`、`CHAT_REASONING_MODE`），都有默认值，
-   未设置 = 旧行为；文档集中在 NUWAX-HARNESS.md 一张表。
+4. **环境变量数量**：新增 0 个（`THINKING_OFF` 已存在于 ACP，本次只补引擎种子）；
+   `reasoning_can_disable` 保留为 config.toml 专用字段。
 5. **ACP 版本门槛**：仍需 ≥ 0.18.86 的引擎；旧引擎会静默忽略新 provider 字段。
 
 ## 8. 参考
