@@ -15,6 +15,7 @@ fn runtime_internal_metadata_opt_in_is_not_serialized_or_configurable() {
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
         thinking_off: None,
+        reasoning_can_disable: None,
         provider_id: None,
         include_internal_metadata: true,
         ..Default::default()
@@ -128,6 +129,7 @@ base_url = "http://localhost:11434/v1"
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
         thinking_off: None,
+        reasoning_can_disable: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -180,6 +182,7 @@ query_params = { api-version = "2025-04-01-preview" }
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
         thinking_off: None,
+        reasoning_can_disable: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -236,6 +239,7 @@ supports_standalone_web_search = true
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
         thinking_off: None,
+        reasoning_can_disable: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -488,6 +492,7 @@ fn test_create_amazon_bedrock_provider() {
             responses_trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             provider_id: None,
             include_internal_metadata: false,
         }
@@ -1566,4 +1571,42 @@ fn thinking_off_requires_the_chat_wire_and_the_rig_bridge() {
     info.thinking_off = Some(Default::default());
     info.validate()
         .expect("an empty map keeps every wire permissive");
+}
+
+#[test]
+fn reasoning_can_disable_and_thinking_off_must_agree() {
+    // Fork (2026-12-04): the two axes are independent, but a mechanism for
+    // turning reasoning off on a provider that says it cannot be done is a
+    // configuration error, refused at load.
+    let mut info = ModelProviderInfo::create_openai_provider(/*base_url*/ Some(
+        "https://example.test/v1".to_string(),
+    ));
+    info.wire_api = WireApi::Chat;
+    info.api_key = Some("sk-test".to_owned().into());
+    info.reasoning_can_disable = Some(false);
+    info.validate().expect("false alone is a valid declaration");
+    info.reasoning_can_disable = Some(true);
+    info.validate().expect("true alone is a valid declaration");
+
+    info.thinking_off = Some(maplit::hashmap! {
+        "qwen4-35b-a3b".to_string() => "chat_template_kwargs".to_string(),
+    });
+    info.validate()
+        .expect("a mechanism beside true is consistent");
+    info.reasoning_can_disable = Some(false);
+    let error = info
+        .validate()
+        .expect_err("a mechanism beside false is a typo");
+    assert!(
+        error.contains("reasoning_can_disable") && error.contains("thinking_off"),
+        "the refusal must name both fields: {error}"
+    );
+
+    let provider = ModelProviderInfo {
+        reasoning_can_disable: Some(true),
+        ..info.clone()
+    }
+    .to_api_provider(/*auth_mode*/ None)
+    .expect("a consistent provider resolves");
+    assert_eq!(provider.reasoning_can_disable, Some(true));
 }

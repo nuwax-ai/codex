@@ -53,6 +53,7 @@ fn the_configured_idle_timeout_reaches_rigs_driver() {
         crate::transport::RigHttpClient::default(),
         false,
         &[],
+        false,
         longer,
     )
     .expect("anthropic model");

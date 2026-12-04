@@ -5,11 +5,25 @@ ACP `0aa030c4`），引擎 **0.18.85 尚未发布**。
 **来源**：codex 对 Qwen4 工作的复审建议（三轴分离、MiMo Chat 类型化试点、
 `OutputCap::Legacy` 收窄旧注释）+ 用户要求一并规划 rig 0.47.1 升级。
 
+## 实施进展（2026-12-04 晚）
+
+- **M1 已完成**：rig 升到 **0.47.2**（不是 0.47.1）。`cargo update` 把 rig-derive/http/tungstenite
+  带到 0.47.2 后，五个 crate 必须同线；实测 0.47.2 的 rig-core 源码与 0.47.1 `diff -r`
+  **完全一致**（仅 Cargo.toml 版本号），rig-reqwest 同样零差异。两处 pin + live-tests 同步。
+- **M2 已完成**：`reasoning_can_disable` 三态字段；`resolve_can_disable`（显式 > `thinking_off`
+  机制 > 目录 `toggle` > false）每请求解析一次，Chat 档位门与 Anthropic `effort_spec` 共用；
+  加载期拒绝 `false` + 非空 `thinking_off` 的矛盾配置；`reasoning_toggle_for()` 从厂商目录
+  `reasoning_options` 读 toggle（DeepSeek/Kimi/MiMo 为 true，GLM-5.3 为 false，无行 ⇒ None）。
+- 证据：桥 **296 passed / 1 skipped**（串行），provider-info + models-manager **153 passed**，
+  config 439，core schema 3；受影响 crate `cargo check --tests` 通过；schema 夹具已重生成。
+- 待办：发版（版本号 **≥ 0.18.86**，0.18.85 已发且不含 `thinking_off`）、ACP 接线读
+  `reasoning_can_disable`、MiMo 试点（M4）。
+
 ## 0. 结论先行
 
 | 项 | 建议 | 原因 |
 |---|---|---|
-| **rig 0.47.1** | **单独先做，和功能解耦** | 代码侧已验证零行为差异（只有目录 `family` 标签 + 两个测试文件），唯一阻塞是每台 CI runner 的 vendor 目录刷新，脚本已修好 |
+| **rig 0.47.2** | **已完成（本地），随下个引擎版本发** | 0.47.1 与 0.47.2 对 rig-core 均只有目录刷新 + 版本号（源码 `diff -r` 一致）；CI 侧阻塞仍是每台 runner 的 vendor 刷新，脚本已修好 |
 | **三轴分离** | 先做，是方言试点的前置 | 现在 `reasoning_effort_levels` 一配就隐含"始终思考"，`can_disable` 硬编码 `false`，会把"有档位也能关"的厂商（DeepSeek/Kimi/MiMo）误判 |
 | **MiMo Chat 类型化试点** | 三轴之后做，范围只开 MiMo | 要切 rig 方言才能拿到类型化映射，而方言会连带 `parallel_tool_calls` 等字段的拒绝策略，必须逐厂商实测 |
 | **Qwen4 模板开关** | 保留为桥侧独立机制，与方言无关 | rig 目录**没有** `qwen4-35b-a3b` 这一行（目录里的 Qwen 条目是 OpenCode/Venice 托管端的 API 词表，与自建 vLLM 的 `xhigh/high/low/off` 不同），且 rig **没有任何 chat 方言**会把 `Off` 编成 `chat_template_kwargs`（`Compat.thinking_off` 只被 Anthropic 线读取）。codex 实测：通用方言同时收到 `Off` 和模板开关时仍发顶层 `reasoning_effort:"none"`，这台部署 400。所以 `thinking_off` 是桥侧独立编码，不依赖、也不等待方言试点 |

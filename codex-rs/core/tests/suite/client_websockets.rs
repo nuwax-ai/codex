@@ -3237,6 +3237,7 @@ fn websocket_provider_with_connect_timeout(
 
         reasoning_effort_levels: None,
         thinking_off: None,
+        reasoning_can_disable: None,
     }
 }
 

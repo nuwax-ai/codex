@@ -137,11 +137,11 @@ main@342ed69a1 已通过 merge a5b25b043 集成并随晚间批次推送。
 
 ## 3.3 下一阶段规划：思考控制三轴分离 + rig 方言试点 + rig 0.47.1（2026-12-04）
 
-- **rig 0.47.1**：代码侧零行为差异（目录 `family` 标签 + 两个测试文件），阻塞只在 CI
-  vendor 刷新；建议与 0.18.85 合并发版，省一轮 CI。
-- **三轴分离**：`reasoning_effort_levels`（允许档位）/ `reasoning_can_disable`（能否关）/
-  `thinking_off`（怎么编码关闭）三个独立事实；现在"声明档位 ⇒ 始终思考"会把
-  DeepSeek/Kimi/MiMo 这类"有档位也能关"的厂商误判。
+- **rig 0.47.2（2026-12-04 已本地完成）**：0.47.1/0.47.2 对 rig-core 仅目录刷新 + 版本号
+  （源码 `diff -r` 一致）；随下个引擎版本（≥0.18.86）发布，CI 侧需先刷各 runner vendor。
+- **三轴分离（2026-12-04 引擎侧已完成）**：`reasoning_effort_levels`（允许档位）/
+  `reasoning_can_disable`（能否关）/ `thinking_off`（怎么编码关闭）三个独立事实；
+  解析顺序 显式 > 机制 > 目录 toggle > false。待 ACP 接线。
 - **MiMo Chat 类型化试点**：`chat_dialect = "xiaomimimo"`，只把 reasoning 交给 rig 类型化
   通道；该方言 `output_cap=Legacy`，不触发 `OutputCapRename`，旧注释可收窄。
 - 方案、改动面、验收与待拍板项见

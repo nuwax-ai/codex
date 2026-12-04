@@ -95,6 +95,35 @@ pub(crate) fn rig_reasoning(effort: Option<&ReasoningEffort>) -> Option<Reasonin
     })
 }
 
+/// Whether a request may turn `model`'s reasoning off on this provider — the
+/// second of three independent axes (which tiers, whether off is possible,
+/// how off is spelled), fork 2026-12-04.
+///
+/// Resolution, first match wins:
+/// 1. `reasoning_can_disable` on the provider — the operator said so.
+/// 2. A `thinking_off` map for this model — a mechanism to turn reasoning off
+///    only makes sense where it can be turned off.
+/// 3. The vendor catalog's `reasoning_options` records a `toggle` for the
+///    model (DeepSeek, Kimi K2.6, MiMo, Qwen4-Max all do, beside their tiers).
+/// 4. Otherwise `false`: declared tiers mean always thinking, the
+///    pre-existing rule, so GLM-5.3 and every self-hosted model without a
+///    catalog row keep refusing an explicit off request.
+///
+/// Callers pass `declared.is_empty()` as `tiers_declared`: with no tiers
+/// declared the wire is permissive and this axis is not consulted.
+pub(crate) fn resolve_can_disable(provider: &codex_api::Provider, model: &str) -> bool {
+    if let Some(explicit) = provider.reasoning_can_disable {
+        return explicit;
+    }
+    if thinking_off_for(provider, model).is_some() {
+        return true;
+    }
+    if let Some(toggle) = codex_models_manager::vendor_catalog::reasoning_toggle_for(model) {
+        return toggle;
+    }
+    false
+}
+
 /// The Chat wire's way to turn reasoning off for `model`, as this provider
 /// declares it (`model_providers.<id>.thinking_off`).
 ///
@@ -173,17 +202,27 @@ pub(crate) fn check_declared(
     source: &str,
     declared: &[Effort],
     requested: Option<&ReasoningEffort>,
-    thinking_off: Option<codex_client::ThinkingOff>,
+    can_disable: bool,
 ) -> Result<(), ApiError> {
     if declared.is_empty() {
         return Ok(());
     }
-    // An explicit off request is not the always-thinking refusal this gate
-    // exists for when the route declares a way to turn thinking off without an
-    // effort word: the mechanism says the wire can do it, so the tier list has
-    // nothing to say about it. Positive tiers still go through the check below.
-    if matches!(requested, Some(ReasoningEffort::None)) && thinking_off.is_some() {
-        return Ok(());
+    // Only an explicit off intent is governed by the "can it be turned off"
+    // axis. `persistent` and an unknown custom name also carry no tier, but
+    // they are not "off" and stay refused below.
+    if matches!(requested, Some(ReasoningEffort::None)) {
+        if can_disable {
+            return Ok(());
+        }
+        return Err(ApiError::InvalidRequest {
+            message: format!(
+                "{source} say this gateway's models always think, so reasoning cannot be \
+                 turned off; this model takes {}. Set \
+                 model_providers.<id>.reasoning_can_disable = true if this model can be \
+                 turned off",
+                tier_list(declared)
+            ),
+        });
     }
     let Some(effort) = requested else {
         return Ok(());
@@ -197,13 +236,12 @@ pub(crate) fn check_declared(
                 tier_list(declared)
             ),
         }),
-        // `none`, `persistent` and an unknown custom name carry no level. On
-        // the Anthropic wire rig answers this from `can_disable`; here it is
-        // the same answer stated once, since these gateways always think.
+        // `persistent` and an unknown custom name carry no level and are not
+        // the off intent; on the Anthropic wire rig answers from the model's
+        // tiers, here the same answer is stated once.
         None => Err(ApiError::InvalidRequest {
             message: format!(
-                "{source} say this gateway's models always think, so reasoning cannot be \
-                 turned off; this model takes {}",
+                "{source} do not name `{effort}` as a tier; this model takes {}",
                 tier_list(declared)
             ),
         }),
@@ -265,12 +303,19 @@ fn rig_level(source: &str, word: &str) -> Result<Effort, ApiError> {
 /// tiers, which is precisely the "configured one thing, sent another" split
 /// this channel exists to remove.
 ///
-/// `can_disable` is `false` when tiers are declared: the gateways this bridge
-/// serves are always-thinking models, so a request that turns reasoning off is
-/// refused here rather than 400'd (or `1210`'d) downstream. The provider id is
+/// `can_disable` when tiers are declared comes from
+/// [`resolve_can_disable`] (fork 2026-12-04): the provider's explicit
+/// `reasoning_can_disable`, else a `thinking_off` mechanism, else the vendor
+/// catalog's `toggle`, else `false` — the always-thinking default these
+/// gateways had before, kept for every model that says nothing. The provider id is
 /// *declared* rather than a catalog vendor, so the bound spec answers under
 /// any vendor a wire asks about — ours is a custom base URL, not rig's row.
-pub(crate) fn effort_spec(vendor: &str, model: &str, levels: &[Effort]) -> Option<Arc<ModelSpec>> {
+pub(crate) fn effort_spec(
+    vendor: &str,
+    model: &str,
+    levels: &[Effort],
+    can_disable: bool,
+) -> Option<Arc<ModelSpec>> {
     let declared = ProviderId::declare("nuwax").ok()?;
     let catalog_vendor = ProviderId::catalog(vendor)?;
     let mut spec = nuwax_catalog()
@@ -287,7 +332,7 @@ pub(crate) fn effort_spec(vendor: &str, model: &str, levels: &[Effort]) -> Optio
         ReasoningSupport::Listed {
             levels: levels.to_vec(),
             budget: None,
-            can_disable: false,
+            can_disable,
             default: None,
         }
     };
@@ -318,7 +363,7 @@ mod tests {
 
     fn declared(words: &[&str]) -> Arc<ModelSpec> {
         let parsed = levels(words).expect("declared tiers");
-        effort_spec("anthropic", "GLM-5.3-Flash", &parsed).expect("a declared vendor")
+        effort_spec("anthropic", "GLM-5.3-Flash", &parsed, false).expect("a declared vendor")
     }
 
     /// A gateway model rig does not list, with no tiers declared: the spec must
@@ -326,7 +371,7 @@ mod tests {
     /// gateway's own wire shape (no `thinking` sibling beside the effort).
     fn undeclared() -> Arc<ModelSpec> {
         let empty = unset().expect("an unset field is permissive");
-        effort_spec("anthropic", "GLM-5.3-Flash", &empty).expect("a declared vendor")
+        effort_spec("anthropic", "GLM-5.3-Flash", &empty, false).expect("a declared vendor")
     }
 
     #[test]
@@ -389,13 +434,35 @@ mod tests {
         }
     }
 
+    /// The Anthropic wire's typed channel reads the same axis the Chat gate
+    /// does: with tiers declared, `can_disable` is whatever the caller resolved,
+    /// so a model that can be turned off is no longer forced to always think.
+    #[test]
+    fn the_anthropic_spec_carries_the_resolved_can_disable_axis() {
+        let parsed = levels(&["low", "high", "max"]).expect("tiers");
+        let always = effort_spec("anthropic", "glm-5.3", &parsed, false).expect("spec");
+        assert_eq!(always.reasoning.can_disable(), Some(false));
+        let toggle = effort_spec("anthropic", "deepseek-v4-pro", &parsed, true).expect("spec");
+        assert_eq!(toggle.reasoning.can_disable(), Some(true));
+        // rig's own refusal logic then answers the off intent from that axis.
+        assert!(toggle.reasoning.refusal(&Reasoning::Off).is_none());
+        assert!(always.reasoning.refusal(&Reasoning::Off).is_some());
+        // Positive tiers are still gated by the list on both.
+        assert!(
+            toggle
+                .reasoning
+                .refusal(&Reasoning::Effort(Effort::Medium))
+                .is_some()
+        );
+    }
+
     /// A model rig does list keeps that row's facts, so a fork gateway serving
     /// a real Claude id is not downgraded to "nothing known" by binding.
     #[test]
     fn a_model_rig_lists_keeps_its_catalog_row() {
         // Claude Opus 4.8 is a listed Anthropic row; its adaptive thinking is
         // what makes rig pair the effort with `thinking: {"type":"adaptive"}`.
-        let listed = effort_spec("anthropic", "claude-opus-4-8", &[])
+        let listed = effort_spec("anthropic", "claude-opus-4-8", &[], false)
             .expect("a listed model still gets a bound spec");
         assert!(
             listed.compat.adaptive_thinking,
@@ -517,7 +584,7 @@ mod tests {
                 "NUWAX_REASONING_EFFORT_LEVELS",
                 &declared,
                 Some(&taken),
-                None,
+                false,
             )
             .expect("a declared tier is sent");
         }
@@ -525,7 +592,7 @@ mod tests {
             "NUWAX_REASONING_EFFORT_LEVELS",
             &declared,
             Some(&ReasoningEffort::Medium),
-            None,
+            false,
         )
         .expect_err("medium is not a GLM-5.3-Flash tier");
         let message = message_of(&error);
@@ -538,7 +605,7 @@ mod tests {
             "NUWAX_REASONING_EFFORT_LEVELS",
             &declared,
             Some(&ReasoningEffort::Ultra),
-            None,
+            false,
         )
         .expect("ultra clamps onto a declared tier");
     }
@@ -546,8 +613,27 @@ mod tests {
     #[test]
     fn the_chat_gate_refuses_turning_reasoning_off() {
         let declared = levels(&["low", "high", "max"]).expect("GLM-5.3-Flash's tiers");
+        // An explicit off intent is refused by the "can it be turned off"
+        // axis, naming the knob that declares otherwise.
+        let error = check_declared(
+            "the effort tiers declared for model `glm-5.3-flash` (vendor catalog overlay)",
+            &declared,
+            Some(&ReasoningEffort::None),
+            false,
+        )
+        .expect_err("these gateways always think");
+        let message = message_of(&error);
+        assert!(
+            message.contains("glm-5.3-flash"),
+            "the refusal must name the model: {message}"
+        );
+        assert!(
+            message.contains("always think") && message.contains("reasoning_can_disable"),
+            "the refusal must say why and name the knob: {message}"
+        );
+        // `persistent` and an unknown custom name are not the off intent and
+        // not a tier either.
         for effort in [
-            ReasoningEffort::None,
             ReasoningEffort::Persistent,
             ReasoningEffort::Custom("deep".into()),
         ] {
@@ -555,45 +641,37 @@ mod tests {
                 "the effort tiers declared for model `glm-5.3-flash` (vendor catalog overlay)",
                 &declared,
                 Some(&effort),
-                None,
+                true,
             )
-            .expect_err("these gateways always think");
-            // The refusal must name the model, so the operator knows which
-            // entry to fix instead of guessing from a bare tier list.
+            .expect_err("not a tier, and not off either");
             assert!(
-                message_of(&error).contains("glm-5.3-flash"),
-                "{effort:?} must be refused naming the model: {}",
-                message_of(&error)
-            );
-            assert!(
-                message_of(&error).contains("always think"),
-                "{effort:?} must be refused saying why: {}",
+                message_of(&error).contains("as a tier"),
+                "{effort:?} must be refused as an unnamed tier: {}",
                 message_of(&error)
             );
         }
     }
 
-    /// A route that declares a Chat mechanism turns thinking off without an
-    /// effort word, so the tier gate must let that one intent through — and
-    /// only that one. Everything else keeps the always-thinking refusal.
+    /// The "can it be turned off" axis lets exactly the explicit off intent
+    /// through. It does not make `persistent`, a custom name, or an
+    /// undeclared tier legal.
     #[test]
-    fn a_declared_off_mechanism_exempts_only_the_explicit_off_intent() {
+    fn the_can_disable_axis_exempts_only_the_explicit_off_intent() {
         let declared = levels(&["low", "high", "max"]).expect("a tier list");
-        let mechanism = Some(codex_client::ThinkingOff::ChatTemplateKwargs);
         check_declared(
             "NUWAX_REASONING_EFFORT_LEVELS",
             &declared,
             Some(&ReasoningEffort::None),
-            mechanism,
+            true,
         )
-        .expect("the declared mechanism is how this route turns thinking off");
+        .expect("the axis says this model can be turned off");
         check_declared(
             "NUWAX_REASONING_EFFORT_LEVELS",
             &declared,
             Some(&ReasoningEffort::None),
-            None,
+            false,
         )
-        .expect_err("with no mechanism the route still always thinks");
+        .expect_err("the axis says this model always thinks");
         for effort in [
             ReasoningEffort::Persistent,
             ReasoningEffort::Custom("deep".into()),
@@ -602,17 +680,67 @@ mod tests {
                 "NUWAX_REASONING_EFFORT_LEVELS",
                 &declared,
                 Some(&effort),
-                mechanism,
+                true,
             )
-            .expect_err("only an explicit off intent is exempt");
+            .expect_err("only an explicit off intent is governed by the axis");
         }
         check_declared(
             "NUWAX_REASONING_EFFORT_LEVELS",
             &declared,
             Some(&ReasoningEffort::Medium),
-            mechanism,
+            true,
         )
-        .expect_err("a route's mechanism does not make an undeclared tier legal");
+        .expect_err("the axis does not make an undeclared tier legal");
+    }
+
+    /// Resolution order of the axis: an explicit provider setting wins; a
+    /// `thinking_off` mechanism implies true; the vendor catalog's `toggle` is
+    /// consulted for a listed model; everything else is always-thinking.
+    #[test]
+    fn resolve_can_disable_follows_explicit_then_mechanism_then_catalog() {
+        let mut provider = codex_api::Provider {
+            name: "test".into(),
+            base_url: "http://127.0.0.1:1/v1".into(),
+            query_params: None,
+            headers: http::HeaderMap::new(),
+            retry: codex_api::RetryConfig {
+                max_attempts: 1,
+                base_delay: std::time::Duration::ZERO,
+                retry_429: false,
+                retry_5xx: false,
+                retry_transport: false,
+            },
+            stream_idle_timeout: std::time::Duration::from_secs(1),
+            max_output_tokens: None,
+            hosted_results_replay: None,
+            anthropic_prompt_caching: None,
+            trailing_tool_result_user_turn: None,
+            reasoning_effort_levels: None,
+            thinking_off: None,
+            reasoning_can_disable: None,
+        };
+        // No catalog row, nothing declared: the pre-existing rule.
+        assert!(!resolve_can_disable(&provider, "qwen4-35b-a3b"));
+        // A catalog `toggle` row: DeepSeek-V4 records toggle + tiers.
+        assert!(resolve_can_disable(&provider, "deepseek-v4-pro"));
+        // A catalog row without toggle: GLM-5.3 records effort tiers only.
+        assert!(!resolve_can_disable(&provider, "glm-5.3"));
+        // A mechanism implies the axis, even for a model with no row.
+        provider.thinking_off = Some(
+            [(
+                "qwen4-35b-a3b".to_owned(),
+                codex_client::ThinkingOff::ChatTemplateKwargs,
+            )]
+            .into_iter()
+            .collect(),
+        );
+        assert!(resolve_can_disable(&provider, "qwen4-35b-a3b"));
+        // The explicit setting wins over both the catalog and the mechanism.
+        provider.reasoning_can_disable = Some(false);
+        assert!(!resolve_can_disable(&provider, "deepseek-v4-pro"));
+        assert!(!resolve_can_disable(&provider, "qwen4-35b-a3b"));
+        provider.reasoning_can_disable = Some(true);
+        assert!(resolve_can_disable(&provider, "glm-5.3"));
     }
 
     /// Nothing declared means nothing to check — the wire stays permissive,
@@ -629,7 +757,7 @@ mod tests {
                 "NUWAX_REASONING_EFFORT_LEVELS",
                 &undeclared,
                 Some(&effort),
-                None,
+                false,
             )
             .expect("an undeclared provider checks nothing");
         }

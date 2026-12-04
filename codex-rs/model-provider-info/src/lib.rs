@@ -362,6 +362,20 @@ pub struct ModelProviderInfo {
     /// other wire or bridge is refused at config load rather than silently
     /// keeping the old behavior.
     pub thinking_off: Option<HashMap<String, String>>,
+    /// Fork (nuwax-codex, 2026-12-04): whether a request may turn this
+    /// provider's models' reasoning off — stated apart from the tiers, because
+    /// the two are independent facts. A model can take tiers and still be
+    /// turned off (DeepSeek, Kimi K2.6, MiMo, Qwen4-Max all record a toggle
+    /// beside their effort levels); the pre-existing rule inferred "always
+    /// thinks" from "declares tiers", which could not express that.
+    ///
+    /// Three states. `Some(true)`: an explicit off request is legal. `Some(false)`:
+    /// refused before anything is sent, and a `thinking_off` map is a
+    /// configuration error (it would never be used). Unset: a `thinking_off`
+    /// map implies `true`; otherwise the vendor catalog's `reasoning_options`
+    /// is consulted for a `toggle` when the model has a row; otherwise the
+    /// pre-existing rule stands — declared tiers mean always thinking.
+    pub reasoning_can_disable: Option<bool>,
     /// Fork (nuwax-codex): the model slugs this provider serves, declared by
     /// the user. When set, `/model` lists exactly these slugs — replacing the
     /// bundled OpenAI seed that env-key providers without a catalog URL would
@@ -538,6 +552,20 @@ other non-default provider fields are not supported"
                      experimental_bridge unset or set it to `rig`"
                     .to_string());
             }
+        }
+        // The two axes are independent but must agree: a mechanism for turning
+        // reasoning off on a provider that says it cannot be done is a typo.
+        if self.reasoning_can_disable == Some(false)
+            && self
+                .thinking_off
+                .as_ref()
+                .is_some_and(|map| !map.is_empty())
+        {
+            return Err(
+                "reasoning_can_disable = false contradicts a non-empty thinking_off map: \
+                 the mechanism would never be used"
+                    .to_string(),
+            );
         }
         if self.is_gcp() {
             self.validate_gcp_credential_file()?;
@@ -820,6 +848,7 @@ other non-default provider fields are not supported"
             // `ModelProviderInfo` keeps one schema, and an unknown mechanism
             // fails provider construction (before any request) naming the
             // model and the field, rather than being silently dropped.
+            reasoning_can_disable: self.reasoning_can_disable,
             thinking_off: self
                 .thinking_off
                 .as_ref()
@@ -977,6 +1006,7 @@ other non-default provider fields are not supported"
             responses_trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             provider_id: None,
             include_internal_metadata: true,
         }
@@ -1030,6 +1060,7 @@ other non-default provider fields are not supported"
             responses_trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             provider_id: None,
             include_internal_metadata: false,
         }
@@ -1084,6 +1115,7 @@ other non-default provider fields are not supported"
             responses_trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             include_internal_metadata: false,
         }
     }
@@ -1453,6 +1485,7 @@ pub fn create_oss_provider_with_base_url(base_url: &str, wire_api: WireApi) -> M
         responses_trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
         thinking_off: None,
+        reasoning_can_disable: None,
         provider_id: None,
         include_internal_metadata: false,
     }

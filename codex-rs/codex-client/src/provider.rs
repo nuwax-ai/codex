@@ -122,6 +122,11 @@ pub struct Provider {
     /// explicit off request still goes out as `reasoning_effort: "none"`.
     /// See `ThinkingOff`.
     pub thinking_off: Option<HashMap<String, ThinkingOff>>,
+    /// Whether a request may turn this provider's models' reasoning off
+    /// (fork extension). `None` keeps the pre-existing inference: a model
+    /// with declared tiers always thinks. See
+    /// `ModelProviderInfo::reasoning_can_disable`.
+    pub reasoning_can_disable: Option<bool>,
 }
 
 impl Provider {

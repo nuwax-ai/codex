@@ -195,6 +195,7 @@ fn local_provider(address: std::net::SocketAddr, effort_levels: Option<Vec<Strin
         trailing_tool_result_user_turn: Some(false),
         reasoning_effort_levels: effort_levels,
         thinking_off: None,
+        reasoning_can_disable: None,
     }
 }
 

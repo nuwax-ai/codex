@@ -580,6 +580,7 @@ fn floor_provider(address: std::net::SocketAddr) -> codex_api::Provider {
         trailing_tool_result_user_turn: None,
         reasoning_effort_levels: None,
         thinking_off: None,
+        reasoning_can_disable: None,
     }
 }
 

@@ -417,6 +417,7 @@ mod trailing_tool_result_shim_tests {
             trailing_tool_result_user_turn: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
         };
         assert!(provider.trailing_tool_result_user_turn.unwrap_or(true));
     }

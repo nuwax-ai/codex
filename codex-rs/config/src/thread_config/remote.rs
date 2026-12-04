@@ -216,6 +216,7 @@ fn model_provider_from_proto(
         responses_trailing_tool_result_user_turn: provider.responses_trailing_tool_result_user_turn,
         reasoning_effort_levels: None,
         thinking_off: None,
+        reasoning_can_disable: None,
         stream_max_retries: provider.stream_max_retries,
         stream_idle_timeout_ms: provider.stream_idle_timeout_ms,
         websocket_connect_timeout_ms: provider.websocket_connect_timeout_ms,
@@ -279,6 +280,9 @@ fn model_provider_to_proto(
         // the permissive default (an explicit off request still goes out as
         // `reasoning_effort: "none"`).
         thinking_off: _,
+        // Fork (2026-12-04): same — no remote wire format; the remote session
+        // keeps the inference the tiers imply.
+        reasoning_can_disable: _,
         // Fork: the declared model list rides the wire; None maps to empty.
         models,
         stream_max_retries,
@@ -709,6 +713,7 @@ mod tests {
             anthropic_prompt_caching: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
         }
     }
 

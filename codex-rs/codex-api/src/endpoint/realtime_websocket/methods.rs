@@ -2368,6 +2368,7 @@ mod tests {
             anthropic_prompt_caching: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             trailing_tool_result_user_turn: None,
         });
 
@@ -2570,6 +2571,7 @@ mod tests {
             anthropic_prompt_caching: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);
@@ -2902,6 +2904,7 @@ mod tests {
             anthropic_prompt_caching: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);
@@ -3035,6 +3038,7 @@ mod tests {
             anthropic_prompt_caching: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);
@@ -3147,6 +3151,7 @@ mod tests {
             anthropic_prompt_caching: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);
@@ -3245,6 +3250,7 @@ mod tests {
             anthropic_prompt_caching: None,
             reasoning_effort_levels: None,
             thinking_off: None,
+            reasoning_can_disable: None,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);

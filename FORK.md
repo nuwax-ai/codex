@@ -139,7 +139,7 @@ hook 都执行，包括用户层与未审阅项目的。优先级为显式调用
 
 ### 3.2 双桥 + 逃生舱
 
-`experimental_bridge`（fork 字段）：`"rig"`（默认，rig-core / rig-reqwest `=0.47`）/
+`experimental_bridge`（fork 字段）：`"rig"`（默认，rig-core / rig-reqwest `=0.47.2`，2026-12-04 起；0.47.1/0.47.2 对 rig-core 仅目录刷新与版本号，源码 `diff -r` 一致）/
 `"genai"`（备用，rust-genai 0.7.0）/`"native"`（显式选择上游原生Responses传输）。
 
 桥的中立 trait 在 `codex-api/src/bridge.rs`（`ModelBridge` / `ModelWireProtocol`，
@@ -672,6 +672,22 @@ ACP 在未显式配置时按**精确模型 id** 自动配置：网关服务 `qwe
 检查；发送显式关闭前按运行引擎版本（≥0.18.85，含 `NUWAX_PATH`）硬校验，旧引擎在
 出站前拦截。`NUWAX_THINKING_OFF={}` 停用推导；其他部署可显式声明映射。实测网关差异记录在
 [关闭思考实测记录](my-docs/qwen4-thinking-off-2026-12-04.md#13-按网关记录-chat-实测结果)。
+
+**思考控制三轴分离 `reasoning_can_disable`（2026-12-04）**：此前"声明了档位 ⇒ 始终
+思考"——`effort_spec` 把 `can_disable` 硬编码 `false`，Chat 档位门对 `none` 一律按
+"始终思考"拒绝，ACP 用"档位表里没有 `none`"推断。这表达不了 DeepSeek / Kimi K2.6 /
+MiMo / Qwen4-Max 这类**既有档位又能关**的模型（rig 目录本身就以 `reasoning_options`
+数组并列记录 toggle 与 effort）。现在三个事实独立：`reasoning_effort_levels`（允许
+哪些档位）、`reasoning_can_disable`（能否关）、`thinking_off`（怎么编码关闭）。
+
+- 解析顺序（`resolve_can_disable`，每请求一次，Chat 门与 Anthropic 类型化通道共用）：
+  provider 显式 `reasoning_can_disable` → 该模型有 `thinking_off` 机制（隐含 true）→
+  厂商目录该模型 `reasoning_options` 含 `toggle` → 否则 `false`（兼容行：声明档位即始终
+  思考，GLM-5.3 与无目录行的自建模型行为不变）。
+- 档位门只对**显式关闭**（`Some(ReasoningEffort::None)`）看这条轴；`persistent`/自定义
+  档位仍按"不是档位"拒绝；正数档位照旧校验。拒绝文案点名 `reasoning_can_disable`。
+- 加载期一致性：`reasoning_can_disable = false` 与非空 `thinking_off` 冲突，直接拒绝。
+- 无档位声明（`declared.is_empty()`）时线仍宽松，这条轴不被查询。
 
 **审批默认问用户、不问模型（2026-11-10，适配器侧）**：上游 ACP 适配器的默认
 session mode 是 `agent`（"Auto review"：`approvalPolicy=on-request` +

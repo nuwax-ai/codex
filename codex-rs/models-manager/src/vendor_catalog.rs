@@ -245,6 +245,14 @@ pub fn effective_effort_table_for(slug: &str) -> Option<EffortTable> {
     effort_table_for(slug, registered_user_overlay().as_ref())
 }
 
+/// Whether the bundled catalog records a `toggle` reasoning option for
+/// `slug` — the vendor's own "thinking can be switched off" fact, read apart
+/// from the effort tiers (fork, 2026-12-04). `None` when the catalog has no
+/// row, so a self-hosted deployment never gets an answer by name.
+pub fn reasoning_toggle_for(slug: &str) -> Option<bool> {
+    resolve(slug).map(|entry| entry.reasoning_toggle)
+}
+
 #[derive(Debug, Deserialize)]
 struct CatalogFile {
     // Present in every models.dev snapshot; retained for fidelity, not read.
@@ -270,6 +278,11 @@ pub struct VendorModel {
     /// models.dev's boolean "this model reasons" flag. Tier *lists* are the
     /// overlay's job — a bare boolean invents no tiers.
     pub reasons: bool,
+    /// models.dev's `reasoning_options` carries a `toggle` entry: the model
+    /// can be switched between thinking and not thinking, independently of
+    /// whatever effort tiers it also takes (fork, 2026-12-04). Read as a fact
+    /// for the "can reasoning be turned off" axis; never inferred from tiers.
+    pub reasoning_toggle: bool,
     /// models.dev's `attachment` flag: the model takes file attachments.
     pub attachment: bool,
     /// models.dev's `tool_call` flag: the model emitted a tool call at least
@@ -291,6 +304,8 @@ pub struct CatalogFacts {
     pub tool_call: bool,
     pub attachment: bool,
     pub reasons: bool,
+    /// The catalog records a `toggle` reasoning option (fork, 2026-12-04).
+    pub reasoning_toggle: bool,
     pub interleaved_field: Option<String>,
 }
 
@@ -303,6 +318,7 @@ pub fn facts_for(slug: &str) -> Option<CatalogFacts> {
         tool_call: entry.tool_call,
         attachment: entry.attachment,
         reasons: entry.reasons,
+        reasoning_toggle: entry.reasoning_toggle,
         interleaved_field: entry.interleaved_field,
     })
 }
@@ -386,6 +402,14 @@ impl VendorCatalog {
                     .get("reasoning")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                reasoning_toggle: model
+                    .get("reasoning_options")
+                    .and_then(Value::as_array)
+                    .is_some_and(|options| {
+                        options.iter().any(|option| {
+                            option.get("type").and_then(Value::as_str) == Some("toggle")
+                        })
+                    }),
             });
         }
         entries
@@ -608,5 +632,23 @@ pub fn vendor_model_info(entry: &VendorModel) -> CatalogModel {
         origin: ModelOrigin::Vendor {
             provider: entry.provider.clone().into_boxed_str(),
         },
+    }
+}
+
+#[cfg(test)]
+mod reasoning_toggle_tests {
+    use super::reasoning_toggle_for;
+
+    /// The catalog records a `toggle` beside tiers for the models that can be
+    /// switched off, and only effort tiers for the ones that cannot.
+    #[test]
+    fn toggle_is_read_from_reasoning_options_not_inferred_from_tiers() {
+        assert_eq!(reasoning_toggle_for("deepseek-v4-pro"), Some(true));
+        assert_eq!(reasoning_toggle_for("kimi-k2.6"), Some(true));
+        assert_eq!(reasoning_toggle_for("mimo-v2.6-flash"), Some(true));
+        assert_eq!(reasoning_toggle_for("glm-5.3"), Some(false));
+        assert_eq!(reasoning_toggle_for("glm-5.3-flash"), Some(false));
+        // A self-hosted id has no row: no answer by name.
+        assert_eq!(reasoning_toggle_for("qwen4-35b-a3b"), None);
     }
 }

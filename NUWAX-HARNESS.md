@@ -273,6 +273,7 @@ provider 常用字段：
 | `request_max_retries` / `stream_max_retries` / `stream_idle_timeout_ms` | 可选；重试与流空闲超时 |
 | `reasoning_effort_levels` | 可选；该网关的模型真实接受的 effort 档位(如 `["low","high","max"]`)，见 §4 |
 | `thinking_off` | 可选；Chat 线上"关闭思考"的显式机制，**按模型 id** 配置，如 `thinking_off = { "qwen4-35b-a3b" = "chat_template_kwargs" }`。命中时显式关闭发 `chat_template_kwargs = { enable_thinking = false }` 并省略 `reasoning_effort`；未配置时行为不变（仍发 `none`）。仅 **chat wire + rig 桥**（其它 wire/桥在配置加载期拒绝，避免“配置了却没生效”）；当前只支持 `chat_template_kwargs`，未知值同样在加载期报错（2026-12-04 起） |
+| `reasoning_can_disable` | 可选，三态：`true` = 显式关闭合法；`false` = 关闭在发请求前拒绝（且与非空 `thinking_off` 冲突，加载期报错）；不设 = 有 `thinking_off` 机制 ⇒ true，否则厂商目录该模型有 `toggle` ⇒ true，否则沿用"声明档位即始终思考"。与 `reasoning_effort_levels`（允许档位）、`thinking_off`（怎么编码关闭）三轴独立（2026-12-04 起） |
 | `api_key` | **方式一（默认）**：直接保存的 API key（TUI 向导默认方式，输入框隐藏、配置文件 0600）。与 `env_key`/`experimental_bearer_token`/`auth`/`aws` 互斥，冲突启动即报错；错误、日志与 `config/read` 层视图均不回显该值 |
 | `models` | 可选；该 provider 服务的模型 slug 列表。声明后 `/model` 恰好列出这些模型（不再显示与本 provider 无关的内置 GPT 种子）；每个 slug 的窗口/档位元数据仍从内置厂商目录按 slug 解析，未知 slug 用占位元数据（272k 窗口）并告警。空列表、空串、重复 slug（不分大小写）启动即报错。`-m`/`NUWAX_MODEL` 选声明外的模型不受限制 |
 

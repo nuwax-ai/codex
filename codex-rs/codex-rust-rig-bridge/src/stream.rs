@@ -546,12 +546,18 @@ fn stream_via_rig_attempt(
         } else {
             crate::reasoning_effort::parse_levels(&tiers_source, Some(declared_words))?
         };
+        // The "can reasoning be turned off" axis (fork 2026-12-04): the
+        // provider's explicit setting, else a `thinking_off` mechanism, else
+        // the vendor catalog's `toggle`, else false. Resolved once so the Chat
+        // gate and the Anthropic typed channel cannot disagree.
+        let can_disable =
+            crate::reasoning_effort::resolve_can_disable(api_provider, &request.model);
         if protocol == RigProtocol::Chat {
             crate::reasoning_effort::check_declared(
                 &tiers_source,
                 &declared_levels,
                 request.reasoning.as_ref().and_then(|r| r.effort.as_ref()),
-                thinking_off,
+                can_disable,
             )?;
         }
         let stream_response = match protocol {
@@ -573,6 +579,7 @@ fn stream_via_rig_attempt(
                     http,
                     api_provider.anthropic_prompt_caching.unwrap_or(false),
                     &declared_levels,
+                    can_disable,
                     idle_timeout,
                 )?;
                 anthropic_model.stream(completion_request)

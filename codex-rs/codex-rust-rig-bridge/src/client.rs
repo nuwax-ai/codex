@@ -426,6 +426,7 @@ fn rig_facts(
     protocol: RigProtocol,
     model_name: &str,
     declared: &[rig_core::completion::Effort],
+    can_disable: bool,
 ) -> rig_core::catalog::ModelFacts {
     let vendor = match protocol {
         RigProtocol::Anthropic => rig_core::providers::anthropic::PROVIDER_NAME,
@@ -435,7 +436,7 @@ fn rig_facts(
     };
     // A refused vendor name leaves the wire unbound rather than panicking; a
     // literal vendor name cannot be refused.
-    crate::reasoning_effort::effort_spec(vendor, model_name, declared)
+    crate::reasoning_effort::effort_spec(vendor, model_name, declared, can_disable)
         .map(rig_core::catalog::ModelFacts::new)
         .unwrap_or_default()
 }
@@ -447,6 +448,7 @@ pub(crate) fn build_anthropic_model(
     mut http: crate::transport::RigHttpClient,
     prompt_caching: bool,
     declared_levels: &[rig_core::completion::Effort],
+    can_disable: bool,
     stream_idle_timeout: Duration,
 ) -> Result<RigAnthropicModel, codex_api::ApiError> {
     let (api_key, wire_auth) =
@@ -465,7 +467,12 @@ pub(crate) fn build_anthropic_model(
     // The tiers this provider declares are bound to the model, so rig refuses
     // one the gateway would silently remap. They arrive parsed — the caller
     // refuses a word rig does not spell before either model is built.
-    let facts = rig_facts(RigProtocol::Anthropic, model_name, declared_levels);
+    let facts = rig_facts(
+        RigProtocol::Anthropic,
+        model_name,
+        declared_levels,
+        can_disable,
+    );
     let wire = rig_core::providers::anthropic::wire::Messages {
         provider: config,
         model: model_name.to_string(),
