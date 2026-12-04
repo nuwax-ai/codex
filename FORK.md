@@ -668,17 +668,21 @@ default（省略）不在此机制内，也不把"省略后的 200"记成"已关
 ACP 在未显式配置时按**精确模型 id** 自动配置：网关服务 `qwen4-35b-a3b`（与部署地址
 无关）即写入 `chat_template_kwargs`；其它 Qwen4 id 不推导（用户决策 2026-12-04：不做
 `qwen4*` 家族推导）。会话档位校验读取实际写入 provider 的精确模型映射，因此换模型会按
-目标模型选择写法。用户和项目 `config.toml` 中的 provider 同样参与 ACP 的支持与版本
-检查；发送显式关闭前按运行引擎版本（≥0.18.85，含 `NUWAX_PATH`）硬校验，旧引擎在
-出站前拦截。`NUWAX_THINKING_OFF={}` 停用推导；其他部署可显式声明映射。实测网关差异记录在
+目标模型选择写法。用户和项目 `config.toml` 中的 provider 同样参与 ACP 的支持检查（读
+引擎有效配置里的 typed `thinking_off`）。**ACP 不按引擎版本号门禁**（用户决策
+2026-12-04：ACP 与 Harness 配套发版且 ACP 锁定引擎版本；源码构建的引擎版本号恒为
+`0.0.0`，按 `≥0.18.85` 硬校验会把本地开发构建全部拒在出站前）。老引擎没有该字段且
+`ModelProviderInfo` 不拒绝未知键，会静默忽略——`thinking_off` 只对含该字段的引擎生效。
+`NUWAX_THINKING_OFF={}` 停用推导；其他部署可显式声明映射。实测网关差异记录在
 [关闭思考实测记录](my-docs/qwen4-thinking-off-2026-12-04.md#13-按网关记录-chat-实测结果)。
 
 **思考控制三轴分离 `reasoning_can_disable`（2026-12-04）**：此前"声明了档位 ⇒ 始终
 思考"——`effort_spec` 把 `can_disable` 硬编码 `false`，Chat 档位门对 `none` 一律按
-"始终思考"拒绝，ACP 用"档位表里没有 `none`"推断。这表达不了 DeepSeek / Kimi K2.6 /
-MiMo / Qwen4-Max 这类**既有档位又能关**的模型（rig 目录本身就以 `reasoning_options`
-数组并列记录 toggle 与 effort）。现在三个事实独立：`reasoning_effort_levels`（允许
-哪些档位）、`reasoning_can_disable`（能否关）、`thinking_off`（怎么编码关闭）。
+"始终思考"拒绝，ACP 用"档位表里没有 `none`"推断。这表达不了 DeepSeek-V4 / Kimi K2.6 /
+MiMo 这类**既有档位又能关**的模型（厂商目录本身就以 `reasoning_options` 数组并列记录
+toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机制而非目录 toggle）。
+现在三个事实独立：`reasoning_effort_levels`（允许哪些档位）、`reasoning_can_disable`
+（能否关）、`thinking_off`（怎么编码关闭）。
 
 - 解析顺序（`resolve_can_disable`，每请求一次，Chat 门与 Anthropic 类型化通道共用）：
   provider 显式 `reasoning_can_disable` → 该模型有 `thinking_off` 机制（隐含 true）→
@@ -686,8 +690,16 @@ MiMo / Qwen4-Max 这类**既有档位又能关**的模型（rig 目录本身就�
   思考，GLM-5.3 与无目录行的自建模型行为不变）。
 - 档位门只对**显式关闭**（`Some(ReasoningEffort::None)`）看这条轴；`persistent`/自定义
   档位仍按"不是档位"拒绝；正数档位照旧校验。拒绝文案点名 `reasoning_can_disable`。
-- 加载期一致性：`reasoning_can_disable = false` 与非空 `thinking_off` 冲突，直接拒绝。
+- 加载期一致性：`reasoning_can_disable = false` 与非空 `thinking_off` 冲突，直接拒绝；
+  `false` 必须与 `reasoning_effort_levels` 同配——档位门只在声明了档位时运行，单独的
+  `false` 会被接受却永不查询（请求仍带 `none` 出站），所以也拒绝并点名两个字段。
+- **`reasoning_can_disable` 是 provider 级标量**，命中后整体覆盖目录的按模型推断：为放行
+  一个可关模型而写 `true`，会同时放行同一 provider 上始终思考的模型。只应在单模型家族的
+  provider 上声明；多家族 provider 保持不设，交给目录按模型决定。
 - 无档位声明（`declared.is_empty()`）时线仍宽松，这条轴不被查询。
+- 目录快照：`models-manager/vendor/catalog.json` 由 `scripts/refresh_vendor_catalog.py`
+  从**已解析的 rig-core** 快照生成（`_meta.rig_path`/`rig_generated_at` 记录来源）；rig 升级
+  后必须重跑脚本，否则 `toggle` 推断读的是旧目录。
 
 **审批默认问用户、不问模型（2026-11-10，适配器侧）**：上游 ACP 适配器的默认
 session mode 是 `agent`（"Auto review"：`approvalPolicy=on-request` +

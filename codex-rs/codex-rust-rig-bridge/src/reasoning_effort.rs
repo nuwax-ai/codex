@@ -100,11 +100,14 @@ pub(crate) fn rig_reasoning(effort: Option<&ReasoningEffort>) -> Option<Reasonin
 /// how off is spelled), fork 2026-12-04.
 ///
 /// Resolution, first match wins:
-/// 1. `reasoning_can_disable` on the provider — the operator said so.
+/// 1. `reasoning_can_disable` on the provider — the operator said so. It is
+///    provider-wide and overrides the per-model catalog inference for every
+///    model this provider serves.
 /// 2. A `thinking_off` map for this model — a mechanism to turn reasoning off
 ///    only makes sense where it can be turned off.
 /// 3. The vendor catalog's `reasoning_options` records a `toggle` for the
-///    model (DeepSeek, Kimi K2.6, MiMo, Qwen4-Max all do, beside their tiers).
+///    model (DeepSeek-V4, Kimi K2.6 and MiMo do; Qwen4 has no catalog row
+///    and reaches step 2 through `thinking_off` instead).
 /// 4. Otherwise `false`: declared tiers mean always thinking, the
 ///    pre-existing rule, so GLM-5.3 and every self-hosted model without a
 ///    catalog row keep refusing an explicit off request.

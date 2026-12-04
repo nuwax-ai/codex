@@ -41,6 +41,22 @@ ACP `0aa030c4`），引擎 **0.18.85 尚未发布**。
   **M4 方言试点价值下降**（只剩让 rig 把 Off 编成 `thinking.type=disabled` 的语义收益）。
   (2) MiMo 对 `reasoning_effort:low` 不识别为档位（reasoning 照常出现），与目录"只有 toggle"
   一致；`levels=[low,high]` 只是我们自己的门，网关本身不认。
+- **ACP 引擎版本门禁已移除（用户决策 2026-12-04 晚）**：ACP 与 Harness 配套发版、ACP 锁定
+  引擎版本，不按 UA 版本号拦截；且源码构建版本号恒为 `0.0.0`，门禁把本地开发构建全部拒掉
+  （dev 客户端换入本地引擎后 Qwen4 关思考 0 出站，详见 `qwen4-thinking-off-2026-12-04.md`）。
+- **codex/minimax 复审修复（2026-12-04 晚）**：
+  - P1 目录快照落后：`vendor/catalog.json` 的 `_meta` 仍指向 rig-core **0.47.0**，而依赖已升
+    0.47.2 → 已用 `scripts/refresh_vendor_catalog.py --rig <0.47.2 models.json>` 重生成
+    （`rig_generated_at` 2026-11-18 → 2026-11-23，refreshed 93 / added 0，177KB）。
+    rig 升级后此脚本是必跑项。
+  - P1 `mimo-v2.6` 无目录行：目录里只有 `mimo-v2.6-flash/-pro/-pro-ultraspeed`（rig 0.47.2
+    也一样，无裸 `mimo-v2.6`）。部署请用 flash/pro；若平台坚持裸名，需 overlay 别名或
+    `reasoning_can_disable = true`。本轮未改目录数据。
+  - P2 `reasoning_can_disable = false` 单独设置是空操作（门只在声明档位时运行）→ 加载期
+    拒绝并点名 `reasoning_effort_levels`；`true` 单独设置无害（只会放宽）。
+  - P2 provider 级标量会整体覆盖目录按模型推断 → 文档明示只在单模型家族 provider 上声明。
+  - P3 Qwen4-Max 归因错误（目录无 Qwen4 行）→ 注释、schema 描述、FORK.md 全部改正。
+  - P3 `to_api_provider` 里注释挂错字段 → 已移回 `thinking_off` 上方。
 - 待办：发版（版本号 **≥ 0.18.86**，0.18.85 已发且不含 `thinking_off`）、ACP 接线读
   `reasoning_can_disable`、M4 试点降优先级。
 

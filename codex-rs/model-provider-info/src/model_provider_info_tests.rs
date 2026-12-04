@@ -1583,10 +1583,13 @@ fn reasoning_can_disable_and_thinking_off_must_agree() {
     ));
     info.wire_api = WireApi::Chat;
     info.api_key = Some("sk-test".to_owned().into());
+    info.reasoning_effort_levels = Some(vec!["low".to_owned(), "high".to_owned()]);
     info.reasoning_can_disable = Some(false);
-    info.validate().expect("false alone is a valid declaration");
+    info.validate()
+        .expect("false beside tiers is a valid declaration");
     info.reasoning_can_disable = Some(true);
-    info.validate().expect("true alone is a valid declaration");
+    info.validate()
+        .expect("true beside tiers is a valid declaration");
 
     info.thinking_off = Some(maplit::hashmap! {
         "qwen4-35b-a3b".to_string() => "chat_template_kwargs".to_string(),
@@ -1609,4 +1612,31 @@ fn reasoning_can_disable_and_thinking_off_must_agree() {
     .to_api_provider(/*auth_mode*/ None)
     .expect("a consistent provider resolves");
     assert_eq!(provider.reasoning_can_disable, Some(true));
+}
+
+#[test]
+fn reasoning_can_disable_false_needs_declared_tiers() {
+    // Fork (2026-12-04): the off gate only runs where tiers are declared, so
+    // a bare `false` would be accepted and never consulted — the request
+    // would still go out with `none`. Refused at load, naming both fields.
+    let mut info = ModelProviderInfo::create_openai_provider(/*base_url*/ Some(
+        "https://example.test/v1".to_string(),
+    ));
+    info.wire_api = WireApi::Chat;
+    info.api_key = Some("sk-test".to_owned().into());
+    info.reasoning_can_disable = Some(false);
+    let error = info
+        .validate()
+        .expect_err("a bare false would never be consulted");
+    assert!(
+        error.contains("reasoning_can_disable") && error.contains("reasoning_effort_levels"),
+        "the refusal must name both fields: {error}"
+    );
+    // `true` alone is fine: it only ever widens what the gate lets through.
+    info.reasoning_can_disable = Some(true);
+    info.validate().expect("true alone is harmless");
+    // And `false` beside tiers is the meaningful declaration.
+    info.reasoning_can_disable = Some(false);
+    info.reasoning_effort_levels = Some(vec!["low".to_owned(), "high".to_owned()]);
+    info.validate().expect("false beside tiers is consistent");
 }

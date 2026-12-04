@@ -365,9 +365,15 @@ pub struct ModelProviderInfo {
     /// Fork (nuwax-codex, 2026-12-04): whether a request may turn this
     /// provider's models' reasoning off — stated apart from the tiers, because
     /// the two are independent facts. A model can take tiers and still be
-    /// turned off (DeepSeek, Kimi K2.6, MiMo, Qwen4-Max all record a toggle
-    /// beside their effort levels); the pre-existing rule inferred "always
-    /// thinks" from "declares tiers", which could not express that.
+    /// turned off (DeepSeek-V4, Kimi K2.6 and MiMo record a toggle beside
+    /// their effort levels); the pre-existing rule inferred "always thinks"
+    /// from "declares tiers", which could not express that.
+    ///
+    /// Provider-wide: it overrides the per-model catalog inference for every
+    /// model this provider serves, so `true` to let one toggle model through
+    /// also lets an always-thinking model's off request through. Declare it
+    /// on a provider that serves one model family, or leave it unset and let
+    /// the catalog decide per model.
     ///
     /// Three states. `Some(true)`: an explicit off request is legal. `Some(false)`:
     /// refused before anything is sent, and a `thinking_off` map is a
@@ -564,6 +570,23 @@ other non-default provider fields are not supported"
             return Err(
                 "reasoning_can_disable = false contradicts a non-empty thinking_off map: \
                  the mechanism would never be used"
+                    .to_string(),
+            );
+        }
+        // The off gate only runs where tiers are declared (an undeclared wire
+        // is permissive), so `reasoning_can_disable = false` on its own would
+        // be accepted and then never consulted — the request would still go out
+        // with `none`. Refuse it here, naming both fields.
+        if self.reasoning_can_disable == Some(false)
+            && self
+                .reasoning_effort_levels
+                .as_ref()
+                .is_none_or(|tiers| tiers.is_empty())
+        {
+            return Err(
+                "reasoning_can_disable = false needs reasoning_effort_levels: the gate that \
+                 refuses an explicit off request only runs where tiers are declared, so \
+                 without them this setting would never be consulted"
                     .to_string(),
             );
         }
@@ -844,11 +867,11 @@ other non-default provider fields are not supported"
             anthropic_prompt_caching: self.anthropic_prompt_caching,
             trailing_tool_result_user_turn: self.responses_trailing_tool_result_user_turn,
             reasoning_effort_levels: self.reasoning_effort_levels.clone(),
+            reasoning_can_disable: self.reasoning_can_disable,
             // Parsed here, not at deserialization: the field is a string map so
             // `ModelProviderInfo` keeps one schema, and an unknown mechanism
             // fails provider construction (before any request) naming the
             // model and the field, rather than being silently dropped.
-            reasoning_can_disable: self.reasoning_can_disable,
             thinking_off: self
                 .thinking_off
                 .as_ref()

@@ -26,15 +26,20 @@ Electron 客户端的失败事件处理另行接入。
   推导：网关服务 `qwen4-35b-a3b`（与部署地址无关）即写入 `chat_template_kwargs`；其它
   Qwen4 id 不推导（用户决策 2026-12-04：不做 `qwen4*` 家族推导），Qwen3.8 仍发 `none`。
   显式 `NUWAX_THINKING_OFF` 优先，`{}` 停用推导。Java/平台无需新增字段。
-  使用该机制提交关闭请求前，检查运行中的引擎版本，包含 `NUWAX_PATH` 指定的引擎。
-- ACP 会检查当前会话从用户或项目 `config.toml` 加载的 provider。旧引擎从有效配置中
-  略去未知字段时，适配器会检查原始配置层中的关闭机制，避免将 `none` 误发给网关。
+- **引擎版本门禁已移除（用户决策 2026-12-04 晚）**：原先发送显式关闭前按运行引擎
+  user-agent 版本硬校验（≥0.18.85，含 `NUWAX_PATH`），并在旧引擎上回读原始配置层找声明。
+  实测它把本地源码构建全部拒掉——workspace 版本恒为 `0.0.0`，只有发版 CI 盖 tag 号
+  （dev 客户端换入本地引擎后，Qwen4 关思考的 prompt 在 5ms 内被拒、从未出站）。
+  决策：ACP 与 Harness 配套发版且 ACP 锁定引擎版本，ACP 不做此拦截；顺带删掉只为门禁
+  服务的原始配置层回读。磁盘 provider 现在只读引擎有效配置里的 typed `thinking_off`。
+  回归测试：引擎 UA 报 `0.0.0` 时显式关闭的 prompt 直达 `sendPrompt`（对旧门禁必败）。
+- ACP 会检查当前会话从用户或项目 `config.toml` 加载的 provider 的 `thinking_off` 声明。
 - 选择 Vendor default 后，ACP 在下一次默认档位的 `turn/start` 里原子清除线程已保存的
   effort。已用 Harness `0.18.84` 和回环网关验证，先发 `none`，切回默认后的首请求省略该字段。
 - 待接通客户端 `request_rejected` 失败通道，并将 ACP 依赖锁到支持 `thinking_off`
   的发布版引擎（平台下发已不需要：既有"关思考"参数 + 精确模型推导即可）。
-- 注意：旧引擎没有该字段且 `ModelProviderInfo` 不拒绝未知键，会**静默忽略**——
-  启用前必须做 §7 的版本校验。
+- 注意：旧引擎没有该字段且 `ModelProviderInfo` 不拒绝未知键，会**静默忽略**。门禁
+  移除后这由发版链保证：ACP 必须与含该字段的引擎版本一起发（0.18.85 已发且不含）。
 
 ## 结论先行
 
