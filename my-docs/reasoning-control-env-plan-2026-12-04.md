@@ -59,11 +59,17 @@ m10092 的 tokenizer 对照使用根路径 `/tokenize`（200），`/v1/tokenize`
    配置加载期报错；当前代码还要求 `false` 必须与 `reasoning_effort_levels` 同配（档位门只在
    声明档位时运行，单独 `false` 会被接受却永不查询），配置示例须体现这条约束。
 2. 命中**精确模型**的 `thinking_off` 条目 → 按声明编码。
-3. `reasoning_can_disable = true` → 覆盖内置表的"禁止"判断，**但它只声明能力**：没有
-   `thinking_off` 条目、也没命中已验证编码时，仍回退厂商默认并提示。
-4. 内置窄表按**实际 Base URL（含路径）+ wire + 精确模型 ID** 三元组匹配：禁止记录 →
-   本地拒绝；`none` 编码记录 → 发 `reasoning_effort:"none"`。
+3. `reasoning_can_disable = true` → **只跳过第 4 步的"禁止"记录，继续查第 4 步的编码记录**
+   （它只声明能力，不提供编码）。
+4. 内置窄表按**规范化 Base URL（含路径、不含 query）+ wire + 精确模型 ID** 三元组匹配：
+   禁止记录（未被第 3 步跳过时）→ 本地拒绝；`none` 编码记录 → 发 `reasoning_effort:"none"`。
+   base_url 带额外 query 时首版**不命中**（桥把 query 单独附加到最终请求，网关可能据此选路）。
 5. 其余 → 能力未知或编码未知 → 厂商默认 + 提示。
+
+**分流位置**：Chat 的显式 Off（`Some(ReasoningEffort::None)`）**先于**档位门 `check_declared`
+进入本决策；否则未知模型一旦声明了档位，`none` 会在旧的档位拒绝分支被提前拒掉。正档位仍走
+`check_declared`。**两条必测回归**：(a) `true` + 已验证 `none` → **发 `none`**（不得在第 3 步
+提前回退）；(b) `true` + 禁用记录且无编码 → 回退并提示。
 
 **内置窄表的边界（用户决策 B，2026-12-04）。** 表只在用户**明确选择 Off 后**参与编码；
 未选档位一律省略。键是上述三元组，**同名模型换了端点就重新判断**——保留域名与路径边界，
@@ -81,7 +87,9 @@ GLM-5.3-Flash Coding Plan 的禁止规则按已确认路由匹配。参见
 同一轮重试和工具续步合计只提示一次。CLI/TUI 通过各自的提示渠道显示。ACP 在对应会话的
 `session_info_update._meta.codex.reasoningControl` 中传递 `turnId`、`requested: "off"`、
 `effective: "vendor_default"`、`reason: "off_encoding_unknown"`。
-Electron 的 ACP 映射器和会话界面在 M5c 加入消费，显示本轮实际状态和一条非助手提示。
+Electron 的 ACP 映射器（当前 `session_info_update` 只映射 `title`）和会话界面在 M5c 加入
+消费：读取 `_meta.codex.reasoningControl`，按 **`sessionId + turnId` 去重**，走非助手提示，
+并验证**下一轮不继承上一轮**的提示。
 本轮正常完成，提示不写入助手历史，也不改写会话保存的 Off 选择。验收覆盖真实 Electron
 入口，普通引擎日志或 ACP legacy warning 的助手文本兜底不足以通过。
 
@@ -109,10 +117,16 @@ Harness 的多厂商路由需要明确关闭编码。新增面收敛到 `NUWAX_T
 | `NUWAX_REASONING_EFFORT_LEVELS`（已有） | 逗号分隔档位表 | 哪些档位可通过校验 | 沿用现有目录及档位校验行为 |
 
 **引擎接线。** `nuwax_env.rs` 将映射种入完整启动组的 provider，或附着到由
-`-c model_provider=<id>` 显式选中的 provider。若仅通过 `config.toml` 或 profile 间接
-选中，启动时报错点名变量，并提示改写目标 provider 的 `thinking_off`。附着时禁止扫描
-配置表猜选 provider。`env_group_isolation` 的 `ENV_GROUP_SEED_KEYS` 加入
-`thinking_off`，加载期校验保留 Chat + rig、机制词表和冲突检查。
+`-c model_provider=<id>` 显式选中的**自定义** provider。若仅通过 `config.toml` 或 profile
+间接选中，启动时报错点名变量，并提示改写目标 provider 的 `thinking_off`。附着时禁止扫描
+配置表猜选 provider。附着目标是**内置 provider**（`openai` 等）时同样报错——
+`merge_configured_model_providers` 对内置 provider 有特殊合并，不支持的字段会被静默丢弃，
+变量看似生效实则没有；需用完整配置加载测试覆盖。`env_group_isolation` 的
+`ENV_GROUP_SEED_KEYS` 加入 `thinking_off`，加载期校验保留 Chat + rig、机制词表和冲突检查。
+
+**内置窄表放在桥接层常量**（`codex-rust-rig-bridge`），不进 `vendor/catalog.json`：每条记录
+都要真机取证，变更走 review；按与出站一致的规范化 URL 匹配，保留路径边界，首版带 query
+不命中。
 
 **ACP 兼容。** 读新名 `NUWAX_THINKING_OFF_STYLE` 与已发版的旧名 `NUWAX_THINKING_OFF`。
 逐个解析并校验 JSON，再比较映射内容。同值幂等，冲突点名两个变量，解析错误点名实际拼写。
@@ -183,7 +197,7 @@ M5b 增加 `ThinkingOff::ThinkingType` 一个变体，仅在显式 Off 命中配
 | 档 | rig 提供什么 | 0.47.2 现状 | 本方案如何使用 |
 |---|---|---|---|
 | **① 原始 body 透传** | `CompletionRequest.additional_params` 经 `deep_merge` 进最终 body（`completion/options/merge.rs:865`）；openai 方言不校验未知键 | ✅ 稳定 | **`thinking_off` 的全部编码都在这一档**：`chat_template_kwargs` / `thinking:{type:disabled}` 都是往 `additional_params` 写一个键，rig 原样发出。Qwen4 真机抓包已验证：模板开关到达、无 `reasoning_effort`、`max_tokens` 未改名 |
-| **② 按方言的类型化映射** | `Reasoning::Off` → 厂商写法，由 `Dialect` 决定：DeepSeek `thinking.disabled`（`openai/options.rs:703`）、MiMo `thinking.disabled`（`:1222`）、Z.AI、MiniMax M3 同形 | ✅ 存在，但**只在选中该方言时生效** | 我们走 openai 方言 + 自定义 base_url，**不触发**这层。切方言的代价：该方言的 OptionMap 会把每条 chat 都发的 `parallel_tool_calls` / `store` / `prompt_cache_key` 判为 `Unsupported`（需 `OnUnsupported::Ignore` 静默跳过，违反 fork 不静默丢弃原则）；绑定 `ModelFacts` 会触发 `OutputCapRename` 把 `max_tokens` 改成 `max_completion_tokens`（`client.rs:370-386` 记录过）。**留给 M6 独立试点**，且 codex 限定"独立选一条已验证路由" |
+| **② 按方言的类型化映射** | `Reasoning::Off` → 厂商写法，由 `Dialect` 决定：DeepSeek `thinking.disabled`（`openai/options.rs:703`）、MiMo `thinking.disabled`（`:1222`）、Z.AI、MiniMax M3 同形 | ✅ 存在，但**只在选中该方言时生效** | 我们走 openai 方言 + 自定义 base_url，**不触发**这层。方言的 OptionMap 处理的是**类型化选项**；桥把 `parallel_tool_calls` / `store` / `prompt_cache_key` 放在 `additional_params` 原始层，两层分开，切方言不会拒绝它们。真正的代价是 `with_dialect()` 会用新方言的默认配置**重建客户端**（地址、鉴权、字段、输出上限），试点时须逐项实测。**留给 M6 独立试点**，且限定"独立选一条已验证路由" |
 | **③ rig 目录 / `ModelFacts` 推断** | 用 `ReasoningSupport::can_disable` 判 Off 是否合法 | ⚠️ 对自建模型无目录行；绑 facts 即触发改名 | **不用于自建模型**。方案里的"目录 toggle"只作为我们自己三轴解析（`resolve_can_disable`）的输入，不交给 rig 裁决 |
 
 **对 Qwen4-35b-a3b 的具体结论**：rig 目录无此行（`models.json` 里 qwen4 仅 `qwen4-max`，且是 OpenCode 托管词表）；rig 没有任何 chat 方言会编码 `chat_template_kwargs`（`grep providers/` 仅出现在 llamacpp/together 的 extension 字段）；`can_disable()` 对它返回 `None`。因此 **Qwen4 的关闭完全是 harness 自己的逻辑，rig 只是管道**——这也是内置窄表必须按端点三元组匹配的原因：rig 目录描述的是托管端点，对自建部署没有话语权。
@@ -197,8 +211,9 @@ M5b 增加 `ThinkingOff::ThinkingType` 一个变体，仅在显式 Off 命中配
 编码未知的 Off 可以进入受提示的回退。ACP 前置校验只用当前 provider 的明确禁止或引擎返回的
 路由能力，实际请求由引擎裁决。切模型或 provider 后，下一轮按目标路由重新判断。
 
-`fallbackEffort()` 使用显式档位或 Vendor default，删除档位表首项回填。依赖原先首项行为的
-部署可显式设置 `NUWAX_MODEL_REASONING_EFFORT`。同会话切回 Vendor default 时沿用已验证的
+`fallbackEffort()` 是**共享入口**（Anthropic / Responses 也走）：删除档位表首项回填、调整
+Off 前置校验时，**按实际 rig Chat 路由门控**，不改变其它 wire 的默认档位行为。依赖原先
+首项行为的部署可显式设置 `NUWAX_MODEL_REASONING_EFFORT`。同会话切回 Vendor default 时沿用已验证的
 线程档位清除路径，验收切换后的首个请求，覆盖已有线程保存了 `none` 或正档位的情况。
 这组用例用界面或会话配置来选择 Off，测试进程不设置会固定 Off 的 `NUWAX_DISABLE_THINKING`。
 
@@ -239,7 +254,7 @@ ACP 将可归因的错误映射为 `sessionFailure.kind=request_rejected`，同�
 
 | 阶段 | 内容 | 可复验结果 |
 |---|---|---|
-| **M5a（引擎）** | 实现 §2.0 的五步决策顺序、内置窄表（首版仅 §7.1 已取证的记录）和结构化回退通知；新名种子、provider 附着与隔离校验 | mock 回环验证：Vendor default 省略；显式模板开关；`can_disable=false` 零请求拒绝；`can_disable=true` 无编码时回退并提示；已证 MiMo `none`；同模型异网关回退；GLM 已知路线零请求拒绝。覆盖非法配置（`false` 无档位、`false`+`thinking_off`）与 Anthropic / Responses 回归。 |
+| **M5a（引擎）** | 桥接层先算一次 Off 决策，校验与编码共用；实现 §2.0 五步决策、内置窄表（首版仅 §7.1 已取证的记录）和结构化回退通知；新名种子、provider 附着与隔离校验 | **断言放在最终 HTTP body**（rig 合并 `additional_params` 后仍跑 rewrite 与最终校验，`merge.rs:855`）：首请求与**工具续步**都覆盖；输出上限字段（`max_tokens`）与改动前一致。用例：Vendor default 省略；显式模板开关；`can_disable=false` 零请求拒绝；**`true` + 已证 `none` → 发 `none`**；`true` + 禁用记录无编码 → 回退提示；已证 MiMo `none`；同模型异网关回退；带 query 不命中；GLM 已知路线零请求拒绝；未知模型声明档位 + Off 不被旧门拒。非法配置（`false` 无档位、`false`+`thinking_off`、附着内置 `openai`）与 Anthropic / Responses 回归。 |
 | **M5c（ACP + Electron）** | 按 §2.2 兼容旧名并消费变量，移除自动推导和首项回填，统一会话入口，完成回退通知消费 | 验证新旧名的 JSON 等价和冲突。同会话切模型再切回 Vendor default，检查首个请求。未知路由的重试和工具续步合计只有一条非助手提示，本轮仍成功，历史无该提示。 |
 | **配套发布** | M5a 和 M5c 用候选引擎、ACP 和 Electron 联调。先发布通过验证的引擎，再由 ACP 锁到实际含功能的版本，与支持回退提示的客户端配套交付 | 录包验收真实 m10092 的首个请求，对比开关与省略。确认运行的是候选产物。自定义 `NUWAX_PATH` 同样抓包验证，允许源码构建报告 `0.0.0`。 |
 | **M5b** | 新增 `thinking_type`，按实际端点验证后开放 | MiMo Chat 显式配置命中，出站 `thinking.type=disabled`，无顶层 `reasoning_effort`。 |
