@@ -624,6 +624,8 @@ resume 在同一状态上再失败——永久原地打转。
   裸 id 此前会抛错，使客户端的模型同步静默失效。
 - **哨兵永不作为档位下发**：`createCodexCollaborationMode`（resume 与模式切换的
   thread settings 写入路径，即事故路径）把哨兵映射为 `null`。
+  ACP 显式切回 Vendor default 时，下一次默认档位的 `turn/start` 在同一请求内清除
+  线程已有的 effort。顶层 `effort: null` 仍沿用引擎已有的继承语义。
 - **显式设置照发**，档位门校验；`none`（关闭思考）遇"始终思考"网关 fail-fast 并
   点名模型与应设的变量（适配器 `applyModelAndEffort` + 引擎档位门双侧）。
 - **后端/环境变量显式设置优先级最高**（`NUWAX_MODEL_REASONING_EFFORT` /
@@ -662,6 +664,14 @@ resume 在同一状态上再失败——永久原地打转。
 生效、线上仍走旧行为）；Anthropic 走 rig 类型化通道，Responses 是透传；Vendor
 default（省略）不在此机制内，也不把"省略后的 200"记成"已关闭"。schema 夹具
 `core/config.schema.json` 已随生成器更新（`just write-config-schema`）。
+
+ACP 在未显式配置时按**精确模型 id** 自动配置：网关服务 `qwen4-35b-a3b`（与部署地址
+无关）即写入 `chat_template_kwargs`；其它 Qwen4 id 不推导（用户决策 2026-12-04：不做
+`qwen4*` 家族推导）。会话档位校验读取实际写入 provider 的精确模型映射，因此换模型会按
+目标模型选择写法。用户和项目 `config.toml` 中的 provider 同样参与 ACP 的支持与版本
+检查；发送显式关闭前按运行引擎版本（≥0.18.85，含 `NUWAX_PATH`）硬校验，旧引擎在
+出站前拦截。`NUWAX_THINKING_OFF={}` 停用推导；其他部署可显式声明映射。实测网关差异记录在
+[关闭思考实测记录](my-docs/qwen4-thinking-off-2026-12-04.md#13-按网关记录-chat-实测结果)。
 
 **审批默认问用户、不问模型（2026-11-10，适配器侧）**：上游 ACP 适配器的默认
 session mode 是 `agent`（"Auto review"：`approvalPolicy=on-request` +

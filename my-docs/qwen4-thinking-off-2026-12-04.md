@@ -22,15 +22,17 @@ Electron 客户端的失败事件处理另行接入。
 - 证据：桥 `294 tests run: 294 passed, 1 skipped`（串行、无代理环境）；
   provider-info `57 passed`；新增 6 条定向测试（编码 3、档位门 1、配置映射 1、
   加载期校验 1）。
-- ACP 的会话档位校验和请求配置使用同一份目标 provider 映射。未声明时，仅对 `m10092`
-  的已验证 rig Chat 路由添加 `qwen4-35b-a3b`，与启动模型无关。显式 `{}` 停用推导。
+- ACP 的会话档位校验和请求配置使用同一份目标 provider 映射。未声明时按**精确模型 id**
+  推导：网关服务 `qwen4-35b-a3b`（与部署地址无关）即写入 `chat_template_kwargs`；其它
+  Qwen4 id 不推导（用户决策 2026-12-04：不做 `qwen4*` 家族推导），Qwen3.8 仍发 `none`。
+  显式 `NUWAX_THINKING_OFF` 优先，`{}` 停用推导。Java/平台无需新增字段。
   使用该机制提交关闭请求前，检查运行中的引擎版本，包含 `NUWAX_PATH` 指定的引擎。
 - ACP 会检查当前会话从用户或项目 `config.toml` 加载的 provider。旧引擎从有效配置中
   略去未知字段时，适配器会检查原始配置层中的关闭机制，避免将 `none` 误发给网关。
 - 选择 Vendor default 后，ACP 在下一次默认档位的 `turn/start` 里原子清除线程已保存的
   effort。已用 Harness `0.18.84` 和回环网关验证，先发 `none`，切回默认后的首请求省略该字段。
-- 待接通客户端 `request_rejected` 失败通道、确认平台按模型下发，并将 ACP 依赖锁到支持
-  `thinking_off` 的发布版引擎。
+- 待接通客户端 `request_rejected` 失败通道，并将 ACP 依赖锁到支持 `thinking_off`
+  的发布版引擎（平台下发已不需要：既有"关思考"参数 + 精确模型推导即可）。
 - 注意：旧引擎没有该字段且 `ModelProviderInfo` 不拒绝未知键，会**静默忽略**——
   启用前必须做 §7 的版本校验。
 
