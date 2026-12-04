@@ -151,6 +151,15 @@ main@342ed69a1 已通过 merge a5b25b043 集成并随晚间批次推送。
 - 方案、改动面、验收与待拍板项见
   [thinking-control-axes-rig-plan-2026-12-04.md](thinking-control-axes-rig-plan-2026-12-04.md)。
 
+## 3.4 规划：思考控制环境变量面板 + body 层 Overlay 泛化（2026-12-04）
+
+- 抓包实证 nuwaxcode / opencode 对自定义 qwen 路由均**不发 reasoning 字段**、忽略关闭变量，
+  "能用"靠部署默认关；harness 的 `thinking_off` 是唯一显式关闭。
+- 方案：新增 `NUWAX_CHAT_REASONING_MODE`（effort/template/omit）与
+  `NUWAX_REASONING_CAN_DISABLE`，引擎侧种进 provider；`thinking_off` 泛化为 body 层
+  Overlay（首版加 `thinking_type`）；ACP 用"能力缺失 ⇒ 降级"替代精确 id 白名单。
+  见 [reasoning-control-env-plan-2026-12-04.md](reasoning-control-env-plan-2026-12-04.md)。
+
 ## 4. 收工条件
 
 核心模型能力、实际部署入口与 v0.18.14 正式发布均已完成；公开包已在 Mac ARM、Linux、

@@ -118,6 +118,18 @@ thinking_off = { "qwen4-35b-a3b" = "chat_template_kwargs" }
 ACP 经代理地址访问同一个已验证后端时，可以在该路由的启动配置里显式设置
 `NUWAX_THINKING_OFF='{"qwen4-35b-a3b":"chat_template_kwargs"}'`。
 
+### 1.3b nuwaxcode / opencode 抓包（2026-12-04 晚，同一路由 `m10092/v1` + `qwen4-35b-a3b`）
+
+| 引擎 | 关闭意图 | 出站 body | 结果 |
+|---|---|---|---|
+| nuwaxcode 1.17.11 | `CLAUDE_CODE_DISABLE_THINKING=1` + `NUWAX_DISABLE_THINKING=1`（**均被忽略**） | 7 条请求：`model, max_tokens:32000, stream, stream_options, top_p`（后 6 条 +`tools/tool_choice`），**无任何 reasoning 字段** | 200，部署默认关 |
+| opencode dev `b2f1864f33` | 无 | 2 条请求：`model, stream, stream_options`（+`max_completion_tokens:32000`），**无任何 reasoning 字段** | 200，答"2" |
+
+**结论**：两者都不是"会关闭思考"，而是"不发 + 部署默认关"。nuwaxcode 不读任何
+关闭变量；上游的 qwen 模板开关只在厂商专属 provider（nvidia）生效，`openai-compatible`
+自定义路由拿不到。若部署默认改为开，两者会静默开始思考。harness 的 `thinking_off`
+是唯一**显式、可验证**的关闭。详见 [reasoning-control-env-plan-2026-12-04.md](reasoning-control-env-plan-2026-12-04.md)。
+
 ### 1.4 ACP 三协议回归
 
 2026-12-04，使用修复后的 ACP 工作区和本地 Harness 候选二进制
