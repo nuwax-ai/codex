@@ -157,7 +157,7 @@ main@342ed69a1 已通过 merge a5b25b043 集成并随晚间批次推送。
   "能用"靠部署默认关；harness 的 `thinking_off` 是唯一显式关闭。
 - 用户决策：**无元数据的模型默认省略**（不做任何参数设置），只有显式环境变量才改写；
   不新增 `omit`/`CAN_DISABLE`/`CHAT_REASONING_MODE`（与现有变量重叠），只补
-  `NUWAX_THINKING_OFF` 的引擎侧种子；`thinking_off` 泛化为 body 层 Overlay（首版加
+  `NUWAX_THINKING_OFF_STYLE`（原 `NUWAX_THINKING_OFF`，改名）的引擎侧种子；`thinking_off` 泛化为 body 层 Overlay（首版加
   `thinking_type`）；ACP 撤掉自动推导。
   见 [reasoning-control-env-plan-2026-12-04.md](reasoning-control-env-plan-2026-12-04.md)。
 
