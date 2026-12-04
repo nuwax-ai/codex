@@ -1,0 +1,194 @@
+# 下一阶段规划：思考控制三轴分离 + rig 方言试点 + rig 0.47.1 升级（2026-12-04）
+
+**状态**：规划稿，待拍板。前置：Qwen4 `thinking_off` 已落库（引擎 `8fc9e70f2a`，
+ACP `0aa030c4`），引擎 **0.18.85 尚未发布**。
+**来源**：codex 对 Qwen4 工作的复审建议（三轴分离、MiMo Chat 类型化试点、
+`OutputCap::Legacy` 收窄旧注释）+ 用户要求一并规划 rig 0.47.1 升级。
+
+## 0. 结论先行
+
+| 项 | 建议 | 原因 |
+|---|---|---|
+| **rig 0.47.1** | **单独先做，和功能解耦** | 代码侧已验证零行为差异（只有目录 `family` 标签 + 两个测试文件），唯一阻塞是每台 CI runner 的 vendor 目录刷新，脚本已修好 |
+| **三轴分离** | 先做，是方言试点的前置 | 现在 `reasoning_effort_levels` 一配就隐含"始终思考"，`can_disable` 硬编码 `false`，会把"有档位也能关"的厂商（DeepSeek/Kimi/MiMo）误判 |
+| **MiMo Chat 类型化试点** | 三轴之后做，范围只开 MiMo | 要切 rig 方言才能拿到类型化映射，而方言会连带 `parallel_tool_calls` 等字段的拒绝策略，必须逐厂商实测 |
+| **Qwen4 模板例外** | 保留，不进方言 | codex 实测：通用方言同时收到 `Off` 和模板开关时仍发顶层 `reasoning_effort:"none"`，这台部署 400 |
+
+## 1. rig 0.47.1 升级（建议第一个做）
+
+### 1.1 变更面（本机 registry 两版 `diff -r` 实测）
+
+| 文件 | 性质 |
+|---|---|
+| `catalog/models.json`、`generated_at`、`catalog/tests.rs` | 目录刷新 |
+| `providers/gemini/options/tests.rs` | 仅测试（4-neon 也吃 `xhigh`） |
+| `lib.rs` | **仅 crate 文档注释**两行 |
+
+`rig-reqwest` 零改动。我们关心的 `deepseek` / `moonshot` / `xiaomimimo` 三条只改
+`family` 标签，桥按模型 id 匹配（`nuwax_catalog()`），不读 `family`。
+
+### 1.2 为什么现在做合适
+
+- 2026-12-01 已在本机验证：`cargo check` 通过、桥 **282 passed / 1 skipped**；
+- 阻塞点是 CI 离线 vendor，`sync-vendor.sh`（`mkdir -p`）和 `vendor-deps.sh --install`
+  （缺 config 时 fail-fast）两个脚本缺陷当时已修；
+- 与 **0.18.85 发版合并**：一次 vendor 刷新 + 一次 tag，省一轮 70 分钟 CI。
+  0.18.85 本来就要发（带 `thinking_off`）。
+
+### 1.3 步骤（照 `rig-upgrade-0.47.1-2026-12-01.md` §5）
+
+1. 改 pin：`codex-rust-rig-bridge/Cargo.toml`（`=0.47`→`=0.47.1`）、`live-tests/Cargo.toml`，
+   `cargo update -p rig-core -p rig-reqwest -p rig-derive -p rig-http -p rig-tungstenite`。
+2. 本机：`cargo check -p codex-cli --bin codex` + 桥 nextest 串行（期望 294 passed，比 12-01 多
+   的 12 条是本轮新增）。
+3. 刷新**每台** runner 的 vendor（`.41` Linux 构建机 `/home/soddy/ci/cache/vendor/ci-vendor`；
+   `.23` 的 `/data/nvme0/ci-cache/vendor/ci-vendor`），`CI_VENDOR_PROXY=http://192.168.31.7:8234`。
+4. 校验 `$CARGO_HOME/config.toml` 含全部 9 个 `[source."git+…"]` 块。
+5. 与 0.18.85 一起 tag → CI → npm。
+
+### 1.4 风险
+
+- vendor 刷新失败会让 CI 全平台红（12-01 的 `=0.47.1` 选择失败就是这一条）。缓解：
+  先只改 pin 本地跑绿，再刷 vendor，再 tag；tag 失败按惯例 delete+重打。
+- 目录 `family` 变化理论上影响 rig 自身 `xai`/`openai_chat` 的名字规则——我们不走
+  OpenAI 自家方言，不受影响。
+
+## 2. 三轴分离：允许哪些档位 / 能否关闭 / 怎么编码关闭
+
+### 2.1 现状问题（已核对源码）
+
+| 位置 | 问题 |
+|---|---|
+| `reasoning_effort.rs::effort_spec`（`:273`） | 只要声明了档位，`can_disable` 一律 `false` |
+| `reasoning_effort.rs::check_declared`（`:172`） | `rig_effort()` 返回 `None` 的 effort（none/persistent/custom）一律按"始终思考"拒绝 |
+| `rig_level`（`:196`） | 档位表里写 `none`/`off` 直接报错——"它们不是档位" |
+| ACP `applyModelAndEffort` | 用"档位表里没有 `none`"推断"始终思考" |
+
+后果：DeepSeek（toggle + low/high/max）、Kimi K2.6（toggle）、MiMo（toggle）这类
+**既能关又有档位**的模型，今天在 chat 线上只能二选一：要么不声明档位（失去档位门），
+要么声明档位（关不了）。codex 实测矩阵里 MiMo 用 `thinking.type=disabled` 可关，
+但我们没有配置入口表达它。
+
+### 2.2 设计：三个独立事实，一个 provider 字段组
+
+```toml
+[model_providers.mimo-chat]
+wire_api = "chat"
+# 轴 1：允许哪些正数档位（已有字段，语义不变：空=不校验）
+reasoning_effort_levels = ["low", "high"]        # 可省略
+# 轴 2：能否关闭 + 怎么编码关闭（本轮已有 thinking_off 表达"怎么编码"，
+#       这里补"能否"的显式声明）
+reasoning_can_disable = true                     # 新字段，三态：true/false/未声明
+# 轴 3：怎么编码关闭（已落库）
+thinking_off = { "mimo-v2.6-flash" = "chat_template_kwargs" }   # v1 唯一机制
+```
+
+**语义规则**（引擎 `validate()` 加载期）：
+
+| `reasoning_can_disable` | `thinking_off` | 结果 |
+|---|---|---|
+| `true` | 有 | 合法：关闭走该机制 |
+| `true` | 无 | 合法但 chat 线发 `reasoning_effort:"none"`（现状），**记 warn**：未声明机制 |
+| `false` | 有 | **冲突，拒绝**：说不能关却配了关闭机制 |
+| 未声明 | 有 | 推断为 `true`（机制存在即可关） |
+| 未声明 | 无 | **保持现状**：有档位 ⇒ 视为始终思考（向后兼容，GLM-5.3 行为不变） |
+
+- `check_declared`：把"`rig_effort()==None` ⇒ 拒绝"改成"`can_disable==false` ⇒ 拒绝"；
+  `can_disable` 由上表解析，不再从"是否声明了档位"推断。
+- `effort_spec`（Anthropic）：`can_disable` 读同一解析结果，不再硬编码 `false`。
+- ACP：`routeCanTurnOff` 改读 `can_disable`（含磁盘层），不再用"档位表无 `none`"推断。
+- `rig_level` 仍拒绝 `none`/`off` 作为档位——轴 1 只放正数档位，这条不变。
+
+### 2.3 为什么不直接用 rig 的 `ReasoningSupport::Listed{levels, can_disable}`
+
+可以用，但 rig 的 `Listed` 要求 `levels` 非空才表达 `can_disable`，而我们要表达
+"可关 + 不校验档位"。所以在 `ModelProviderInfo` 层用独立字段表达，组装 `ModelSpec`
+时再合成 `Listed`/`Unknown`。
+
+### 2.4 改动面
+
+| 文件 | 改动 |
+|---|---|
+| `model-provider-info/src/lib.rs` | `reasoning_can_disable: Option<bool>` + 上表校验 |
+| `codex-client/src/provider.rs` | `Provider.reasoning_can_disable` |
+| `reasoning_effort.rs` | `resolve_can_disable()`；`check_declared`/`effort_spec` 改用它 |
+| `config.schema.json` | 重新生成 |
+| ACP `CodexAcpClient.routeCanTurnOff` | 读 `can_disable`（env/gateway/磁盘三处） |
+| FORK.md / NUWAX-HARNESS.md / ACP 文档 | 字段说明 |
+
+测试：上表 5 行各一条；GLM-5.3（档位 + 未声明 can_disable + 无机制）仍 0 请求拒绝
+（回归）；DeepSeek（档位 + can_disable=true + 无机制）关闭时发 `none` 并 warn。
+
+## 3. MiMo Chat 类型化试点（三轴之后）
+
+### 3.1 codex 实测到的事实（已核对 rig 0.47.0 源码）
+
+- `OpenAIConfig::with_key(&XIAOMIMIMO, key).with_base_url(custom)` 可**同时**保留方言与
+  自定义 base URL（`wire.rs:641`、`:756`）；`with_base_url` 不重置方言。
+- `XIAOMIMIMO` 方言 `quirks = Quirks::openai()` + `reasoning_field: Some("reasoning_content")`
+  （`dialects.rs:471`），`output_cap` 默认 **`Legacy`**（`wire.rs:450`）——即不会触发
+  `OutputCapRename`，`max_tokens` 保留。**旧注释"绑定 facts 就会改名"的前提对这条方言
+  不成立**，可以收窄。
+- 方言的 `xiaomimimo()` 选项映射（`options.rs:1216`）：`Off` → `thinking:{type:"disabled"}`；
+  **其它任何 effort → `Unsupported`**（"MiMo takes only thinking enabled or disabled"）；
+  `parallel_tool_calls` → `Unsupported`；思考时 `top_p` → `Unsupported`。
+
+### 3.2 试点方案（只开 MiMo）
+
+1. 新增 provider 字段 `chat_dialect = "xiaomimimo"`（枚举，v1 只允许 `xiaomimimo`；
+   与 `wire_api=chat` + rig 桥绑定，其它组合加载期拒绝——照 `thinking_off` 的守卫模式）。
+2. `build_chat_model` 按 `chat_dialect` 选 `OpenAIConfig::with_key(&dialect, key).with_base_url(base_url)`。
+3. **只把 reasoning 交给类型化通道**：`completion.options.reasoning = rig_reasoning(effort)`，
+   并设 `OnUnsupported::Ignore`——否则 `parallel_tool_calls:true`（我们每条 chat 请求都发）
+   和 `store:false`、`prompt_cache_key` 会被方言拒绝。`Ignore` 下 rig 只 warn 并跳过。
+4. 因该方言 `output_cap=Legacy`，**不需要**绑 `ModelFacts`，`OutputCapRename` 不会触发；
+   `check_declared` 继续在桥侧做（与 `can_disable` 三轴联动）。
+5. Qwen4 模板例外保持独立：`thinking_off` 命中时不走类型化 `Off`（codex 实测通用方言会同时发
+   `reasoning_effort:"none"`）。
+
+### 3.3 验收（必须真实网关，codex 已有基线）
+
+| 项 | 判据 |
+|---|---|
+| MiMo 关闭 | body 有 `thinking.type=disabled`，无 `reasoning_effort`，响应无推理（对照 §1.3 的"仍有推理"行） |
+| MiMo 开启（默认） | body 无 `thinking`，行为与今天一致 |
+| 档位 | 选 `low`/`high` → 加载期/请求前拒绝，点名"MiMo 只支持开/关"（今天是静默发 `reasoning_effort` 被网关忽略） |
+| `max_tokens` | 仍为 `max_tokens`，未被改名 |
+| 工具回合 | 一次工具调用 + 结果回传完整（`reasoning_content` 回放） |
+| 回归 | 不配 `chat_dialect` 的 chat 路由请求体逐字节不变 |
+
+### 3.4 后续厂商（不在本试点）
+
+DeepSeek / Moonshot / MiniMax 的 rig 方言映射都存在（`TYPED_OPTIONS.md:353/249/237`），
+但各自有额外约束（DeepSeek strict tools、Moonshot 缓存参数、MiniMax `adaptive`），
+**逐个做"请求体 + 工具回合"对照后再开**，每个厂商一条 `chat_dialect` 枚举值。
+
+## 4. 执行顺序与里程碑
+
+```
+M1  rig 0.47.1 pin + 本地验证 ──┐
+M2  三轴分离（引擎 + ACP + 文档）┤→ 0.18.85 发版（vendor 刷新一次）
+M3  ACP 锁 0.18.85，Qwen4 真实抓包验收
+M4  MiMo chat_dialect 试点 → 0.18.86
+M5  （按需）DeepSeek/Kimi 方言
+```
+
+M1 与 M2 互不依赖，可并行；合并进同一个发版是为省一次 vendor 刷新与 CI。
+
+## 5. 待拍板
+
+1. `reasoning_can_disable` 的三态是否接受（尤其"未声明 + 无机制 ⇒ 仍视为始终思考"的
+   向后兼容行）；替代方案是要求所有声明档位的 provider 同时声明 can_disable，会破坏现有
+   GLM 配置的默认行为。
+2. MiMo 试点用 `OnUnsupported::Ignore` 会把 `parallel_tool_calls` 静默跳过（有 warn 日志）；
+   是否接受，还是把 `parallel_tool_calls` 从"每条 chat 都发"改为按需发。
+3. rig 0.47.1 是否与 0.18.85 合并发版（推荐），还是单独先发一版。
+
+## 6. 参考
+
+- 三轴问题定位：`reasoning_effort.rs:172-200, 273-287`；ACP `CodexAcpServer.ts` `routeCanTurnOff`。
+- rig 方言：`providers/openai/wire.rs:538-558`（`gateway`/`with_quirks`）、`:641`（`with_key`）、
+  `:756`（`with_base_url`）、`:450`（`output_cap: Legacy`）；`dialects.rs:471`（`XIAOMIMIMO`）；
+  `options.rs:499-548`（方言分派）、`:1216`（MiMo 映射）。
+- 0.47.1 差异：本机 `~/.cargo/registry/src/index.crates.io-*/rig-core-0.47.{0,1}` `diff -r`。
+- 旧注释收窄位置：`codex-rust-rig-bridge/src/client.rs:342-390`。
