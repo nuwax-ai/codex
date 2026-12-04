@@ -45,28 +45,11 @@ pub struct ToolSearchHandler {
     spec: ToolSpec,
     search_embedder: Embedder,
     search_scorer: Scorer<usize>,
-    /// 与 cache 共享：搜索命中后把工具名写进来，下一轮它们会被提升为 Direct。
-    revealed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<ToolName>>>,
 }
 
 #[derive(Default)]
 pub(crate) struct ToolSearchHandlerCache {
     cached: Mutex<Option<CachedToolSearchHandler>>,
-    /// 已经被 tool_search 展示过 schema 的工具。
-    ///
-    /// 用同步 Mutex：`build_tool_router` 是同步函数，读不了 `Session::state`
-    /// 那个 async 锁。这里只存名字，修改频率是「每次搜索一次」。
-    revealed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<ToolName>>>,
-}
-
-impl ToolSearchHandlerCache {
-    /// 供 `build_tool_router` 同步读取。
-    pub(crate) fn revealed_tools(&self) -> std::collections::HashSet<ToolName> {
-        self.revealed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
 }
 
 struct CachedToolSearchHandler {
@@ -121,11 +104,7 @@ impl ToolSearchHandlerCache {
             })
             .collect();
 
-        let handler = Arc::new(ToolSearchHandler::new(
-            search_infos,
-            source_listing,
-            std::sync::Arc::clone(&self.revealed),
-        ));
+        let handler = Arc::new(ToolSearchHandler::new(search_infos, source_listing));
         let mut cached = self.cached();
         if let Some(cached) = cached.as_ref()
             && cached.handler.source_listing == source_listing
@@ -174,7 +153,6 @@ impl ToolSearchHandler {
     pub(crate) fn new(
         search_infos: Vec<ToolSearchInfo>,
         source_listing: ToolSearchSourceListing,
-        revealed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<ToolName>>>,
     ) -> Self {
         let search_source_infos = search_infos
             .iter()
@@ -199,7 +177,6 @@ impl ToolSearchHandler {
         Self {
             search_infos,
             source_listing,
-            revealed,
             spec,
             search_embedder,
             search_scorer,
@@ -298,28 +275,6 @@ impl ToolSearchHandler {
 
         let mut tools = self.search(query, limit);
         indirect_prefixes.apply_search(&mut tools);
-        // 把命中的工具登记为「已揭示」：下一轮它们会被提升成 Direct，真正出现在
-        // 声明列表里。chat 协议会拒绝调用未声明的工具，不登记就等于「搜到也调不到」。
-        {
-            let mut revealed = self
-                .revealed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for tool in &tools {
-                // 搜索结果可能是一个 function，也可能是一个 namespace（multi_agent
-                // 这类成组工具返回的就是后者）。两种都要登记，否则「搜到了但下一轮
-                // 仍然不可见」。
-                let name = match tool {
-                    codex_tools::LoadableToolSpec::Function(function) => Some(function.name.as_str()),
-                    codex_tools::LoadableToolSpec::Namespace(namespace) => {
-                        Some(namespace.name.as_str())
-                    }
-                };
-                if let Some(name) = name {
-                    revealed.insert(ToolName::plain(name).with_default_namespace());
-                }
-            }
-        }
 
         Ok(boxed_tool_output(ToolSearchOutput { tools }))
     }
