@@ -65,3 +65,58 @@ Responses / Anthropic 协议不受影响（hosted tools 有其通道）。
 前提是先解决协议层：让 chat 桥把 `tool_search` 作为 **function 工具**发送
 （而不是 hosted tool），并为延迟工具生成可被 BM25 搜索的元数据。这是产品级改动，
 需要同时验证模型能否正确调用它。在此之前不建议打开 `supports_search_tool`。
+
+---
+
+# 后续：实测后已回滚（2026-12-04）
+
+定位到「hosted tool 在 chat 桥被丢弃」之后，我按 qwen-code 的思路打通了链路并实现
+揭示机制，但**端到端实测的收益是负的**，因此全部回滚（`2a8c7b0d88`、`5f552f4745`）。
+
+## 做过的改动（已回滚）
+
+1. `request_tools.rs`：`type: "tool_search"` 降级成普通 function 发出
+2. `tool_search.rs` handler：接受 `ToolPayload::Function`
+3. `response_tools.rs`：模型回传的 `tool_search` 调用归一化成 `ToolSearchCall`
+4. `ToolSearchHandlerCache` 增加会话级 `revealed`，命中后登记
+5. `finalize_tool_router` 里把已揭示的工具统一提升为 `Direct`
+
+链路本身是通的：工具数 7→8、模型会调用、无 panic、无 orphan。
+
+## 实测结果：省 schema，亏往返
+
+真实 MCP（dbx，22 个工具）环境，任务「列出可用的数据库连接」：
+
+| | 关闭 tool_search | 开启 tool_search |
+|---|---|---|
+| 结果 | ✅ 4 个连接 | ✅ 5 个连接（更完整） |
+| 采样请求数 | **2** | **24**（12 倍） |
+| tokens | **28,861** | **203,074**（7 倍） |
+| 调用路径 | 直接 `dbx_list_connections` | `list_mcp_resources` → `read_mcp_resource` → `tool_search` |
+
+```
+省下的 schema：    5,665 tokens
+多花的往返成本： 174,213 tokens
+净亏：           168,548 tokens（约 30 倍）
+```
+
+**省 1 token 的 schema，换来 30 倍的对话开销。**
+
+## 为什么会亏
+
+1. **关键工具被延迟**：模型要干活必须先把工具搜出来，而每次搜索都是一轮请求，
+   每轮都要重发完整历史，token 消耗是超线性的。
+2. **模型绕弯**：它没有直接用 `tool_search`，而是先去试 `list_mcp_resources` /
+   `read_mcp_resource`（MCP 资源浏览接口），反复试探才对。
+3. **namespace 粒度**：成组工具（multi_agent 这类）以 namespace 形式返回，子工具
+   列表可能为空，模型「搜到也调不到」。
+
+## 如果将来还要做，前提是这三条
+
+1. **`alwaysLoad` 豁免**：关键工具（`apply_patch`、`exec_command`、以及各 MCP 的
+   高频只读查询工具）永远 Direct，模型不需要搜就能干主活。
+2. **强化 `tool_search` 的引导**：现在的描述压不住 `list_mcp_resources` 的吸引力，
+   模型会优先走资源浏览那条路。
+3. **限制探测轮数**：搜索失败要尽快收敛，不能放任模型反复试。
+
+在这三条解决之前，`supports_search_tool` 保持硬编码 `false`，默认路径不启用。
