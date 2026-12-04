@@ -252,8 +252,8 @@ impl ConfigManager {
         let requirements = config.config_layer_stack.requirements_toml();
         // A company config server has its own authentication and does not select
         // the otherwise deferred OpenAI account.
-        let uses_openai_auth =
-            !self.provider_selection_is_deferred() && config.model_provider.requires_openai_auth;
+        let uses_openai_auth = !self.provider_selection_is_deferred()
+            && config.model_provider.uses_first_party_auth_path();
         let loader = if requirements.config_server.is_none() && !uses_openai_auth {
             CloudConfigBundleLoader::default()
         } else {
@@ -512,13 +512,30 @@ impl ConfigManager {
         &self,
         config: &Config,
     ) -> std::io::Result<Arc<AuthManager>> {
-        if self.provider_selection_is_deferred() {
-            Ok(AuthManager::shared_for_deferred_provider_selection(
-                config, /*enable_codex_api_key_env*/ false,
+        self.auth_manager_for_model_provider(
+            config,
+            config.auth_config(),
+            /*enable_codex_api_key_env*/ false,
+        )
+        .await
+    }
+
+    pub(crate) async fn auth_manager_for_model_provider(
+        &self,
+        config: &Config,
+        auth_config: codex_login::AuthConfig,
+        enable_codex_api_key_env: bool,
+    ) -> std::io::Result<Arc<AuthManager>> {
+        if self.provider_selection_is_deferred()
+            || !config.model_provider.uses_first_party_auth_path()
+        {
+            Ok(AuthManager::shared_from_auth_config_without_codex_backend(
+                auth_config,
+                enable_codex_api_key_env,
             )
             .await)
         } else {
-            AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ false)
+            AuthManager::shared_from_auth_config(auth_config, enable_codex_api_key_env)
                 .await
                 .map_err(std::io::Error::other)
         }

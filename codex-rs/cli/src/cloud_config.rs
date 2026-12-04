@@ -42,7 +42,7 @@ pub async fn load_config(
 /// "local" diagnostic contact chatgpt.com. Diagnostics now choose explicitly.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CloudConfigPolicy {
-    /// Full managed configuration: remote config service and the ChatGPT backend.
+    /// Company configuration or the ChatGPT backend for first-party model authentication.
     Managed,
     /// Diagnostics use a configured service or an explicitly selected ChatGPT base URL.
     ExplicitOnly,
@@ -58,8 +58,18 @@ pub async fn config_builder(
     let cli_overrides = config_overrides
         .parse_overrides()
         .map_err(anyhow::Error::msg)?;
+    let env_seed_overrides = codex_utils_cli::nuwax_env_overrides(
+        codex_utils_cli::nuwax_env_from_process(),
+        harness_overrides.model.as_deref(),
+        harness_overrides.model_provider.as_deref(),
+        &cli_overrides,
+    )
+    .map_err(anyhow::Error::msg)?;
     config_builder_from_parsed_overrides(
-        codex_config::LaunchOverrides::from_cli(cli_overrides),
+        codex_config::LaunchOverrides {
+            cli_overrides,
+            env_seed_overrides,
+        },
         loader_overrides,
         harness_overrides,
         CloudConfigPolicy::Managed,
@@ -118,6 +128,7 @@ pub async fn config_builder_and_config_toml_from_parsed_overrides(
         &network_policy,
         codex_home.as_path(),
         &bootstrap_config,
+        harness_overrides.model_provider.as_deref(),
     )
     .await?;
 
@@ -140,6 +151,7 @@ async fn cloud_bundle_for_policy(
     network_policy: &EmbeddedNetworkPolicy,
     codex_home: &std::path::Path,
     bootstrap_config: &ConfigTomlLoadResult,
+    provider_override: Option<&str>,
 ) -> Result<CloudConfigBundleLoader> {
     let requirements = bootstrap_config.config_layer_stack.requirements_toml();
     let configured_service = requirements.config_server.is_some()
@@ -152,7 +164,10 @@ async fn cloud_bundle_for_policy(
                     && layer.config.get("chatgpt_base_url").is_some()
             });
     let allow_remote = match policy {
-        CloudConfigPolicy::Managed => true,
+        CloudConfigPolicy::Managed => {
+            requirements.config_server.is_some()
+                || bootstrap_config.uses_first_party_auth(provider_override)
+        }
         CloudConfigPolicy::ExplicitOnly => configured_service,
         CloudConfigPolicy::Local => false,
     };

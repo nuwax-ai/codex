@@ -163,6 +163,46 @@ fn bootstrap_auth_config_applies_managed_store_and_chatgpt_base_url() {
     assert_eq!(auth_config.chatgpt_base_url.as_deref(), Some(managed_url));
 }
 
+#[test]
+fn bootstrap_resolves_provider_before_enabling_codex_auth() -> std::io::Result<()> {
+    let config: ConfigToml = toml::from_str(
+        r#"
+model_provider = "gateway"
+
+[model_providers.gateway]
+name = "Gateway"
+base_url = "https://gateway.example/v1"
+wire_api = "chat"
+api_key = "synthetic"
+"#,
+    )
+    .expect("valid model provider config");
+    let mut bootstrap = config_toml_load_result(config, None)?;
+    assert!(!bootstrap.uses_first_party_auth(None));
+    assert!(bootstrap.uses_first_party_auth(Some("openai")));
+    assert!(!bootstrap.uses_first_party_auth(Some("ollama")));
+    bootstrap.config_toml.openai_base_url = Some(String::new());
+    assert!(bootstrap.uses_first_party_auth(Some("openai")));
+
+    let requirements = ConfigRequirements {
+        model_provider: Some(Sourced::new(
+            "gateway".to_string(),
+            RequirementSource::Unknown,
+        )),
+        ..Default::default()
+    };
+    bootstrap.config_layer_stack = ConfigLayerStack::new(
+        Vec::new(),
+        requirements,
+        ConfigRequirementsToml {
+            model_provider: Some("gateway".to_string()),
+            ..Default::default()
+        },
+    )?;
+    assert!(!bootstrap.uses_first_party_auth(Some("openai")));
+    Ok(())
+}
+
 fn config_toml_load_result(
     config_toml: ConfigToml,
     feature_requirements: Option<Sourced<FeatureRequirementsToml>>,

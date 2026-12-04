@@ -164,6 +164,9 @@ pub(super) async fn run_main_inner(
     let embedded_network_policy =
         codex_app_server_client::EmbeddedNetworkPolicy::load(&launch_loader_overrides).await;
     let workload_identity_selected = is_workload_identity_selected();
+    let bootstrap_provider_override = cli
+        .oss
+        .then_some(codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID);
 
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         let validation_target = app_server_target_for_launch(
@@ -205,6 +208,7 @@ pub(super) async fn run_main_inner(
                 &validation_bootstrap,
                 &codex_home,
                 &embedded_network_policy,
+                bootstrap_provider_override,
             )
             .await?
         } else {
@@ -431,6 +435,7 @@ pub(super) async fn run_main_inner(
             &bootstrap_config,
             &codex_home,
             &embedded_network_policy,
+            bootstrap_provider_override,
         ))
         .await??;
     let bootstrap_config_toml = &bootstrap_config.config_toml;
@@ -562,12 +567,13 @@ pub(super) async fn run_main_inner(
         cloud_config_bundle
     } else {
         startup_draft
-            .run_until(managed_config_bundle_loader_for_storage(
+            .run_until(managed_config_bundle_loader_for_provider(
                 embedded_network_policy.bind_bootstrap_auth(
                     app_server_target.auth_config_for_cloud_loader(config.auth_config()),
                 ),
                 config.config_layer_stack.requirements_toml(),
-                /*enable_codex_api_key_env*/ false,
+                !app_server_target.uses_remote_workspace()
+                    && config.model_provider.uses_first_party_auth_path(),
             ))
             .await??
     };
@@ -896,7 +902,10 @@ pub(super) async fn run_main_inner(
         }
     }
 
-    if !app_server_target.uses_remote_workspace() && !workload_identity_selected {
+    if !app_server_target.uses_remote_workspace()
+        && config.model_provider.uses_first_party_auth_path()
+        && !workload_identity_selected
+    {
         #[allow(clippy::print_stderr)]
         if let Err(err) = startup_draft
             .run_until(enforce_login_restrictions(&config.auth_config()))

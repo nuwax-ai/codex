@@ -787,7 +787,7 @@ impl PluginsManager {
         config: &PluginsConfigInput,
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
     ) {
-        if !config.uses_first_party_auth_path {
+        if !config.uses_first_party_auth_path || !codex_http_client::openai_egress_enabled() {
             return;
         }
         if config.plugins_enabled

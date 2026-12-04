@@ -27,7 +27,7 @@ const TURN_COST_PATH: &str = "/v1/analytics/codex/turn-costs";
 mod chatgpt;
 
 #[tokio::test]
-async fn worker_starts_with_otlp_metrics_exporter_without_log_exporter() {
+async fn otlp_metrics_worker_waits_for_a_turn_before_probing() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path(TURN_COST_PATH))
@@ -54,9 +54,51 @@ async fn worker_starts_with_otlp_metrics_exporter_without_log_exporter() {
 
     let worker = TurnCostWorker::spawn(Arc::new(config), auth_manager)
         .expect("OTLP metrics exporter should enable turn-cost collection");
+    assert!(
+        timeout(
+            Duration::from_millis(50),
+            wait_for_request_count(&server, 1)
+        )
+        .await
+        .is_err()
+    );
+    worker
+        .handle()
+        .sender
+        .send(started_observation())
+        .await
+        .expect("worker accepts a turn");
     wait_for_request_count(&server, /*expected*/ 1).await;
     worker.shutdown();
     server.verify().await;
+}
+
+#[tokio::test]
+async fn gateway_named_openai_keeps_its_own_cost_backend() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let mut config = ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .build()
+        .await?;
+    config.model_provider = ModelProviderInfo {
+        name: "OpenAI".to_string(),
+        base_url: Some("https://gateway.example/v1".to_string()),
+        requires_openai_auth: true,
+        ..Default::default()
+    };
+    config.otel.metrics_exporter = OtelExporterKind::OtlpGrpc {
+        endpoint: "http://127.0.0.1:4317".to_string(),
+        headers: HashMap::new(),
+        tls: None,
+    };
+    let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic"));
+    let worker = TurnCostWorker::spawn(Arc::new(config), auth)
+        .expect("the configured exporter enables cost collection");
+    assert!(matches!(
+        worker.handle.backend,
+        TurnCostBackend::ModelProvider(_)
+    ));
+    Ok(())
 }
 
 #[tokio::test]
@@ -133,7 +175,7 @@ async fn worker_waits_for_late_api_key_login() {
     let auth_home = TempDir::new().expect("temporary auth home");
     let auth_manager = auth_manager_at(auth_home.path()).await;
     let runtime = test_runtime(&server, Arc::clone(&auth_manager)).await;
-    let (_sender, receiver) = mpsc::channel(OBSERVATION_CHANNEL_CAPACITY);
+    let (sender, receiver) = mpsc::channel(OBSERVATION_CHANNEL_CAPACITY);
     let shutdown = CancellationToken::new();
     let mut task = tokio::spawn(runtime.run(receiver, shutdown.clone()));
 
@@ -151,6 +193,18 @@ async fn worker_waits_for_late_api_key_login() {
     )
     .expect("write API-key auth");
     assert!(auth_manager.reload().await);
+    assert!(
+        timeout(
+            Duration::from_millis(50),
+            wait_for_request_count(&server, 1)
+        )
+        .await
+        .is_err()
+    );
+    sender
+        .send(started_observation())
+        .await
+        .expect("worker accepts a turn");
     wait_for_request_count(&server, /*expected*/ 1).await;
 
     shutdown.cancel();
@@ -422,6 +476,17 @@ async fn auth_manager_at(codex_home: &std::path::Path) -> Arc<AuthManager> {
         )
         .await,
     )
+}
+
+fn started_observation() -> TurnCostObservation {
+    let thread_id = ThreadId::new();
+    TurnCostObservation {
+        thread_id,
+        turn_id: "turn-1".to_string(),
+        kind: TurnCostObservationKind::Started {
+            session_telemetry: Box::new(test_session_telemetry(thread_id)),
+        },
+    }
 }
 
 fn test_session_telemetry(thread_id: ThreadId) -> SessionTelemetry {

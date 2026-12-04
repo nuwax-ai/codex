@@ -612,6 +612,7 @@ async fn unsupported_request_preserves_updater_schedule() {
             &updater_daemon,
             &identity,
             /*restore_release*/ None,
+            /*allow_scheduled_egress*/ true,
         )
         .await
     });
@@ -714,6 +715,82 @@ async fn test_control_server(
                 .expect("frame");
         }
     })
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn scheduled_installer_fetch_requires_egress_opt_in() {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    for allow_scheduled_egress in [true, false] {
+        let home = TempDir::new().expect("home");
+        let (daemon, _) = manual_update_daemon(&home);
+        let resolved_bin = daemon.current_managed_codex_bin().expect("managed binary");
+        if resolved_bin != daemon.managed_codex_bin {
+            std::fs::copy(&daemon.managed_codex_bin, &resolved_bin)
+                .expect("install the test binary with the Harness name");
+        }
+        let identity = executable_identity(&resolved_bin)
+            .await
+            .expect("updater identity");
+        let socket = daemon.manual_update_socket_path();
+        let http = std::sync::Arc::new(FakeInstallerHttp::new(InstallerResponse::Unsuccessful {
+            status: 503,
+        }));
+        let http_for_worker = std::sync::Arc::clone(&http);
+        let worker = tokio::spawn(async move {
+            super::run_with_http(
+                http_for_worker.as_ref(),
+                &daemon,
+                &identity,
+                /*restore_release*/ None,
+                allow_scheduled_egress,
+            )
+            .await
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !socket.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "updater did not listen"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // A rejected IPC command confirms that the worker installed its timer.
+        let mut connection = codex_uds::UnixStream::connect(&socket)
+            .await
+            .expect("connect to the updater");
+        connection
+            .write_all(b"invalid\n")
+            .await
+            .expect("send an unsupported request");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            connection.read_to_end(&mut Vec::new()),
+        )
+        .await
+        .expect("worker handles the request")
+        .expect("read the response");
+        tokio::time::pause();
+        tokio::time::advance(super::INITIAL_UPDATE_DELAY + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let timeout = if allow_scheduled_egress {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(500)
+        };
+        let requested = tokio::time::timeout(timeout, async {
+            while http.requested_urls().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok();
+        worker.abort();
+        let _ = worker.await;
+        assert_eq!(requested, allow_scheduled_egress);
+    }
 }
 
 #[cfg(unix)]
@@ -1091,6 +1168,7 @@ async fn check_manual_update_restart(package_directory: &str) {
             &updater_daemon,
             &executable_identity_from_reader(&b"updater"[..]).expect("updater identity"),
             restore_release,
+            /*allow_scheduled_egress*/ true,
         )
         .await
     });

@@ -693,8 +693,12 @@ async fn run_logout(config: &Config, logout_args: LogoutArgs) -> Result<()> {
 
 async fn run_list(config: &Config, list_args: ListArgs) -> Result<()> {
     let mcp_manager = load_mcp_manager(config).await?;
-    let auth_manager =
-        AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ true).await?;
+    let auth_manager = AuthManager::shared_for_provider_auth_path(
+        config,
+        config.model_provider.uses_first_party_auth_path(),
+        /*enable_codex_api_key_env*/ true,
+    )
+    .await?;
     let auth = auth_manager.auth().await;
     let mcp_servers = mcp_manager.configured_servers(config).await;
     let runtime_config = mcp_manager.runtime_config(config).await;

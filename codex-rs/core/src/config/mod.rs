@@ -2351,6 +2351,33 @@ pub struct ConfigTomlLoadResult {
     pub config_layer_stack: ConfigLayerStack,
 }
 
+impl ConfigTomlLoadResult {
+    /// Resolve the same provider precedence as full configuration before starting cloud auth.
+    /// Invalid or missing providers are reported by the full configuration loader.
+    pub fn uses_first_party_auth(&self, provider_override: Option<&str>) -> bool {
+        let provider_id = self
+            .config_layer_stack
+            .required_model_provider()
+            .or(provider_override)
+            .or(self.config_toml.model_provider.as_deref())
+            .unwrap_or("openai");
+        let openai_base_url = self
+            .config_toml
+            .openai_base_url
+            .clone()
+            .filter(|value| !value.is_empty());
+        let built_in = built_in_model_providers(openai_base_url);
+        merge_configured_model_providers(built_in, self.config_toml.model_providers.clone())
+            .ok()
+            .and_then(|providers| {
+                providers
+                    .get(provider_id)
+                    .map(ModelProviderInfo::uses_first_party_auth_path)
+            })
+            .unwrap_or(false)
+    }
+}
+
 /// Loads the partially merged config together with the layer stack used to
 /// derive it, before constructing a full [`Config`].
 pub async fn load_config_toml_with_layer_stack(

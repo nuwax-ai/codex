@@ -3265,9 +3265,43 @@ impl AuthManager {
         config: &impl AuthManagerConfig,
         enable_codex_api_key_env: bool,
     ) -> Arc<Self> {
+        Self::shared_from_auth_config_without_codex_backend(
+            auth_config_from(config),
+            enable_codex_api_key_env,
+        )
+        .await
+    }
+
+    /// Loads credentials for the provider's own authentication route.
+    ///
+    /// Saved Codex-backend identities and process-configured external auth stay
+    /// inactive unless the configured provider takes the first-party auth path.
+    /// A direct gateway therefore never refreshes tokens against OpenAI just
+    /// because a stale login remains on disk.
+    pub async fn shared_for_provider_auth_path(
+        config: &impl AuthManagerConfig,
+        uses_first_party_auth: bool,
+        enable_codex_api_key_env: bool,
+    ) -> Result<Arc<Self>, AuthManagerInitializationError> {
+        if uses_first_party_auth {
+            Self::shared_from_config(config, enable_codex_api_key_env).await
+        } else {
+            Ok(Self::shared_from_auth_config_without_codex_backend(
+                auth_config_from(config),
+                enable_codex_api_key_env,
+            )
+            .await)
+        }
+    }
+
+    /// Loads direct API credentials without activating saved or external Codex auth.
+    pub async fn shared_from_auth_config_without_codex_backend(
+        auth_config: AuthConfig,
+        enable_codex_api_key_env: bool,
+    ) -> Arc<Self> {
         Arc::new(
             Self::new_from_auth_config(
-                auth_config_from(config),
+                auth_config,
                 enable_codex_api_key_env,
                 /*allowed_auth_modes*/ None,
                 /*defer_stored_codex_auth*/ true,

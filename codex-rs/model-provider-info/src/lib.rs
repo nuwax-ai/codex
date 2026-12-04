@@ -1041,13 +1041,25 @@ other non-default provider fields are not supported"
     }
 
     /// Providers whose ChatGPT credentials travel the first-party auth path:
-    /// no `env_key`, bearer, command or AWS override of its own.
+    /// no `env_key`, bearer, command or AWS override of its own, and an
+    /// inference endpoint that is absent or an OpenAI-operated HTTPS origin.
+    ///
+    /// Fork (2026-12-04): a configured `base_url` outside OpenAI-operated
+    /// origins must not activate saved ChatGPT credentials or ChatGPT-managed
+    /// configuration. `openai_base_url` pointing at a self-hosted gateway
+    /// previously kept `requires_openai_auth`, which refreshed tokens against
+    /// `auth.openai.com` and polled `chatgpt.com` for managed config.
     pub fn uses_first_party_auth_path(&self) -> bool {
         self.requires_openai_auth
             && self.env_key.is_none()
+            && self.api_key.is_none()
             && self.experimental_bearer_token.is_none()
             && self.auth.is_none()
             && self.aws.is_none()
+            && self
+                .base_url
+                .as_deref()
+                .is_none_or(codex_http_client::is_openai_api_url)
     }
 
     /// Whether this provider's model requests must carry account workspace

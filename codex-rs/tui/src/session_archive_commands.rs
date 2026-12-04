@@ -390,6 +390,8 @@ pub(super) async fn start_app_server_for_session_command(
         &bootstrap_config,
         codex_home.as_path(),
         &embedded_network_policy,
+        cli.oss
+            .then_some(codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID),
     )
     .await?;
 
@@ -426,8 +428,7 @@ pub(super) async fn start_app_server_for_session_command(
         .strict_config(strict_config)
         .cloud_config_bundle(cloud_config_bundle.clone())
         .build()
-        .await
-        .wrap_err("failed to load configuration")?;
+        .await?;
     let environment_manager = Arc::new(
         prepared_environment_manager
             .build(

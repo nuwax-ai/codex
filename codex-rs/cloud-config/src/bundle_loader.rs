@@ -93,6 +93,24 @@ pub async fn managed_config_bundle_loader_for_storage(
     Ok(managed_config_bundle_loader_for_service(service).0)
 }
 
+/// Prepares workspace policy for the selected model authentication route.
+/// A company config server has its own credentials and remains authoritative.
+pub async fn managed_config_bundle_loader_for_provider(
+    auth_config: AuthConfig,
+    requirements: &ConfigRequirementsToml,
+    uses_first_party_auth: bool,
+) -> std::io::Result<CloudConfigBundleLoader> {
+    if !uses_first_party_auth && requirements.config_server.is_none() {
+        return Ok(CloudConfigBundleLoader::default());
+    }
+    managed_config_bundle_loader_for_storage(
+        auth_config,
+        requirements,
+        /*enable_codex_api_key_env*/ false,
+    )
+    .await
+}
+
 struct CloudConfigBundleLoaderLifetime<C: BundleSource> {
     service: Arc<CloudConfigBundleService<C>>,
     refresh_task: AbortHandle,

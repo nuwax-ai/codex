@@ -2171,8 +2171,12 @@ async fn run_debug_prompt_input_command(
     let user_instructions_provider = Arc::new(CodexHomeUserInstructionsProvider::new(
         config.codex_home.clone(),
     ));
-    let auth_manager =
-        AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await?;
+    let auth_manager = AuthManager::shared_for_provider_auth_path(
+        &config,
+        config.model_provider.uses_first_party_auth_path(),
+        /*enable_codex_api_key_env*/ false,
+    )
+    .await?;
     let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
     // Debug prompt construction bypasses app-server and needs its own extension registry.
     if config
@@ -2231,8 +2235,12 @@ async fn run_debug_models_command(
             .cli_overrides(cli_overrides)
             .build()
             .await?;
-        let auth_manager =
-            AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ true).await?;
+        let auth_manager = AuthManager::shared_for_provider_auth_path(
+            &config,
+            config.model_provider.uses_first_party_auth_path(),
+            /*enable_codex_api_key_env*/ true,
+        )
+        .await?;
         let models_manager = build_models_manager(&config, auth_manager);
         models_manager
             .raw_model_catalog(

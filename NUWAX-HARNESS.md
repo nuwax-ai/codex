@@ -234,10 +234,8 @@ anthropic_prompt_caching = true  # 可选：Anthropic 线 prompt 缓存（opt-in
 # max_output_tokens = 8192       # 可选：输出上限；Anthropic 线不设时默认 16384
 ```
 
-隐私默认(2026-11-09 起):analytics(产品分析事件)与内置 statsig 遥测**默认
-关闭**,fork 改为 opt-in——未配置 `[analytics]` 时分析客户端彻底不驻留,除你配置
-的模型网关(模型请求 + `/models` 目录发现)外零外联;如需开启写
-`[analytics] enabled = true`。
+产品分析和内置 Statsig 遥测默认关闭。产品分析可通过 `[analytics] enabled = true`
+开启。已配置的模型目录、远程 MCP、企业配置服务和自定义 OTLP 收集器仍可按各自设置连接。
 
 选 `env_key` 方式时，Key 放进受保护环境文件（沿用 §2 的 agent.env 模式，`chmod 600`）：
 
@@ -540,6 +538,21 @@ ACP 等待选择认证路由期间只用本地默认模型目录，并在显式�
 后台 OpenAI workspace 查询和令牌交换。
 已配置的企业 `requirements.config_server` 独立加载。切换网关若触发 app-server 重启，适配器
 在新进程核对出站策略，校验失败时用此前的网关恢复会话。
+自动标题和 AIR 自动建议走会话的模型网关，分别产生额外模型调用。设置
+`CODEX_ACP_PROMPT_SUGGESTIONS=false` 可关闭 AIR 自动建议。
+
+直接运行 `exec`、TUI 或独立 app-server 时，自定义直连 provider 同样跳过通过旧登录
+或环境 Workload Identity 触发的 OpenAI 托管加载。明确配置的企业配置服务器仍可连接。
+
+**内网部署请用自定义 provider，不要用 `openai_base_url`（2026-12-04 起）**。把
+`openai_base_url` 指向自建网关时，内置 openai provider 仍带 `requires_openai_auth`；现在
+只有 `base_url` 缺省或指向受支持的 OpenAI 自营 HTTPS 源才算第一方认证路径。指向自建网关、
+非 HTTPS、非 443 端口、带用户名密码或仿冒域名时，磁盘上残留的 ChatGPT 登录不会被加载，
+也不会刷新 `auth.openai.com` 或轮询 `chatgpt.com` 托管配置。要接自建网关请写
+`[model_providers.<id>]` 或用 `NUWAX_*` 环境变量。
+
+daemon 定时更新和自动同步 OpenAI curated 插件均需要开启 `NUWAX_OPENAI_EGRESS`。
+手动更新仍按显式命令执行。
 
 其中 `NUWAX_UPDATE_PLAN`（`true`/`false`，见 §4 变量表）**不在**适配器消费清单里，
 会原样透传给 app-server，所以在 pod / ACP 场景只要把变量放进 agent 进程环境即可，

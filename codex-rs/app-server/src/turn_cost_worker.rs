@@ -91,6 +91,7 @@ enum TurnCostBackend {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BackendAvailability {
+    Unprobed,
     AwaitingAuthChange,
     RetryProbe,
     Ready,
@@ -112,7 +113,8 @@ impl TurnCostWorker {
         {
             return None;
         }
-        let is_openai = config.model_provider.is_openai();
+        let is_openai =
+            config.model_provider.is_openai() && config.model_provider.uses_first_party_auth_path();
         let backend = if is_openai {
             TurnCostBackend::OpenAi(Arc::clone(&auth_manager))
         } else {
@@ -202,9 +204,13 @@ impl WorkerRuntime {
             TurnCostBackend::OpenAi(auth_manager) => Some(auth_manager.auth_change_receiver()),
             TurnCostBackend::ModelProvider(_) => None,
         };
-        let backend_availability = self.probe_backend().await;
-        self.run_with_backend_availability(receiver, shutdown, auth_changes, backend_availability)
-            .await;
+        self.run_with_backend_availability(
+            receiver,
+            shutdown,
+            auth_changes,
+            BackendAvailability::Unprobed,
+        )
+        .await;
     }
 
     async fn run_with_backend_availability(
@@ -233,12 +239,18 @@ impl WorkerRuntime {
                     // Callers can query the cost API directly to reconcile missing telemetry.
                     self.turns.clear();
                     while receiver.try_recv().is_ok() {}
-                    backend_availability = self.probe_backend().await;
+                    backend_availability = BackendAvailability::Unprobed;
                 }
                 observation = receiver.recv() => {
                     let Some(observation) = observation else {
                         break;
                     };
+                    // The client filters observations by provider. Until a
+                    // matching turn arrives, OTLP can export to its collector
+                    // without probing the app-server's startup provider.
+                    if backend_availability == BackendAvailability::Unprobed {
+                        backend_availability = self.probe_backend().await;
+                    }
                     if !matches!(
                         backend_availability,
                         BackendAvailability::Ready | BackendAvailability::RetryProbe
@@ -253,7 +265,8 @@ impl WorkerRuntime {
                         BackendAvailability::RetryProbe => {
                             backend_availability = self.probe_backend().await;
                         }
-                        BackendAvailability::AwaitingAuthChange
+                        BackendAvailability::Unprobed
+                        | BackendAvailability::AwaitingAuthChange
                         | BackendAvailability::Disabled => {}
                     }
                 }

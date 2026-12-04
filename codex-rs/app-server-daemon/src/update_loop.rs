@@ -91,6 +91,7 @@ pub(crate) async fn run(
         &daemon,
         &current_updater_identity().await?,
         restore_release,
+        codex_http_client::openai_egress_enabled(),
     )
     .await
 }
@@ -100,6 +101,7 @@ async fn run_with_http(
     daemon: &Daemon,
     running_updater_identity: &ExecutableIdentity,
     mut restore_release: Option<String>,
+    allow_scheduled_egress: bool,
 ) -> Result<()> {
     #[cfg(unix)]
     let mut terminate =
@@ -237,18 +239,20 @@ async fn run_with_http(
                     }
                     continue;
                 }
-                let started = std::time::Instant::now();
-                match update_once(http, daemon, running_updater_identity, &mut terminate, UpdateTrigger::Scheduled).await {
-                    Ok((UpdateLoopControl::Continue, Some(_))) => {
-                        manual_handoff_pending = true;
-                        next_check = Instant::now();
-                        continue;
+                if allow_scheduled_egress {
+                    let started = std::time::Instant::now();
+                    match update_once(http, daemon, running_updater_identity, &mut terminate, UpdateTrigger::Scheduled).await {
+                        Ok((UpdateLoopControl::Continue, Some(_))) => {
+                            manual_handoff_pending = true;
+                            next_check = Instant::now();
+                            continue;
+                        }
+                        Ok((UpdateLoopControl::Continue, None)) => {}
+                        Err(err) => {
+                            let _ = crate::diagnostics::result::<()>("scheduled_update", started, Err(err));
+                        }
+                        Ok((UpdateLoopControl::Stop, _)) => return Ok(()),
                     }
-                    Ok((UpdateLoopControl::Continue, None)) => {}
-                    Err(err) => {
-                        let _ = crate::diagnostics::result::<()>("scheduled_update", started, Err(err));
-                    }
-                    Ok((UpdateLoopControl::Stop, _)) => return Ok(()),
                 }
                 let Some(delay) = next_update_delay(daemon).await else {
                     return Ok(());

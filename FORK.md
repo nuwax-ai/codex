@@ -961,6 +961,33 @@ Analytics 不在此闸内：仍由 `[analytics] enabled` / `--analytics-default-
 Git attribution 同时要求当前 provider 使用第一方认证路径且 `NUWAX_OPENAI_EGRESS` 显式开启；
 用户显式 MCP、自建镜像与可托管服务不受影响。Git attribution 在读取或刷新认证前禁用。
 
+**直接入口与 ACP 辅助模型调用（2026-12-04）**。exec、TUI、独立 app-server 和普通 CLI
+配置读取以有效 provider 的认证路径决定是否启用 ChatGPT 托管回退。直连网关只接纳直连
+凭据，已保存的 Codex 后端身份和环境中的 Workload Identity 不参与初始化。可信
+`requirements.config_server` 仍独立加载。AIR 自动建议与自动标题都从会话取得 provider
+和模型路由，避免辅助请求继承 app-server 的默认路由。
+
+**OTLP 与成本查询（2026-12-04）**。OTLP 只在配置的导出端点发送遥测。模型成本查询在收到与
+成本后端 provider 匹配的回合事件后才启动，空闲和认证变化本身不会探测成本接口。
+名为 OpenAI 的直连网关按自己的 provider 路由查询成本。
+
+**其他第一方后台入口（2026-12-04）**。daemon 的定时安装器下载和登录事件触发的 curated
+同步也受 `NUWAX_OPENAI_EGRESS` 控制。手动更新、企业 MCP 登出和显式 cloud 命令保留各自的认证流程。
+
+**第一方认证路径要求 OpenAI 自营源（2026-12-04）**。`uses_first_party_auth_path()` 现在还要求
+`base_url` 缺省或指向 OpenAI 自营 HTTPS 源（复用 `is_openai_api_url`）。此前用
+`openai_base_url` 指向自建网关时，内置 openai provider 仍带 `requires_openai_auth`，已保存的
+ChatGPT 登录会被加载并刷新 `auth.openai.com`，托管配置还会启动拉取并每 15 分钟轮询
+`chatgpt.com`；容器抓包已复现（exec 2 次 auth.openai.com + 20 次 chatgpt.com，app-server 4 + 40）。
+已识别的官方 HTTPS 源允许第一方认证。非 HTTPS、非 443、带凭据或仿冒域名会走直连认证判断。
+`requires_workspace_routing()` 随之收紧。
+
+**CLI 子命令统一走 provider 认证路径（2026-12-04）**。`mcp list`、
+`plugin`、`debug models` 和 `debug prompt` 改用
+`AuthManager::shared_for_provider_auth_path()`：非第一方 provider 只加载直连凭据，不再因磁盘上
+残留登录态而刷新 OpenAI 令牌。`login --status` 的主路径本来就只读本地存储；其 Workload
+Identity 分支保持原样，因为 WIF 由运维通过环境变量显式启用。
+
 ACP `providers/set` 的候选网关目录不再由 Node `fetch`：新增
 `modelProvider/models/list` 与 `modelProvider/models/context` JSON-RPC。Harness 以有效策略构造
 禁用重定向的 HTTP 客户端，结构化追加 `/models` 并保留 base query；4xx 返回 `models: null`，

@@ -212,6 +212,7 @@ pub(super) async fn prepare(
                 &bootstrap,
                 &source.codex_home,
                 embedded_network_policy,
+                overrides.model_provider.as_deref(),
             )
             .await?;
             overrides.cwd = Some(cwd.into_path_buf());
@@ -287,6 +288,7 @@ pub(super) async fn prepare(
         &bootstrap,
         &source.codex_home,
         embedded_network_policy,
+        overrides.model_provider.as_deref(),
     )
     .await?;
     managed

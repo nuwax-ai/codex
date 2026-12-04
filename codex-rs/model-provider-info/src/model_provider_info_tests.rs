@@ -303,6 +303,50 @@ fn codex_backend_routes_require_codex_base_url() {
 }
 
 #[test]
+fn first_party_auth_path_requires_an_openai_operated_origin() {
+    // Fork (2026-12-04): `openai_base_url` pointing at a self-hosted gateway keeps
+    // `requires_openai_auth`, so the origin must decide whether saved ChatGPT
+    // credentials and ChatGPT-managed configuration may be activated.
+    for (base_url, expected) in [
+        (None, true),
+        (Some("https://api.openai.com/v1"), true),
+        (Some("https://chatgpt.com/backend-api/codex"), true),
+        (Some("https://chat.openai.com/backend-api"), true),
+        (Some("https://chatgpt-staging.com/backend-api"), true),
+        (Some("https://gateway.internal.example/v1"), false),
+        (Some("http://127.0.0.1:18080/v1"), false),
+        (Some("http://api.openai.com/v1"), false),
+        (Some("https://evilchatgpt.com/backend-api"), false),
+        (Some("https://api.openai.com.example.test/v1"), false),
+        (Some("https://api.openai.com:8443/v1"), false),
+    ] {
+        let provider = ModelProviderInfo::create_openai_provider(base_url.map(str::to_owned));
+        assert_eq!(
+            provider.uses_first_party_auth_path(),
+            expected,
+            "{base_url:?}"
+        );
+    }
+}
+
+#[test]
+fn first_party_auth_path_still_rejects_credential_overrides() {
+    let mut provider = ModelProviderInfo::create_openai_provider(None);
+    assert!(provider.uses_first_party_auth_path());
+
+    provider.api_key = Some("synthetic".into());
+    assert!(!provider.uses_first_party_auth_path());
+
+    let mut provider = ModelProviderInfo::create_openai_provider(None);
+    provider.env_key = Some("GATEWAY_KEY".to_string());
+    assert!(!provider.uses_first_party_auth_path());
+
+    let mut provider = ModelProviderInfo::create_openai_provider(None);
+    provider.requires_openai_auth = false;
+    assert!(!provider.uses_first_party_auth_path());
+}
+
+#[test]
 fn test_uses_openai_actor_authorization() {
     let mut provider = ModelProviderInfo {
         http_headers: Some(maplit::hashmap! {
