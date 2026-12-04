@@ -57,6 +57,11 @@ ACP `0aa030c4`），引擎 **0.18.85 尚未发布**。
   - P2 provider 级标量会整体覆盖目录按模型推断 → 文档明示只在单模型家族 provider 上声明。
   - P3 Qwen4-Max 归因错误（目录无 Qwen4 行）→ 注释、schema 描述、FORK.md 全部改正。
   - P3 `to_api_provider` 里注释挂错字段 → 已移回 `thinking_off` 上方。
+  - `refresh_vendor_catalog.py` 默认版本选择（minimax 第二轮）：原 `sorted(glob)[-1]` 是字典序
+    且不读 `Cargo.lock`（`0.5.x` 会排在 `0.47.x` 之后）。改为从 `Cargo.lock` 读 `rig-core`
+    版本精确匹配；lock 有版本但未下载 → 报错提示 `cargo fetch`；无 lock（仓库外运行）→ 按
+    数值版本取最高（`version_key`）。`RIG_CATALOG`/`--rig` 覆盖不变。重新生成只变
+    `_meta.generated_at`，目录内容一致（已回退时间戳，不改产物）。
 - 待办：发版（版本号 **≥ 0.18.86**，0.18.85 已发且不含 `thinking_off`）、ACP 接线读
   `reasoning_can_disable`、M4 试点降优先级。
 

@@ -114,20 +114,60 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def locked_rig_version() -> str | None:
+    """The rig-core version `Cargo.lock` resolves, or None when absent."""
+    lock = repo_root().parent / "Cargo.lock"
+    if not lock.is_file():
+        return None
+    name = None
+    for line in lock.read_text().splitlines():
+        if line.startswith("name = "):
+            name = line.split('"')[1]
+        elif name == "rig-core" and line.startswith("version = "):
+            return line.split('"')[1]
+    return None
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    parts = []
+    for piece in version.split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
 def default_rig_catalog() -> Path:
-    """The models.json of the rig-core the workspace actually resolves."""
+    """The models.json of the rig-core the workspace actually resolves.
+
+    The version comes from `Cargo.lock`, not from the newest directory under
+    the registry: a lexicographic sort of `rig-core-*` would pick `0.5.x`
+    over `0.47.x` and a newer download that the lock does not use over the
+    one it does. Only when the lock has no rig-core (running the script from
+    outside a checkout) does it fall back to the highest version found.
+    """
     override = os.environ.get("RIG_CATALOG")
     if override:
         return Path(override)
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
-    candidates = sorted(
-        (cargo_home / "registry" / "src").glob("*/rig-core-*/src/catalog/models.json")
-    )
-    if not candidates:
+    by_version: dict[str, Path] = {}
+    for candidate in (cargo_home / "registry" / "src").glob(
+        "*/rig-core-*/src/catalog/models.json"
+    ):
+        version = candidate.parent.parent.parent.name.removeprefix("rig-core-")
+        by_version.setdefault(version, candidate)
+    if not by_version:
         raise SystemExit(
             "rig catalog not found; pass --rig <path to rig-core .../catalog/models.json>"
         )
-    return candidates[-1]
+    locked = locked_rig_version()
+    if locked and locked in by_version:
+        return by_version[locked]
+    if locked:
+        raise SystemExit(
+            f"rig-core {locked} is locked in Cargo.lock but not downloaded under "
+            f"{cargo_home}; run `cargo fetch` first or pass --rig"
+        )
+    return by_version[max(by_version, key=version_key)]
 
 
 def load_rig(path: Path) -> tuple[dict, str | None]:
