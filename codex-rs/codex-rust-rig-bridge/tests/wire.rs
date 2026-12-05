@@ -43,6 +43,12 @@ mod usage_tests;
 #[path = "wire/version_tests.rs"]
 mod version_tests;
 
+use codex_api::Provider;
+use codex_api::SharedAuthProvider;
+use codex_rust_rig_bridge::stream_via_rig;
+use std::sync::Arc;
+use std::time::Duration;
+
 use codex_api::Reasoning;
 use codex_api::ResponseEvent;
 use codex_api::TextControls;
@@ -263,19 +269,57 @@ async fn a_declared_tier_list_gates_the_chat_wire() {
         "the refusal must happen before anything is sent: {refusal}"
     );
 
-    // So is turning reasoning off, on an always-thinking gateway.
+    // Turning reasoning off on a route that *says* it cannot be turned off is
+    // refused before anything is sent (plan §2.0, 2026-12-05). A bare tier
+    // list no longer implies "always thinks": an explicit off on a route with
+    // no declaration falls back to the vendor default with a notice instead
+    // (see off_decision_tests.rs).
     let mut req = request(vec![user()]);
     req.reasoning = Some(Reasoning {
         effort: Some(ReasoningEffort::None),
         summary: None,
         context: None,
     });
-    let (refusal, saw_request) = capture_refusal(&req, RigProtocol::Chat, declared).await;
+    let mut refused = local_provider_refusing_off(declared);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    refused.base_url = format!("http://{address}/v1");
+    let server = tokio::spawn(async move {
+        let accepted = tokio::time::timeout(Duration::from_millis(500), listener.accept()).await;
+        accepted.is_ok()
+    });
+    let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
+    let started = stream_via_rig(
+        &req,
+        &refused,
+        &auth,
+        http::HeaderMap::new(),
+        RigProtocol::Chat,
+        Duration::from_secs(3),
+    )
+    .await;
+    let refusal = match started {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("the route says it cannot be turned off: the turn must be refused"),
+    };
+    let saw_request = tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
-        refusal.contains("always think"),
-        "turning thinking off must be refused saying why: {refusal}"
+        refusal.contains("always think") && refusal.contains("reasoning_can_disable"),
+        "turning thinking off must be refused saying why and naming the knob: {refusal}"
     );
     assert!(!saw_request, "the refusal must happen before sending");
+}
+
+/// A loopback provider that declares tiers and says the model cannot be
+/// turned off.
+fn local_provider_refusing_off(effort_levels: Option<Vec<String>>) -> Provider {
+    let mut provider = support::local_provider_for_test();
+    provider.reasoning_effort_levels = effort_levels;
+    provider.reasoning_can_disable = Some(false);
+    provider
 }
 
 /// A tier word rig does not spell fails before the wire is built on either

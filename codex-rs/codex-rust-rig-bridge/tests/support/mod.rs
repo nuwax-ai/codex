@@ -169,6 +169,12 @@ async fn capture_full(
     (wire, events, request_id)
 }
 
+/// A provider for a loopback test that does not need an address yet; the
+/// caller overwrites `base_url` once it has bound a listener.
+pub fn local_provider_for_test() -> Provider {
+    local_provider("127.0.0.1:1".parse().expect("loopback address"), None)
+}
+
 fn local_provider(address: std::net::SocketAddr, effort_levels: Option<Vec<String>>) -> Provider {
     Provider {
         name: "local test".into(),
