@@ -42,7 +42,32 @@ rig 0.47.2 和刷新后的目录快照。ACP `1.2.72` 已使用旧变量 `NUWAX_
   - 前端 nuwax `1cdb9d9ff99`（分支 `codex/reasoning-control-notice`，客户端 gitlink 已指向）：
     `SESSION_NOTICE` 子类型 + `useAppDevChat` 用 `message.info` 提示一次 + 五语言文案；
     `check-types` 门通过。
+- **本地 nuwax-harness 真机回归（2026-12-05 晚，debug 引擎 HEAD `728a147f65` + rig 自带
+  wire capture 直连各厂商，不经过代理）**：
+
+  | 路由 / 线 | default | 显式 Off | 正档位 | can_disable=false |
+  |---|---|---|---|---|
+  | Qwen4 m10092（自建 vLLM） | 省略 ✅ | 未配：省略 + 通知 1 条 ✅；配 style：模板开关 ✅ | `reasoning_effort:high` ✅ | 零请求拒绝 ✅ |
+  | MiMo Token Plan flash/pro chat（已验证 none） | 有 reasoning ✅ | `reasoning_effort:none`，响应无 reasoning ✅；配 style → 模板开关 ✅ | `high` ✅ | 零请求拒绝 ✅ |
+  | MiMo anthropic | 有 reasoning ✅ | `thinking:disabled`，无 reasoning ✅ | — | — |
+  | GLM-5.3-Flash chat（已验证禁止） | 有 reasoning ✅ | **零请求拒绝** ✅ | `low` ✅ | — |
+  | GLM-5.3-Flash anthropic | 有 reasoning ✅ | rig 本地拒绝 ✅ | — | — |
+  | Kimi k3 / k3.1-pro chat | 有 reasoning ✅ | 未配：省略 + 通知 ✅（`thinking.type=disabled` 未取证，不入表） | `low` ✅ | — |
+  | Kimi k3 anthropic | 无 reasoning | `thinking:disabled` ✅ | — | — |
+  | MiniMax M3.1-Flash / M3 chat | 有 reasoning ✅ | 省略，响应无 reasoning ✅ | `high` ✅ | — |
+  | MiniMax anthropic | 有 reasoning ✅ | M3：`thinking:disabled` ✅；**M3.1-Flash：网关 400**（要求 adaptive thinking，0.18.85 基线同样 400） | — | 零请求拒绝 ✅ |
+
+  工具回合（MiMo 默认思考 / Qwen4 off）：两条请求编码一致，`reasoning_content` 回放正确。
+  `NUWAX_THINKING_OFF_STYLE` 种子：启动组 / `-c model_provider=<自定义>` 均生效；内置 `openai` 报错点名。
+  app-server stdio 探针：未知路由 Off → `reasoningControl` 通知恰好 1 条（`vendor_default` /
+  `off_encoding_unknown`）；显式 style → 0 条。
+  代码复查修正：ACP 非 Chat 线保留基线的 DISABLE_THINKING 拒绝规则（`85a10683`）；
+  桥 wire 测试 `a_declared_tier_list_gates_the_chat_wire` 跟进新契约（`728a147f65`）。
+  预存失败（与本次无关）：`dropping_parent_stream_cancels_continuation_waiting_for_headers`
+  在 M5a 之前的 `e03b6f609a` 同样失败。
 - **待办**：发版顺序——引擎先发（含 M5a，≥0.18.86）→ ACP 锁版本联调 → 客户端 beta。
+  MiniMax M3.1-Flash anthropic 的关闭需 `thinking:adaptive + output_config.effort` 组合，
+  留 M6（rig minimax 方言）。
   联调验收：Qwen4 不配/配 `THINKING_OFF_STYLE` 两种路径的真机抓包；GLM 已知路线零请求拒绝；
   同会话切回 Vendor default 首请求省略；未知路由的回退提示在 UI 只出现一次且下一轮不继承。
 
