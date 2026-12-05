@@ -4000,6 +4000,17 @@ class RealtimeVoicesList(BaseModel):
     v3: list[RealtimeVoice] | None = []
 
 
+class ReasoningControlEffective(Enum):
+    mechanism = "mechanism"
+    effort_none = "effort_none"
+    vendor_default = "vendor_default"
+
+
+class ReasoningControlFallbackReason(Enum):
+    off_encoding_unknown = "off_encoding_unknown"
+    capability_without_encoding = "capability_without_encoding"
+
+
 class ReasoningEffort(str, Enum):
     none = "none"
     minimal = "minimal"
@@ -9817,6 +9828,17 @@ class RawResponseCompletedNotification(BaseModel):
     usage_metadata: Annotated[ResponseUsageMetadata | None, Field(alias="usageMetadata")] = None
 
 
+class ReasoningControlNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    effective: ReasoningControlEffective
+    reason: ReasoningControlFallbackReason | None = None
+    requested: ReasoningEffort
+    thread_id: Annotated[str, Field(alias="threadId")]
+    turn_id: Annotated[str, Field(alias="turnId")]
+
+
 class MessageResponseItem(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -10298,6 +10320,23 @@ class AccountGatewayOAuthChangedServerNotification(BaseModel):
         Field(title="Account/gatewayOAuth/changedNotificationMethod"),
     ]
     params: GatewayOAuthChangedNotification
+
+
+class ReasoningControlServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["reasoningControl"], Field(title="ReasoningControlNotificationMethod")
+    ]
+    params: ReasoningControlNotification
 
 
 class TurnModerationMetadataServerNotification(BaseModel):
@@ -14105,6 +14144,7 @@ class ServerNotification(
         | ThreadCompactedServerNotification
         | ModelReroutedServerNotification
         | ModelVerificationServerNotification
+        | ReasoningControlServerNotification
         | ModelProviderAuthRecoveryStartedServerNotification
         | ModelProviderAuthRecoveryCompletedServerNotification
         | TurnModerationMetadataServerNotification
@@ -14194,6 +14234,7 @@ class ServerNotification(
         | ThreadCompactedServerNotification
         | ModelReroutedServerNotification
         | ModelVerificationServerNotification
+        | ReasoningControlServerNotification
         | ModelProviderAuthRecoveryStartedServerNotification
         | ModelProviderAuthRecoveryCompletedServerNotification
         | TurnModerationMetadataServerNotification

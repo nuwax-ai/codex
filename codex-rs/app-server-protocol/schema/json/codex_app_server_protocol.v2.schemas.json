@@ -15654,6 +15654,86 @@
       ],
       "type": "object"
     },
+    "ReasoningControlEffective": {
+      "description": "Fork (nuwax-codex, 2026-12-04): what a Chat request did with an explicit \"reasoning off\" intent. `effective` names the encoding actually sent (or `vendor_default` when none was known); `reason` says why when it fell back.",
+      "oneOf": [
+        {
+          "description": "`chat_template_kwargs.enable_thinking=false` (or the configured mechanism).",
+          "enum": [
+            "mechanism"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`reasoning_effort:\"none\"` on a route verified to take it.",
+          "enum": [
+            "effort_none"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Nothing was sent; the deployment default decides.",
+          "enum": [
+            "vendor_default"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ReasoningControlFallbackReason": {
+      "oneOf": [
+        {
+          "description": "No metadata and no declared mechanism for this exact route.",
+          "enum": [
+            "off_encoding_unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The provider says the model can be turned off but named no encoding and no verified record matched.",
+          "enum": [
+            "capability_without_encoding"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ReasoningControlNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Fork (nuwax-codex, 2026-12-04): an explicit \"reasoning off\" request went out with the vendor default because the route has no known off encoding. Informational; the turn continues. Once per turn.",
+      "properties": {
+        "effective": {
+          "$ref": "#/definitions/ReasoningControlEffective"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ReasoningControlFallbackReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requested": {
+          "$ref": "#/definitions/ReasoningEffort"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "effective",
+        "requested",
+        "threadId",
+        "turnId"
+      ],
+      "title": "ReasoningControlNotification",
+      "type": "object"
+    },
     "ReasoningEffort": {
       "description": "A non-empty reasoning effort value advertised by the model.",
       "minLength": 1,
@@ -18798,6 +18878,26 @@
             "params"
           ],
           "title": "Model/verificationNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "reasoningControl"
+              ],
+              "title": "ReasoningControlNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ReasoningControlNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "ReasoningControlNotification",
           "type": "object"
         },
         {
