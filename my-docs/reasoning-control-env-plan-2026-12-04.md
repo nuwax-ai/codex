@@ -25,8 +25,26 @@ rig 0.47.2 和刷新后的目录快照。ACP `1.2.72` 已使用旧变量 `NUWAX_
   `nuwax_env_group_isolation` smoke 2/2。protocol/rollout/trace/otel/tui/app-server 编译通过。
   `record_context_updates_…persists_split_file_system_policy_to_rollout` 在 HEAD 基线上同样失败
   （已 stash 验证），与本改动无关。
-- **待办**：M5c（ACP 撤推导、新旧名兼容、`fallbackEffort` 按 Chat 门控、Electron 消费通知）；
-  发版顺序：引擎先发 → ACP 锁版本联调。
+- **M5c 完成（2026-12-05 上午）**：
+  - ACP `619ed753`：撤掉 `verifiedThinkingOff`；`NUWAX_THINKING_OFF_STYLE` 正名、旧名
+    `NUWAX_THINKING_OFF` 别名（解析后相同放行并提示弃用，不同点名两者报错；两名在启动
+    子进程前剥离）；`fallbackEffort` 不再取档位表首项；Off 前置校验改为 `OffDecision`
+    （Mechanism/Refused/NotChat/Unknown，仅 rig Chat 路由）；选项列表只在路由声明机制时追加
+    "Turn thinking off"（否则会改变所有 Chat 会话的 configOptions 帧，重启回放多一帧——
+    `provider-restart-turn-tracking` 测试抓到）；`reasoningControl` 转发到
+    `session_info_update._meta.codex`（带 turnId，仅协商 notices 的宿主，绝不作为助手消息）；
+    app-server 类型从本地引擎重新生成（新增 reasoningControl 三个文件）。全套 **2661 passed**。
+  - Electron `6996002b`：mapper 读 `_meta.codex.reasoningControl` → `computer:progress`
+    { `agentSessionUpdate` / `session_notice` / `kind=reasoning_control_vendor_default` }，
+    按 `sessionId+turnId` 去重；仅 title 的更新保持原形状。**必须走 `computer:progress`**：
+    这是 HTTP forwarder 唯一推到 web 前端 SSE 的通道（`pushSseEvent`），
+    `session.*` 事件只到 Electron 渲染进程。main typecheck 0 错，mapper 4 条测试。
+  - 前端 nuwax `1cdb9d9ff99`（分支 `codex/reasoning-control-notice`，客户端 gitlink 已指向）：
+    `SESSION_NOTICE` 子类型 + `useAppDevChat` 用 `message.info` 提示一次 + 五语言文案；
+    `check-types` 门通过。
+- **待办**：发版顺序——引擎先发（含 M5a，≥0.18.86）→ ACP 锁版本联调 → 客户端 beta。
+  联调验收：Qwen4 不配/配 `THINKING_OFF_STYLE` 两种路径的真机抓包；GLM 已知路线零请求拒绝；
+  同会话切回 Vendor default 首请求省略；未知路由的回退提示在 UI 只出现一次且下一轮不继承。
 
 ## 0. 结论先行
 
