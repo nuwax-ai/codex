@@ -198,6 +198,20 @@ const VERIFIED_ROUTES: &[VerifiedRoute] = &[
         model: "mimo-v2.6-pro",
         off: VerifiedOff::EffortNone,
     },
+    // 2026-12-05: qwen3.8-27b on the nuwao link. The template defaults to
+    // thinking ON (`/tokenize` renders a bare `<think>` prefill, 53 tokens;
+    // 442 earlier `none` requests were 200 but never checked for effect).
+    // `reasoning_effort:"none"` and `chat_template_kwargs.enable_thinking
+    // =false` both produced `reasoning_tokens=0` with the closed `<think>
+    // </think>` prefill (13 tokens); omitting the field still reasoned
+    // (`reasoning_tokens` 25–96), and `thinking.type=disabled` was ignored.
+    // So this route keeps the old `none` word: it is verified, and an
+    // omission-based fallback would silently leave thinking on.
+    VerifiedRoute {
+        base_url: "https://505fa7696d4844e6963414c4b68f6538-link.nuwao.com/v1",
+        model: "qwen3.8-27b",
+        off: VerifiedOff::EffortNone,
+    },
     // GLM-5.3 on the Coding Plan rejects thinking off with a 400 that names
     // the model; refuse here instead of paying for that round trip.
     VerifiedRoute {
@@ -1004,6 +1018,16 @@ mod tests {
         assert_eq!(
             resolve_off_decision(&provider, &provider.base_url, "GLM-5.3-Flash"),
             OffDecision::VendorDefault(ReasoningControlFallbackReason::CapabilityWithoutEncoding)
+        );
+        // qwen3.8-27b on the nuwao link is a verified `none` route (2026-12-05):
+        // the template defaults thinking ON, so omission would leave it on.
+        assert_eq!(
+            resolve_off_decision(
+                &test_provider("https://505fa7696d4844e6963414c4b68f6538-link.nuwao.com/v1"),
+                "https://505fa7696d4844e6963414c4b68f6538-link.nuwao.com/v1",
+                "qwen3.8-27b",
+            ),
+            OffDecision::EffortNone
         );
         // 5. Everything else falls back to the vendor default, with the
         //    reason naming which axis was missing.
