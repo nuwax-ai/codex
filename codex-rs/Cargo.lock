@@ -5390,6 +5390,7 @@ name = "codex-utils-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "codex-client",
  "codex-protocol",
  "codex-shell-command",
  "codex-utils-home-dir",

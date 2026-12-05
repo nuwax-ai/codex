@@ -8,12 +8,15 @@ rig 0.47.2 和刷新后的目录快照。ACP `1.2.72` 已使用旧变量 `NUWAX_
 **输入**：Qwen4 真机矩阵、nuwaxcode / opencode 抓包、上游 `variant.ts` 方言设计，
 以及用户关于自定义模型默认使用厂商设置、显式配置关闭方式的决定。
 
-## 实施进展（2026-12-05 凌晨：M5a 已落库，待 M5c 联调）
+## 实施进展（2026-12-05：M5a + M5c 已落库；同日复查撤掉内置表、词表加 `none`）
 
-- **引擎 M5a 完成**：`OffDecision` 五步决策（`reasoning_effort::resolve_off_decision`），
-  桥接层常量窄表 `VERIFIED_ROUTES`（规范化 Base URL + 精确模型；首版 MiMo Token Plan
-  flash/pro `none`、GLM-5.3-Flash Coding Plan 禁止；带 query 的 base URL 不命中）；
-  显式 Off 在 `stream.rs` 先于档位门分流，编码按决策（模板开关 / `none` / 省略）；
+- **引擎 M5a 完成，复查后定稿**：`OffDecision` **四步**决策（`reasoning_effort::resolve_off_decision`），
+  **不内置任何按端点/模型名的表**（12-05 曾按探测结果加入 `VERIFIED_ROUTES`：MiMo flash/pro
+  `none`、GLM-5.3-Flash 禁止、qwen3.8-27b `none`，当天撤回——自建部署的关闭写法是模板/启动
+  参数属性，不是模型属性，见 §2.0）；
+  显式 Off 在 `stream.rs` 先于档位门分流，编码按声明（`chat_template_kwargs` / `none` / 省略）；
+  `ThinkingOff` 词表加入 `EffortNone`（配置值 `"none"`），让"发 `reasoning_effort:"none"`"
+  成为用户的显式声明而不是引擎的猜测；
   回退通知 `ResponseEvent::ReasoningControl` → core 每轮一次 → app-server
   `reasoningControl`（瞬态，不进历史；TUI 不渲染）。
 - `NUWAX_THINKING_OFF_STYLE` 引擎种子：完整启动组 / `-c model_provider=<自定义 id>`；
@@ -47,12 +50,12 @@ rig 0.47.2 和刷新后的目录快照。ACP `1.2.72` 已使用旧变量 `NUWAX_
 
   | 路由 / 线 | default | 显式 Off | 正档位 | can_disable=false |
   |---|---|---|---|---|
-  | Qwen3.8-27b nuwao link（已验证 none；模板默认开） | 有 reasoning ✅ | `reasoning_effort:none`，reasoning_tokens 0 ✅ | `low` ✅（`high` 被网关拒） | — |
+  | Qwen3.8-27b nuwao link（模板默认开） | 有 reasoning ✅ | 未声明：省略 + 通知（**仍思考**，reasoning_tokens 37）；声明 `none`：`reasoning_effort:none`，reasoning_tokens 0 ✅；声明模板开关同样 0 ✅ | `low` ✅（`high` 被网关拒） | — |
   | Qwen4 m10092（自建 vLLM） | 省略 ✅ | 未配：省略 + 通知 1 条 ✅；配 style：模板开关 ✅ | `reasoning_effort:high` ✅ | 零请求拒绝 ✅ |
   | MiMo Token Plan flash/pro chat（已验证 none） | 有 reasoning ✅ | `reasoning_effort:none`，响应无 reasoning ✅；配 style → 模板开关 ✅ | `high` ✅ | 零请求拒绝 ✅ |
   | MiMo anthropic | 有 reasoning ✅ | `thinking:disabled`，无 reasoning ✅ | — | — |
-  | GLM-5.3-Flash chat（已验证禁止） | 有 reasoning ✅ | **零请求拒绝** ✅ | `low` ✅ | — |
-  | GLM-5.3-Flash anthropic | 有 reasoning ✅ | rig 本地拒绝 ✅ | — | — |
+  | GLM-5.3-Flash chat | 有 reasoning ✅ | 未声明：省略 + 通知（网关不拒，仍思考）；`can_disable=false` → 零请求拒绝 ✅ | `low` ✅ | 零请求拒绝 ✅ |
+  | GLM-5.3-Flash anthropic | 有 reasoning ✅ | `can_disable=false` → rig 本地拒绝 ✅ | — | — |
   | Kimi k3 / k3.1-pro chat | 有 reasoning ✅ | 未配：省略 + 通知 ✅（`thinking.type=disabled` 未取证，不入表） | `low` ✅ | — |
   | Kimi k3 anthropic | 无 reasoning | `thinking:disabled` ✅ | — | — |
   | MiniMax M3.1-Flash / M3 chat | 有 reasoning ✅ | 省略，响应无 reasoning ✅ | `high` ✅ | — |
@@ -68,7 +71,7 @@ rig 0.47.2 和刷新后的目录快照。ACP `1.2.72` 已使用旧变量 `NUWAX_
   在 M5a 之前的 `e03b6f609a` 同样失败。
 - **本机测试配置（`~/.nuwax-harness/config.toml`，2026-12-05）**：新增 `model_providers.qwen4-vllm`
   （m10092，`thinking_off = { "qwen4-35b-a3b" = "chat_template_kwargs" }`）与 `model_providers.qwen38-vllm`
-  （nuwao link，`max_model_len=65536`）；profile 文件 `qwen4.config.toml` / `qwen38.config.toml`
+  （nuwao link，`max_model_len=65536`，`thinking_off = { "qwen3.8-27b" = "none" }` 显式声明）；profile 文件 `qwen4.config.toml` / `qwen38.config.toml`
   （v2 机制：`--profile <name>` 叠加 `<name>.config.toml`，旧 `[profiles.*]` 已被引擎拒绝）。
   用法：`nuwax-harness --profile qwen4` / `--profile qwen38`，Off 用 `-c model_reasoning_effort="none"`
   或 `NUWAX_MODEL_REASONING_EFFORT=none`。三条路径均经 rig wire capture 验证。
@@ -118,38 +121,43 @@ m10092 的 tokenizer 对照使用根路径 `/tokenize`（200），`/v1/tokenize`
 |---|---|---|
 | 未选档位（Vendor default） | 任意 | 省略 `reasoning_effort` 和思考开关。仅声明 `NUWAX_REASONING_EFFORT_LEVELS` 时也不选首档。 |
 | 选择正档位 | 档位经现有规则校验 | 保留现有档位编码和校验。M5 的关闭机制只参与显式 Off。 |
-| 明确 Off | provider 显式确认不可关，或当前路由已确认不可关且没有显式覆盖 | 本地拒绝，零模型请求。`reasoning_can_disable=false` 与非空 `thinking_off` 仍在配置加载期判冲突。 |
-| 明确 Off | provider 为当前精确模型配置了关闭机制 | 按声明编码。Qwen4 只发送模板开关，并省略顶层 effort。 |
-| 明确 Off | 实际路由命中已验证的 `none` 编码 | 发送 `reasoning_effort:"none"`。MiMo Token Plan Chat 的 Flash 型号是首个回归样例。 |
-| 明确 Off | 关闭能力未知，或已知可关但编码未知 | 本轮使用厂商默认，省略档位和开关，提示“当前路由未配置可用的关闭方式，本轮使用厂商默认”。 |
+| 明确 Off | provider 声明 `reasoning_can_disable = false` | 本地拒绝，零模型请求，文案点名旋钮与档位表。 |
+| 明确 Off | provider 为当前精确模型声明了 `thinking_off` 机制 | **按声明编码**：`chat_template_kwargs` → 只发模板开关、省略 effort（Qwen4 m10092）；`none` → 只发 `reasoning_effort:"none"`（qwen3.8-27b nuwao link、MiMo Token Plan 实测可用）。 |
+| 明确 Off | 其余（能力未知，或 `=true` 但未声明写法） | 本轮使用厂商默认：省略档位和开关，提示"当前路由未配置可用的关闭方式，本轮使用厂商默认"。**省略后是否仍思考取决于部署的模板默认。** |
 
-**决策顺序（显式 Off，首条命中即止）。**
+**决策顺序（显式 Off，首条命中即止；2026-12-05 复查后定稿，四步）。**
 
 1. `reasoning_can_disable = false` → **本地拒绝，零请求**。它与非空 `thinking_off` 同配在
    配置加载期报错；当前代码还要求 `false` 必须与 `reasoning_effort_levels` 同配（档位门只在
    声明档位时运行，单独 `false` 会被接受却永不查询），配置示例须体现这条约束。
-2. 命中**精确模型**的 `thinking_off` 条目 → 按声明编码。
-3. `reasoning_can_disable = true` → **只跳过第 4 步的"禁止"记录，继续查第 4 步的编码记录**
-   （它只声明能力，不提供编码）。
-4. 内置窄表按**规范化 Base URL（含路径、不含 query）+ wire + 精确模型 ID** 三元组匹配：
-   禁止记录（未被第 3 步跳过时）→ 本地拒绝；`none` 编码记录 → 发 `reasoning_effort:"none"`。
-   base_url 带额外 query 时首版**不命中**（桥把 query 单独附加到最终请求，网关可能据此选路）。
-5. 其余 → 能力未知或编码未知 → 厂商默认 + 提示。
+2. 命中**精确模型**的 `thinking_off` 条目 → 按声明编码（`chat_template_kwargs` / `none`）。
+3. `reasoning_can_disable = true` → 只声明"能关"，不提供写法，直接落到第 4 步。
+4. 其余 → 厂商默认 + 提示（`reason` 区分 `off_encoding_unknown` 与 `capability_without_encoding`）。
 
 **分流位置**：Chat 的显式 Off（`Some(ReasoningEffort::None)`）**先于**档位门 `check_declared`
 进入本决策；否则未知模型一旦声明了档位，`none` 会在旧的档位拒绝分支被提前拒掉。正档位仍走
-`check_declared`。**两条必测回归**：(a) `true` + 已验证 `none` → **发 `none`**（不得在第 3 步
-提前回退）；(b) `true` + 禁用记录且无编码 → 回退并提示。
+`check_declared`。必测回归：`true` + 未声明写法 → 回退并提示，且**不得**按端点或模型名推断。
 
-**内置窄表的边界（用户决策 B，2026-12-04）。** 表只在用户**明确选择 Off 后**参与编码；
-未选档位一律省略。键是上述三元组，**同名模型换了端点就重新判断**——保留域名与路径边界，
-测试相同域名不同路径不继承编码。每条记录都必须有真机取证（见 §7.1 验收清单）。
-目录的 `toggle`、`reasoning_can_disable=true`、档位列表均**不是**编码证据。
-MiMo 首版保留 `https://token-plan-cn.xiaomimimo.com/v1` + Chat + `mimo-v2.6-flash` 的
-`none` 兼容记录。MiMo Pro、同模型异网关及其他协议各自取证。`reasoning_can_disable=true`、
-目录的 `toggle` 和档位列表均不提供编码证据。当前 `reasoning_toggle_for(slug)` 按模型
-名查目录，无法确认实际服务端。Chat 的 Off 决策须区分明确禁止、已知可关和未知。
-GLM-5.3-Flash Coding Plan 的禁止规则按已确认路由匹配。参见
+**引擎不内置任何按端点/模型名的表（2026-12-05 用户决策，取代 12-04 的决策 B）。** 12-04
+曾决定保留一张窄表（按规范化 Base URL + wire + 精确模型 ID 三元组），12-05 按探测结果加入
+MiMo flash/pro → `none`、GLM-5.3-Flash Coding Plan → 禁止、qwen3.8-27b → `none`，**当天撤回**：
+
+- 自建 vLLM/sglang 接受哪种"关闭"写法，取决于其**模板与启动参数**（`--chat-template`、
+  `--reasoning-effort`、reasonness-parser），不是模型属性；部署一变，表就静默过期——引擎
+  发出的词"用户配了什么"与"线上发了什么"不一致，只能从抓包反推。
+- 它与决策 (a)"无元数据默认省略、只有显式配置才改写"直接冲突：任何默认开思考的自建模型
+  都能用同样理由要求入表，表就不再是窄表。
+- opencode 的做法（`packages/core/src/variant.ts`）：`openai-compatible` 自定义模型没有
+  reasoning 声明 → **不生成 Off 变体、不发任何 reasoning 字段**；方言只挂在厂商专属
+  provider 包上（用户选了那个 provider 即为显式声明）。我们与之一致，并多一层"回退时通知"。
+
+**代价与处置**：qwen3.8-27b（nuwao link）模板默认开，省略回退会让它从旧版的"关"变成"不关"。
+处置是**显式声明**：provider 加 `thinking_off = { "qwen3.8-27b" = "none" }`（本机已配，
+`~/.nuwax-harness/config.toml` 的 `qwen38-vllm`），文档写明"省略后是否仍思考取决于部署，
+用抓包或 `/tokenize` 探测后声明"。显式 `none` 与旧行为线上一致，且是用户的选择而不是引擎的
+猜测。为此 `ThinkingOff` 词表加入 `EffortNone`（配置值 `"none"`），引擎/ACP 启动期按词表校验。
+
+各网关的实测记录见 §7.1，只作文档，不入代码。参见
 [MiMo 关闭实测](thinking-control-axes-rig-plan-2026-12-04.md)和
 [按网关记录的 Chat 对照](qwen4-thinking-off-2026-12-04.md#13-按网关记录-chat-实测结果)。
 
@@ -194,9 +202,8 @@ Harness 的多厂商路由需要明确关闭编码。新增面收敛到 `NUWAX_T
 变量看似生效实则没有；需用完整配置加载测试覆盖。`env_group_isolation` 的
 `ENV_GROUP_SEED_KEYS` 加入 `thinking_off`，加载期校验保留 Chat + rig、机制词表和冲突检查。
 
-**内置窄表放在桥接层常量**（`codex-rust-rig-bridge`），不进 `vendor/catalog.json`：每条记录
-都要真机取证，变更走 review；按与出站一致的规范化 URL 匹配，保留路径边界，首版带 query
-不命中。
+**（已撤销）内置窄表**：12-04 原计划放桥接层常量；12-05 撤销，引擎不再持有任何端点/模型名
+记录。真机取证只保留在 §7.1 作文档。
 
 **ACP 兼容。** 读新名 `NUWAX_THINKING_OFF_STYLE` 与已发版的旧名 `NUWAX_THINKING_OFF`。
 逐个解析并校验 JSON，再比较映射内容。同值幂等，冲突点名两个变量，解析错误点名实际拼写。
@@ -270,7 +277,7 @@ M5b 增加 `ThinkingOff::ThinkingType` 一个变体，仅在显式 Off 命中配
 | **② 按方言的类型化映射** | `Reasoning::Off` → 厂商写法，由 `Dialect` 决定：DeepSeek `thinking.disabled`（`openai/options.rs:703`）、MiMo `thinking.disabled`（`:1222`）、Z.AI、MiniMax M3 同形 | ✅ 存在，但**只在选中该方言时生效** | 我们走 openai 方言 + 自定义 base_url，**不触发**这层。方言的 OptionMap 处理的是**类型化选项**；桥把 `parallel_tool_calls` / `store` / `prompt_cache_key` 放在 `additional_params` 原始层，两层分开，切方言不会拒绝它们。真正的代价是 `with_dialect()` 会用新方言的默认配置**重建客户端**（地址、鉴权、字段、输出上限），试点时须逐项实测。**留给 M6 独立试点**，且限定"独立选一条已验证路由" |
 | **③ rig 目录 / `ModelFacts` 推断** | 用 `ReasoningSupport::can_disable` 判 Off 是否合法 | ⚠️ 对自建模型无目录行；绑 facts 即触发改名 | **不用于自建模型**。方案里的"目录 toggle"只作为我们自己三轴解析（`resolve_can_disable`）的输入，不交给 rig 裁决 |
 
-**对 Qwen4-35b-a3b 的具体结论**：rig 目录无此行（`models.json` 里 qwen4 仅 `qwen4-max`，且是 OpenCode 托管词表）；rig 没有任何 chat 方言会编码 `chat_template_kwargs`（`grep providers/` 仅出现在 llamacpp/together 的 extension 字段）；`can_disable()` 对它返回 `None`。因此 **Qwen4 的关闭完全是 harness 自己的逻辑，rig 只是管道**——这也是内置窄表必须按端点三元组匹配的原因：rig 目录描述的是托管端点，对自建部署没有话语权。
+**对 Qwen4-35b-a3b 的具体结论**：rig 目录无此行（`models.json` 里 qwen4 仅 `qwen4-max`，且是 OpenCode 托管词表）；rig 没有任何 chat 方言会编码 `chat_template_kwargs`（`grep providers/` 仅出现在 llamacpp/together 的 extension 字段）；`can_disable()` 对它返回 `None`。因此 **Qwen4 的关闭完全是 harness 自己的逻辑，rig 只是管道**——rig 目录描述的是托管端点，对自建部署没有话语权；正因如此，这个写法只能由用户在该 provider 上**显式声明**，引擎不替任何部署猜。
 
 **rig 0.47.0 → 0.47.2 对本方案的影响**：无。三档接口（`additional_params` 合并、`Dialect::with_key` / `OpenAIConfig::with_dialect`、`ModelFacts`）均未变动——0.47.0→0.47.1 只刷目录 + 两个测试文件，0.47.1→0.47.2 rig-core 源码 `diff -r` 一致。目录快照刷新脚本已改为按 `Cargo.lock` 选 rig 版本。
 
@@ -324,7 +331,7 @@ ACP 将可归因的错误映射为 `sessionFailure.kind=request_rejected`，同�
 
 | 阶段 | 内容 | 可复验结果 |
 |---|---|---|
-| **M5a（引擎）** | 桥接层先算一次 Off 决策，校验与编码共用；实现 §2.0 五步决策、内置窄表（首版仅 §7.1 已取证的记录）和结构化回退通知；新名种子、provider 附着与隔离校验 | **断言放在最终 HTTP body**（rig 合并 `additional_params` 后仍跑 rewrite 与最终校验，`merge.rs:855`）：首请求与**工具续步**都覆盖；输出上限字段（`max_tokens`）与改动前一致。用例：Vendor default 省略；显式模板开关；`can_disable=false` 零请求拒绝；**`true` + 已证 `none` → 发 `none`**；`true` + 禁用记录无编码 → 回退提示；已证 MiMo `none`；同模型异网关回退；带 query 不命中；GLM 已知路线零请求拒绝；未知模型声明档位 + Off 不被旧门拒。非法配置（`false` 无档位、`false`+`thinking_off`、附着内置 `openai`）与 Anthropic / Responses 回归。 |
+| **M5a（引擎）** | 桥接层先算一次 Off 决策，校验与编码共用；实现 §2.0 四步决策（无内置表）和结构化回退通知；新名种子、provider 附着与隔离校验 | **断言放在最终 HTTP body**（rig 合并 `additional_params` 后仍跑 rewrite 与最终校验，`merge.rs:855`）：首请求与**工具续步**都覆盖；输出上限字段（`max_tokens`）与改动前一致。用例：Vendor default 省略；显式模板开关；显式 `none` 只发该词；`can_disable=false` 零请求拒绝；`true` 无写法 → 回退提示；**MiMo/GLM/Qwen3.8 的真实端点与模型名在未声明时一律回退**（不推断）；未知模型声明档位 + Off 不被旧门拒。非法配置（`false` 无档位、`false`+`thinking_off`、附着内置 `openai`、机制值不在词表）与 Anthropic / Responses 回归。 |
 | **M5c（ACP + Electron）** | 按 §2.2 兼容旧名并消费变量，移除自动推导和首项回填，统一会话入口，完成回退通知消费 | 验证新旧名的 JSON 等价和冲突。同会话切模型再切回 Vendor default，检查首个请求。未知路由的重试和工具续步合计只有一条非助手提示，本轮仍成功，历史无该提示。 |
 | **配套发布** | M5a 和 M5c 用候选引擎、ACP 和 Electron 联调。先发布通过验证的引擎，再由 ACP 锁到实际含功能的版本，与支持回退提示的客户端配套交付 | 录包验收真实 m10092 的首个请求，对比开关与省略。确认运行的是候选产物。自定义 `NUWAX_PATH` 同样抓包验证，允许源码构建报告 `0.0.0`。 |
 | **M5b** | 新增 `thinking_type`，按实际端点验证后开放 | MiMo Chat 显式配置命中，出站 `thinking.type=disabled`，无顶层 `reasoning_effort`。 |
@@ -346,7 +353,7 @@ M6 按路由绑定方言。DeepSeek 官方 Chat API 在省略 `thinking` 时支�
    |---|---|---|---|
    | MiMo Token Plan `https://token-plan-cn.xiaomimimo.com/v1` + Chat + `mimo-v2.6-flash` | **关闭对照已做**：`reasoning_effort:"none"` / `thinking.type=disabled` / 模板开关三种均 `reasoning_chars=0` | — | **首条 `none` 兼容记录**，入表 |
    | 同端点 + `mimo-v2.6-pro` | 三协议通过的只是**默认请求**；关闭未对照 | 在该端点对 pro 做 Off 对照（none / thinking_type / 模板开关） | 取证后再决定入表或要求显式配置 |
-   | Qwen3.8-27b（nuwao link `https://505fa7696d4844e6963414c4b68f6538-link.nuwao.com/v1`） | **2026-12-05 已取证**：模板默认思考开（`/tokenize` 裸 `<think>` 预填 53 token；省略时 reasoning_tokens 18–96）；`reasoning_effort:"none"` 与 `chat_template_kwargs.enable_thinking=false` 均 reasoning_tokens 0；`thinking.type=disabled` 被忽略；`off`/`high` 网关 400（只认 xhigh/medium/low） | — | **入表 `EffortNone`**（`de6a132a7c`）；省略回退会让它继续思考，所以不能靠"不发" |
+   | Qwen3.8-27b（nuwao link `https://505fa7696d4844e6963414c4b68f6538-link.nuwao.com/v1`） | **2026-12-05 已取证**：模板默认思考开（`/tokenize` 裸 `<think>` 预填 53 token；省略时 reasoning_tokens 18–96）；`reasoning_effort:"none"` 与 `chat_template_kwargs.enable_thinking=false` 均 reasoning_tokens 0；`thinking.type=disabled` 被忽略；`off`/`high` 网关 400（只认 xhigh/medium/low） | — | **显式声明 `none`**（本机 provider 已配）；省略回退会让它继续思考，所以文档写明"探测后声明"，引擎不入表 |
 
    未完成取证的路由不上线"已验证"记录，保持 §2.0 末行回退并提示。
 2. **配置持久化。** 目录与 `models.d` 负责档位等模型元数据，关闭机制放在实际 provider，

@@ -171,6 +171,16 @@ pub(crate) fn responses_request_to_completion_request_with_off_decision(
                         json!({"enable_thinking": false}),
                     );
                 }
+                // The operator declared the OpenAI spelling for this exact
+                // model on this deployment; it is sent as that word alone.
+                (
+                    Some(codex_protocol::openai_models::ReasoningEffort::None),
+                    Some(crate::reasoning_effort::OffDecision::Mechanism(
+                        codex_client::ThinkingOff::EffortNone,
+                    )),
+                ) => {
+                    params.insert("reasoning_effort".into(), json!("none"));
+                }
                 (
                     Some(codex_protocol::openai_models::ReasoningEffort::None),
                     Some(

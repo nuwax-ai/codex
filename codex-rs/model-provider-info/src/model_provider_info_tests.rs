@@ -1490,6 +1490,22 @@ fn thinking_off_mechanisms_are_parsed_by_model_and_unknown_ones_are_refused() {
         })
     );
 
+    // `none` (2026-12-05): the operator's statement that this deployment takes
+    // the OpenAI spelling. Parsed like any mechanism, never inferred.
+    info.thinking_off = Some(maplit::hashmap! {
+        "qwen3.8-27b".to_string() => "none".to_string(),
+    });
+    let provider = info
+        .clone()
+        .to_api_provider(/*auth_mode*/ None)
+        .expect("`none` resolves");
+    assert_eq!(
+        provider.thinking_off,
+        Some(maplit::hashmap! {
+            "qwen3.8-27b".to_string() => codex_client::ThinkingOff::EffortNone,
+        })
+    );
+
     info.thinking_off = Some(maplit::hashmap! {
         "qwen4-35b-a3b".to_string() => "enable_thinking".to_string(),
     });

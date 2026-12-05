@@ -37,21 +37,26 @@ impl RetryConfig {
     }
 }
 
-/// How a provider's model turns reasoning off on the Chat wire, when
-/// `reasoning_effort` is not the gateway's way to say it.
+/// How a provider's model turns reasoning off on the Chat wire.
 ///
-/// Fork (nuwax-codex, 2026-12-04): a vLLM deployment can validate
-/// `reasoning_effort` in two layers whose vocabularies disagree — the request
-/// schema accepts `none` and rejects `off`, while the model template accepts
-/// `off` and rejects `none` — so no effort word expresses "off". The template
-/// switch is the way in. The mechanism is looked up by the request's model id
-/// (see `Provider::thinking_off`), never applied provider-wide, so a gateway
-/// serving several models cannot apply one model's switch to another.
+/// Fork (nuwax-codex, 2026-12-04): what a self-hosted vLLM/sglang deployment
+/// accepts for "off" is a property of its template and startup flags, not of
+/// the model, so the engine infers nothing from endpoints or model names: the
+/// operator declares the spelling per exact model id (see
+/// `Provider::thinking_off`), and only an explicit off request consults it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThinkingOff {
     /// `chat_template_kwargs: {"enable_thinking": false}` beside `model`, as
-    /// vLLM and the Qwen templates take it.
+    /// vLLM and the Qwen templates take it. A deployment can validate
+    /// `reasoning_effort` in two layers whose vocabularies disagree — the
+    /// request schema accepts `none` and rejects `off`, the template the
+    /// reverse — so no effort word expresses "off" there.
     ChatTemplateKwargs,
+    /// `reasoning_effort: "none"`, the OpenAI spelling, for a gateway verified
+    /// to take it (GPT-5.1+, DeepSeek's official Chat API, some vLLM
+    /// deployments whose template defaults thinking on). Declaring it is a
+    /// statement about the deployment; the engine does not decide it.
+    EffortNone,
 }
 
 impl ThinkingOff {
@@ -60,6 +65,7 @@ impl ThinkingOff {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::ChatTemplateKwargs => "chat_template_kwargs",
+            Self::EffortNone => "none",
         }
     }
 }
@@ -70,8 +76,9 @@ impl std::str::FromStr for ThinkingOff {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "chat_template_kwargs" => Ok(Self::ChatTemplateKwargs),
+            "none" => Ok(Self::EffortNone),
             other => Err(format!(
-                "unknown thinking-off mechanism `{other}`; expected `chat_template_kwargs`"
+                "unknown thinking-off mechanism `{other}`; expected `chat_template_kwargs` or `none`"
             )),
         }
     }

@@ -296,11 +296,7 @@ fn stream_via_rig_attempt(
                 Some(codex_protocol::openai_models::ReasoningEffort::None)
             ))
         .then(|| {
-            crate::reasoning_effort::resolve_off_decision(
-                api_provider,
-                &api_provider.base_url,
-                &request.model,
-            )
+            crate::reasoning_effort::resolve_off_decision(api_provider, &request.model)
         });
         let (mut completion_request, tool_meta) =
             crate::convert_request::responses_request_to_completion_request_with_off_decision(

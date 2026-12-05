@@ -6,7 +6,9 @@ use super::support;
 use codex_api::ResponseEvent;
 use codex_api::SharedAuthProvider;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::ReasoningControlFallbackReason;
 use codex_rust_rig_bridge::RigProtocol;
+use codex_rust_rig_bridge::reasoning_effort::{OffDecision, resolve_off_decision};
 use codex_rust_rig_bridge::stream_via_rig;
 use futures::StreamExt;
 use pretty_assertions::assert_eq;
@@ -130,6 +132,62 @@ async fn declared_mechanism_sends_the_template_switch_and_no_effort() {
             .all(|e| !matches!(e, ResponseEvent::ReasoningControl(_))),
         "an explicit encoding is not a fallback"
     );
+}
+
+#[tokio::test]
+async fn declared_none_mechanism_sends_the_word_alone() {
+    // `thinking_off = { "<model>" = "none" }` is the operator's statement that
+    // this deployment takes the OpenAI spelling — the engine infers it for no
+    // endpoint or model name (2026-12-05).
+    let (body, events, error) = run(Some(ReasoningEffort::None), |p| {
+        p.thinking_off = Some(HashMap::from([(
+            "review-model".to_owned(),
+            codex_client::ThinkingOff::EffortNone,
+        )]));
+    })
+    .await;
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(body["reasoning_effort"], "none");
+    assert_eq!(
+        knobs(&body),
+        vec!["reasoning_effort".to_string()],
+        "the word alone, no template switch: {body}"
+    );
+    assert!(body.get("chat_template_kwargs").is_none());
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, ResponseEvent::ReasoningControl(_))),
+        "a declared encoding is not a fallback"
+    );
+}
+
+#[tokio::test]
+async fn no_endpoint_or_model_name_inference() {
+    // The endpoints probed on 2026-12-05 are deliberately absent from code:
+    // with nothing declared, MiMo's, Qwen3.8's and GLM's real hosts resolve to
+    // the vendor default like any other route, whatever the model is called.
+    // (Decision-level only: the request itself is not sent to a real host.)
+    for (base, model) in [
+        ("https://token-plan-cn.xiaomimimo.com/v1", "mimo-v2.6-flash"),
+        ("https://token-plan-cn.xiaomimimo.com/v1", "mimo-v2.6-pro"),
+        (
+            "https://505fa7696d4844e6963414c4b68f6538-link.nuwao.com/v1",
+            "qwen3.8-27b",
+        ),
+        (
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            "GLM-5.3-Flash",
+        ),
+    ] {
+        let mut provider = provider("127.0.0.1:9".parse().expect("loopback"));
+        provider.base_url = base.to_owned();
+        assert_eq!(
+            resolve_off_decision(&provider, model),
+            OffDecision::VendorDefault(ReasoningControlFallbackReason::OffEncodingUnknown),
+            "{base} {model}: no built-in knowledge of this route"
+        );
+    }
 }
 
 #[tokio::test]

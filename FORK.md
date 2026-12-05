@@ -697,16 +697,21 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   一个可关模型而写 `true`，会同时放行同一 provider 上始终思考的模型。只应在单模型家族的
   provider 上声明；多家族 provider 保持不设，交给目录按模型决定。
 - 无档位声明（`declared.is_empty()`）时线仍宽松，这条轴不被查询。
-- **Chat 显式 Off 的五步决策（2026-12-05 M5a）**：桥在 `stream.rs` 对每个显式
-  `Some(ReasoningEffort::None)` 请求解析一次 `OffDecision`，档位门与编码器共用：
-  ① `reasoning_can_disable=false` → 本地拒绝；② 精确模型有 `thinking_off` 条目 → 按声明
-  编码（Qwen4：只发模板开关、不发 effort）；③ `=true` → **只跳过④的禁止记录，继续查编码**
-  （避免 MiMo 显式 true 提前回退丢掉 `none`）；④ 内置窄表 `VERIFIED_ROUTES`（桥接层常量，
-  按**规范化 Base URL（含路径、不含 query）+ 精确模型 id** 匹配；首版：MiMo Token Plan
-  flash/pro → `none`，GLM-5.3-Flash Coding Plan → 禁止）；⑤ 其余 → **省略**并发一次
-  `ReasoningControl` 通知。显式 Off **先于**档位门分流——否则未知模型一旦声明档位，`none`
+- **Chat 显式 Off 的四步决策（2026-12-05 M5a；同日复查后撤掉内置表）**：桥在 `stream.rs`
+  对每个显式 `Some(ReasoningEffort::None)` 请求解析一次 `OffDecision`，档位门与编码器共用：
+  ① `reasoning_can_disable=false` → 本地拒绝；② 精确模型有 `thinking_off` 条目 → **按声明
+  编码**（`chat_template_kwargs` → 只发模板开关、不发 effort；`none` → 只发
+  `reasoning_effort:"none"`）；③ `=true` → 只说明"能关"，不指明写法，直接落到 ④；
+  ④ 其余 → **省略**并发一次 `ReasoningControl` 通知（`reason` 区分"无任何声明"与
+  "声明能关但没给写法"）。显式 Off **先于**档位门分流——否则未知模型一旦声明档位，`none`
   会在旧的档位拒绝分支被提前拒掉。正数档位不受影响。
-- **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
+  **引擎不内置任何按端点/模型名的表**（2026-12-05 曾加入 MiMo/GLM/Qwen3.8 的探测结果，当天
+  撤回）：自建 vLLM/sglang 接受哪种"关闭"写法取决于其模板与启动参数，不是模型属性，部署
+  一变就失效；把一次探测写进源码等于替用户做了会静默过期的决定。唯一依据是用户自己的
+  声明（`thinking_off` / `NUWAX_THINKING_OFF_STYLE`）。各网关的实测记录见
+  `my-docs/reasoning-control-env-plan-2026-12-04.md` §7，只作文档，不入代码。这与 opencode
+  一致：它对 `openai-compatible` 自定义模型不生成 Off 变体、不发任何 reasoning 字段，方言
+  只挂在厂商专属 provider 上。- **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
   （`TurnContext::reasoning_control_emitted`，重试与工具续步合并）→ `EventMsg::ReasoningControl`
   → app-server `reasoningControl` 通知（`threadId/turnId/requested/effective/reason`）。它是
   瞬态事件（rollout 不持久化、不进助手历史），不改写会话保存的 Off 选择；TUI 本轮不渲染，

@@ -1168,7 +1168,11 @@ fn thinking_off_style_rejects_malformed_json_shapes() {
             "surrounding whitespace",
         ),
         (r#"{"m1":42}"#, "must be a string"),
-        (r#"{"m1":"   "}"#, "blank"),
+        // The engine's own mechanism vocabulary, validated here so a typo
+        // names the variable (2026-12-05: `none` joined `chat_template_kwargs`).
+        (r#"{"m1":"   "}"#, "unknown thinking-off mechanism"),
+        (r#"{"m1":"enable_thinking"}"#, "unknown thinking-off mechanism `enable_thinking`"),
+        (r#"{"m1":"off"}"#, "expected `chat_template_kwargs` or `none`"),
         ("   ", "blank"),
     ] {
         let error = nuwax_env_overrides(with_style(full_group_input(), raw), None, None, &[])
@@ -1178,6 +1182,30 @@ fn thinking_off_style_rejects_malformed_json_shapes() {
             "{raw:?}: {error}"
         );
     }
+}
+
+#[test]
+fn thinking_off_style_accepts_the_none_mechanism() {
+    // `none` is the operator's statement that this deployment takes the OpenAI
+    // spelling `reasoning_effort:"none"`; it is seeded verbatim, not rewritten.
+    let seeds =
+        nuwax_env_overrides(with_style(full_group_input(), r#"{"m1":"none"}"#), None, None, &[])
+            .expect("a valid map seeds");
+    // The seeds are (config key, value) pairs; find the provider payload and
+    // read the map back rather than matching escaped JSON text.
+    let (_, value) = seeds
+        .iter()
+        .find(|(key, _)| key == "model_providers.nuwax_env")
+        .expect("the temporary provider is seeded");
+    let map = value
+        .get("thinking_off")
+        .and_then(|v| v.as_table())
+        .expect("thinking_off is a table");
+    assert_eq!(
+        map.get("m1").and_then(|v| v.as_str()),
+        Some("none"),
+        "the word is seeded verbatim"
+    );
 }
 
 #[test]

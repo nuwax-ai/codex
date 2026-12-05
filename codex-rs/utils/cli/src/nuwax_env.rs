@@ -421,7 +421,7 @@ fn parse_thinking_off_style(
     let invalid = |detail: &str| {
         format!(
             "Invalid {env_name}: {detail}; expected a JSON object such as \
-             {{\"<model>\":\"chat_template_kwargs\"}}"
+             {{\"<model>\":\"chat_template_kwargs\"}} or {{\"<model>\":\"none\"}}"
         )
     };
     let trimmed = require_non_blank(Some(raw.trim()), env_name)?.trim();
@@ -453,8 +453,10 @@ fn parse_thinking_off_style(
                 )));
             }
         };
-        if mechanism.trim().is_empty() {
-            return Err(invalid(&format!("mechanism for `{model}` is blank")));
+        // Validate against the engine's own vocabulary so a typo fails here,
+        // naming the variable, instead of at the provider parse later.
+        if let Err(detail) = mechanism.parse::<codex_client::ThinkingOff>() {
+            return Err(invalid(&format!("mechanism for `{model}`: {detail}")));
         }
         styles.push((model, mechanism));
     }

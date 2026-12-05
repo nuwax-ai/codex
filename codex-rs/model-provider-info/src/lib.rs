@@ -354,13 +354,17 @@ pub struct ModelProviderInfo {
     ///
     /// The map is keyed by the exact model id sent on the wire, so a provider
     /// serving several models cannot apply one model's mechanism to another.
-    /// Unset leaves the pre-existing behavior unchanged: an explicit off
-    /// request still goes out as `reasoning_effort: "none"`. The only value
-    /// implemented today is `chat_template_kwargs`; an unknown value is
-    /// refused when the provider is built, naming this field. Only the chat
-    /// wire through the `rig` bridge reads the map, so a non-empty map on any
-    /// other wire or bridge is refused at config load rather than silently
-    /// keeping the old behavior.
+    /// Unset, the engine infers nothing from the endpoint or the model name:
+    /// an explicit off request goes out with no reasoning field and the user
+    /// is told the deployment default decided (fork 2026-12-05). Which word a
+    /// self-hosted deployment takes is a property of its template and startup
+    /// flags, so it is the operator's statement, never the engine's guess.
+    /// Values: `chat_template_kwargs` (the template switch) or `none`
+    /// (`reasoning_effort: "none"`, the OpenAI spelling, for a gateway
+    /// verified to take it). An unknown value is refused when the provider is
+    /// built, naming this field. Only the chat wire through the `rig` bridge
+    /// reads the map, so a non-empty map on any other wire or bridge is
+    /// refused at config load rather than silently keeping the old behavior.
     pub thinking_off: Option<HashMap<String, String>>,
     /// Fork (nuwax-codex, 2026-12-04): whether a request may turn this
     /// provider's models' reasoning off — stated apart from the tiers, because
