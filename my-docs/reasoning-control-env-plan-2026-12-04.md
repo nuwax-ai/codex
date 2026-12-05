@@ -47,6 +47,7 @@ rig 0.47.2 和刷新后的目录快照。ACP `1.2.72` 已使用旧变量 `NUWAX_
 
   | 路由 / 线 | default | 显式 Off | 正档位 | can_disable=false |
   |---|---|---|---|---|
+  | Qwen3.8-27b nuwao link（已验证 none；模板默认开） | 有 reasoning ✅ | `reasoning_effort:none`，reasoning_tokens 0 ✅ | `low` ✅（`high` 被网关拒） | — |
   | Qwen4 m10092（自建 vLLM） | 省略 ✅ | 未配：省略 + 通知 1 条 ✅；配 style：模板开关 ✅ | `reasoning_effort:high` ✅ | 零请求拒绝 ✅ |
   | MiMo Token Plan flash/pro chat（已验证 none） | 有 reasoning ✅ | `reasoning_effort:none`，响应无 reasoning ✅；配 style → 模板开关 ✅ | `high` ✅ | 零请求拒绝 ✅ |
   | MiMo anthropic | 有 reasoning ✅ | `thinking:disabled`，无 reasoning ✅ | — | — |
@@ -65,6 +66,12 @@ rig 0.47.2 和刷新后的目录快照。ACP `1.2.72` 已使用旧变量 `NUWAX_
   桥 wire 测试 `a_declared_tier_list_gates_the_chat_wire` 跟进新契约（`728a147f65`）。
   预存失败（与本次无关）：`dropping_parent_stream_cancels_continuation_waiting_for_headers`
   在 M5a 之前的 `e03b6f609a` 同样失败。
+- **本机测试配置（`~/.nuwax-harness/config.toml`，2026-12-05）**：新增 `model_providers.qwen4-vllm`
+  （m10092，`thinking_off = { "qwen4-35b-a3b" = "chat_template_kwargs" }`）与 `model_providers.qwen38-vllm`
+  （nuwao link，`max_model_len=65536`）；profile 文件 `qwen4.config.toml` / `qwen38.config.toml`
+  （v2 机制：`--profile <name>` 叠加 `<name>.config.toml`，旧 `[profiles.*]` 已被引擎拒绝）。
+  用法：`nuwax-harness --profile qwen4` / `--profile qwen38`，Off 用 `-c model_reasoning_effort="none"`
+  或 `NUWAX_MODEL_REASONING_EFFORT=none`。三条路径均经 rig wire capture 验证。
 - **待办**：发版顺序——引擎先发（含 M5a，≥0.18.86）→ ACP 锁版本联调 → 客户端 beta。
   MiniMax M3.1-Flash anthropic 的关闭需 `thinking:adaptive + output_config.effort` 组合，
   留 M6（rig minimax 方言）。
@@ -339,7 +346,7 @@ M6 按路由绑定方言。DeepSeek 官方 Chat API 在省略 `thinking` 时支�
    |---|---|---|---|
    | MiMo Token Plan `https://token-plan-cn.xiaomimimo.com/v1` + Chat + `mimo-v2.6-flash` | **关闭对照已做**：`reasoning_effort:"none"` / `thinking.type=disabled` / 模板开关三种均 `reasoning_chars=0` | — | **首条 `none` 兼容记录**，入表 |
    | 同端点 + `mimo-v2.6-pro` | 三协议通过的只是**默认请求**；关闭未对照 | 在该端点对 pro 做 Off 对照（none / thinking_type / 模板开关） | 取证后再决定入表或要求显式配置 |
-   | Qwen3.8-27b（测试代理 `https://test-llm-proxy.nuwax.com/api/proxy/model`） | 442 条带 `none` 的请求全部 200 | 200 只证明请求被接受，**未验证关闭是否生效**（`reasoning` 字段/完成 token 对照） | 补关闭生效对照；通过且端点稳定则入表，否则要求显式配置 |
+   | Qwen3.8-27b（nuwao link `https://505fa7696d4844e6963414c4b68f6538-link.nuwao.com/v1`） | **2026-12-05 已取证**：模板默认思考开（`/tokenize` 裸 `<think>` 预填 53 token；省略时 reasoning_tokens 18–96）；`reasoning_effort:"none"` 与 `chat_template_kwargs.enable_thinking=false` 均 reasoning_tokens 0；`thinking.type=disabled` 被忽略；`off`/`high` 网关 400（只认 xhigh/medium/low） | — | **入表 `EffortNone`**（`de6a132a7c`）；省略回退会让它继续思考，所以不能靠"不发" |
 
    未完成取证的路由不上线"已验证"记录，保持 §2.0 末行回退并提示。
 2. **配置持久化。** 目录与 `models.d` 负责档位等模型元数据，关闭机制放在实际 provider，
