@@ -21,6 +21,7 @@
 //! that case — an unused, malformed env value must not break a valid CLI
 //! configuration.
 
+use std::ffi::OsStr;
 use std::ffi::OsString;
 
 use toml::Table;
@@ -53,6 +54,7 @@ const REASONING_EFFORT_LEVELS_ENV: &str = "NUWAX_REASONING_EFFORT_LEVELS";
 /// as a deprecated alias and strips before spawning the engine, so the engine
 /// reads only this spelling.
 const THINKING_OFF_STYLE_ENV: &str = "NUWAX_THINKING_OFF_STYLE";
+const THINKING_CONFIG_ENV: &str = codex_model_provider_info::THINKING_CONFIG_ENV;
 /// Provider ids whose built-in definition the config loader rebuilds; a
 /// `thinking_off` map seeded onto them would be dropped by that merge and the
 /// variable would look effective while nothing read it.
@@ -82,6 +84,11 @@ pub struct NuwaxEnvInput {
     pub bridge: Option<OsString>,
     pub reasoning_effort_levels: Option<OsString>,
     pub thinking_off_style: Option<OsString>,
+    /// `NUWAX_THINKING_CONFIG` (2026-12-06): one JSON object for the current
+    /// deployment's thinking behaviour. Its provider fields are the same
+    /// four the single-purpose variables above seed, so the two are merged
+    /// per field: equal after parsing is idempotent, a conflict names both.
+    pub thinking_config: Option<OsString>,
 }
 
 /// Reads the group from the real process environment exactly once per call
@@ -100,6 +107,7 @@ pub fn from_process() -> NuwaxEnvInput {
         bridge: std::env::var_os(BRIDGE_ENV),
         reasoning_effort_levels: std::env::var_os(REASONING_EFFORT_LEVELS_ENV),
         thinking_off_style: std::env::var_os(THINKING_OFF_STYLE_ENV),
+        thinking_config: std::env::var_os(codex_model_provider_info::THINKING_CONFIG_ENV),
     }
 }
 
@@ -129,6 +137,12 @@ pub fn nuwax_env_overrides(
     )?;
     let thinking_off_style =
         parse_thinking_off_style(input.thinking_off_style.as_deref(), THINKING_OFF_STYLE_ENV)?;
+    // The JSON object and the single-purpose variables describe the same
+    // provider fields. Merge per field before anything is seeded: the same
+    // value twice is one setting; two different values name both sources.
+    let thinking_config = parse_thinking_config(input.thinking_config.as_deref())?;
+    let (reasoning_effort_levels, thinking_off_style, thinking_config) =
+        merge_thinking_sources(reasoning_effort_levels, thinking_off_style, thinking_config)?;
     if cli_provider.is_some() {
         if reasoning_effort_levels.is_some() {
             return Err(format!(
@@ -141,6 +155,17 @@ pub fn nuwax_env_overrides(
             return Err(format!(
                 "{THINKING_OFF_STYLE_ENV} cannot be attached to an explicit \
                  provider selection; set `thinking_off` on that provider in \
+                 config.toml instead"
+            ));
+        }
+        // Same rule for the JSON object's provider fields; intent-only
+        // objects are fine, they ride the session.
+        if let Some(config) = &thinking_config
+            && !config.provider_overrides().is_empty()
+        {
+            return Err(format!(
+                "{THINKING_CONFIG_ENV} describes a provider's thinking behaviour and cannot be \
+                 attached to an explicit provider selection; set the fields on that provider in \
                  config.toml instead"
             ));
         }
@@ -167,6 +192,9 @@ pub fn nuwax_env_overrides(
                 thinking_off_style.as_deref(),
                 existing,
             )?);
+            if let Some(config) = &thinking_config {
+                seeds.extend(thinking_config_seeds(config, existing)?);
+            }
             return Ok(seeds);
         }
     }
@@ -225,6 +253,9 @@ pub fn nuwax_env_overrides(
             thinking_off_style.as_deref(),
             existing,
         )?);
+        if let Some(config) = &thinking_config {
+            seeds.extend(thinking_config_seeds(config, existing)?);
+        }
         return Ok(seeds);
     }
     if set_count < 3 {
@@ -373,6 +404,24 @@ pub fn nuwax_env_overrides(
             map.insert(model, Value::String(mechanism));
         }
         provider.insert("thinking_off".into(), Value::Table(map));
+    }
+    if let Some(config) = &thinking_config {
+        for (field, value) in config.provider_overrides() {
+            let value = toml::Value::try_from(value)
+                .map_err(|error| format!("{THINKING_CONFIG_ENV}.{field}: {error}"))?;
+            provider.insert(field.into(), value);
+        }
+        // The wire and bridge this provider will have are known here, so the
+        // provider-layer rule (`thinking_off` is Chat-only, the effort style
+        // Anthropic-only) runs now and names the variable, instead of at the
+        // first request or as a bare config error.
+        // `to_string` on a toml Value is its debug form, not TOML; serialize
+        // through a table so the provider layer parses real TOML.
+        let probe: codex_model_provider_info::ModelProviderInfo = provider
+            .clone()
+            .try_into()
+            .map_err(|error: toml::de::Error| format!("{THINKING_CONFIG_ENV}: {error}"))?;
+        config.validate_against(&probe)?;
     }
     seeds.push((
         format!("model_providers.{NUWAX_ENV_PROVIDER_ID}"),
@@ -685,3 +734,134 @@ fn validate_base_url(base_url: &str) -> Result<(), String> {
 #[cfg(test)]
 #[path = "nuwax_env_tests.rs"]
 mod tests;
+
+/// Parses `NUWAX_THINKING_CONFIG`. A non-Unicode value or invalid JSON fails
+/// naming the variable; the message already carries the field path.
+fn parse_thinking_config(
+    raw: Option<&OsStr>,
+) -> Result<Option<codex_model_provider_info::ThinkingConfig>, String> {
+    let Some(raw) = unicode(raw, THINKING_CONFIG_ENV)? else {
+        return Ok(None);
+    };
+    codex_model_provider_info::parse_thinking_config(&raw).map(Some)
+}
+
+/// Merges the single-purpose variables with the JSON object, field by field.
+///
+/// Both describe the same provider fields, so the merge compares after
+/// parsing: the same value twice is one setting; two different values name
+/// the JSON path and the variable. A field set by only one side is taken from
+/// that side. The returned levels/styles are what the single-purpose seeding
+/// below applies, so a field present in the JSON is *removed* from them to
+/// keep exactly one seed per field.
+fn merge_thinking_sources(
+    levels: Option<Vec<String>>,
+    off_style: Option<Vec<(String, String)>>,
+    config: Option<codex_model_provider_info::ThinkingConfig>,
+) -> Result<
+    (
+        Option<Vec<String>>,
+        Option<Vec<(String, String)>>,
+        Option<codex_model_provider_info::ThinkingConfig>,
+    ),
+    String,
+> {
+    let Some(config) = config else {
+        return Ok((levels, off_style, None));
+    };
+    if let (Some(from_var), Some(from_json)) = (&levels, &config.reasoning_effort_levels) {
+        let same =
+            from_var.len() == from_json.len() && from_var.iter().all(|w| from_json.contains(w));
+        if !same {
+            return Err(format!(
+                "{REASONING_EFFORT_LEVELS_ENV} ({}) and {THINKING_CONFIG_ENV}.reasoning_effort_levels \
+                 ({}) disagree; unset one of them",
+                from_var.join(","),
+                from_json.join(",")
+            ));
+        }
+    } else if levels.is_none() {
+        // Only the JSON names tiers; the seeding below takes them from there.
+    }
+    if let (Some(from_var), Some(from_json)) = (&off_style, &config.thinking_off) {
+        let json: std::collections::BTreeMap<String, String> = from_var.iter().cloned().collect();
+        if json != *from_json {
+            return Err(format!(
+                "{THINKING_OFF_STYLE_ENV} ({}) and {THINKING_CONFIG_ENV}.thinking_off ({}) \
+                 disagree; unset one of them",
+                serde_json::to_string(&json).unwrap_or_default(),
+                serde_json::to_string(from_json).unwrap_or_default()
+            ));
+        }
+    }
+    // A field the JSON carries is seeded from the JSON alone.
+    let levels = if config.reasoning_effort_levels.is_some() {
+        None
+    } else {
+        levels
+    };
+    let off_style = if config.thinking_off.is_some() {
+        None
+    } else {
+        off_style
+    };
+    Ok((levels, off_style, Some(config)))
+}
+
+/// Seeds the JSON object's provider fields onto the provider the session
+/// selected, addressed by config key so the loader merges them. The same
+/// attachment rule as the single-purpose variables: an explicit `-c` field on
+/// the same provider wins; no provider to attach to is an error naming the
+/// variable; a built-in provider id is refused because the loader rebuilds
+/// those and would drop the fields.
+fn thinking_config_seeds(
+    config: &codex_model_provider_info::ThinkingConfig,
+    existing: &[(String, Value)],
+) -> Result<Vec<(String, Value)>, String> {
+    let name = THINKING_CONFIG_ENV;
+    if config.provider_overrides().is_empty() {
+        return Ok(Vec::new());
+    }
+    let provider = existing
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "model_provider")
+        .and_then(|(_, value)| value.as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            existing.iter().rev().find_map(|(key, value)| {
+                key.strip_prefix("model_providers.")
+                    .filter(|_| value.get("base_url").is_some())
+                    .map(str::to_owned)
+            })
+        });
+    let Some(provider) = provider else {
+        return Err(format!(
+            "{name} describes a provider's thinking behaviour but no provider was selected here; \
+             pass `-c model_provider=<id>` for the provider it describes, or set the fields on \
+             that provider in config.toml"
+        ));
+    };
+    if BUILT_IN_PROVIDER_IDS.contains(&provider.as_str()) {
+        return Err(format!(
+            "{name} cannot be attached to the built-in provider `{provider}`: the loader \
+             rebuilds built-in providers from their own definition and would drop the fields. \
+             Declare a custom provider and select it with `-c model_provider=<id>`"
+        ));
+    }
+    let has = |field: &str| {
+        existing
+            .iter()
+            .any(|(key, _)| key == &format!("model_providers.{provider}.{field}"))
+    };
+    config
+        .provider_overrides()
+        .into_iter()
+        .filter(|(field, _)| !has(field))
+        .map(|(field, value)| {
+            let value =
+                toml::Value::try_from(value).map_err(|error| format!("{name}.{field}: {error}"))?;
+            Ok((format!("model_providers.{provider}.{field}"), value))
+        })
+        .collect()
+}

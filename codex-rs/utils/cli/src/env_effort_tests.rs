@@ -7,6 +7,7 @@ fn env_effort_seeds_when_not_explicitly_overridden() {
     apply_env_effort_override(
         &mut overrides,
         seed_env(Some(" NONE "), MODEL_REASONING_EFFORT_ENV),
+        None,
     )
     .expect("valid");
     assert_eq!(
@@ -32,6 +33,7 @@ fn env_effort_yields_to_explicit_override() {
         apply_env_effort_override(
             &mut overrides,
             seed_env(Some(raw), MODEL_REASONING_EFFORT_ENV),
+            None,
         )
         .expect("explicit wins");
         assert_eq!(overrides, expected);
@@ -44,6 +46,7 @@ fn env_effort_rejects_unknown_values_with_the_valid_list() {
     let error = apply_env_effort_override(
         &mut overrides,
         seed_env(Some("hight"), MODEL_REASONING_EFFORT_ENV),
+        None,
     )
     .expect_err("typo must fail fast");
     assert!(
@@ -56,11 +59,16 @@ fn env_effort_rejects_unknown_values_with_the_valid_list() {
 #[test]
 fn env_effort_ignores_unset_or_blank() {
     let mut overrides = vec![];
-    apply_env_effort_override(&mut overrides, seed_env(None, MODEL_REASONING_EFFORT_ENV))
-        .expect("unset is a no-op");
+    apply_env_effort_override(
+        &mut overrides,
+        seed_env(None, MODEL_REASONING_EFFORT_ENV),
+        None,
+    )
+    .expect("unset is a no-op");
     apply_env_effort_override(
         &mut overrides,
         seed_env(Some("   "), MODEL_REASONING_EFFORT_ENV),
+        None,
     )
     .expect("blank is a no-op");
     assert!(overrides.is_empty());

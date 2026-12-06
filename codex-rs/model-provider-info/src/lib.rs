@@ -36,6 +36,7 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 mod capabilities;
+mod thinking_config;
 mod catalog_overrides;
 mod gateway_oauth;
 mod oauth_session;
@@ -1557,3 +1558,4 @@ pub fn create_oss_provider_with_base_url(base_url: &str, wire_api: WireApi) -> M
 #[cfg(test)]
 #[path = "model_provider_info_tests.rs"]
 mod tests;
+pub use thinking_config::{parse_thinking_config, ThinkingConfig, THINKING_CONFIG_ENV};

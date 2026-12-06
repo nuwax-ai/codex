@@ -87,6 +87,12 @@ impl CliConfigOverrides {
         apply_env_effort_override(
             &mut overrides,
             resolve_seed_alias(NUWAX_MODEL_REASONING_EFFORT_ENV, MODEL_REASONING_EFFORT_ENV)?,
+            codex_model_provider_info::parse_thinking_config(
+                std::env::var(codex_model_provider_info::THINKING_CONFIG_ENV)
+                    .unwrap_or_default()
+                    .as_str(),
+            )
+            .ok(),
         )?;
         apply_env_context_seeds(
             &mut overrides,
@@ -118,7 +124,10 @@ impl CliConfigOverrides {
         )?;
         seed_env_update_plan(
             &mut overrides,
-            (std::env::var_os(NUWAX_UPDATE_PLAN_ENV), NUWAX_UPDATE_PLAN_ENV),
+            (
+                std::env::var_os(NUWAX_UPDATE_PLAN_ENV),
+                NUWAX_UPDATE_PLAN_ENV,
+            ),
         )?;
         Ok(overrides)
     }
@@ -431,15 +440,36 @@ fn seed_env_ratio(
 fn apply_env_effort_override(
     overrides: &mut Vec<(String, Value)>,
     seed: (Option<OsString>, &'static str),
+    thinking_config: Option<codex_model_provider_info::ThinkingConfig>,
 ) -> Result<(), String> {
     let (env_value, env_name) = seed;
-    let Some(text) = env_override_text(
+    // `NUWAX_THINKING_CONFIG` carries the same intent as the single-purpose
+    // effort variable, plus `force_off`. Merge per field: `force_off` wins
+    // over any effort (it pins the off), a `default_effort` equal to the
+    // variable is one setting, and a conflict names both. `vendor_default`
+    // clears the explicit tier, which here means seeding nothing — an
+    // explicit `-c` or config.toml tier still wins, exactly as "no explicit
+    // tier" did before this object existed.
+    let from_env: Option<String> = env_override_text(
         overrides,
         "model_reasoning_effort",
         env_name,
         env_value.as_deref(),
     )?
-    else {
+    .map(str::to_owned);
+    let text = match &thinking_config {
+        Some(config)
+            if overrides
+                .iter()
+                .any(|(key, _)| key == "model_reasoning_effort") =>
+        {
+            // An explicit -c wins over both sources; nothing to seed.
+            None
+        }
+        Some(config) => merge_effort_intent(from_env, env_name, config)?,
+        None => from_env,
+    };
+    let Some(text) = text else {
         return Ok(());
     };
     let canonical = text.to_ascii_lowercase();
@@ -462,6 +492,42 @@ fn apply_env_effort_override(
     }
     overrides.push(("model_reasoning_effort".into(), Value::String(canonical)));
     Ok(())
+}
+
+/// Merges the single-purpose effort variable with the JSON object's intent
+/// fields (2026-12-06). `force_off` pins the off; a conflicting positive
+/// effort from the variable names both. `default_effort` equal to the
+/// variable is one setting; otherwise a conflict names both. `vendor_default`
+/// means "no explicit tier", which seeds nothing.
+fn merge_effort_intent(
+    from_env: Option<String>,
+    env_name: &str,
+    config: &codex_model_provider_info::ThinkingConfig,
+) -> Result<Option<String>, String> {
+    let json = codex_model_provider_info::THINKING_CONFIG_ENV;
+    if config.force_off {
+        if let Some(existing) = &from_env
+            && !existing.eq_ignore_ascii_case("none")
+        {
+            return Err(format!(
+                "{env_name} = `{existing}` conflicts with {json}.force_off = true: the session is \
+                 pinned to off; unset one of them"
+            ));
+        }
+        return Ok(Some("none".to_owned()));
+    }
+    match config.default_effort.as_deref() {
+        Some("vendor_default") => Ok(from_env),
+        Some(default) => match &from_env {
+            Some(existing) if existing.eq_ignore_ascii_case(default) => Ok(from_env),
+            Some(existing) => Err(format!(
+                "{env_name} = `{existing}` conflicts with {json}.default_effort = `{default}`; \
+                 unset one of them"
+            )),
+            None => Ok(Some(default.to_owned())),
+        },
+        None => Ok(from_env),
+    }
 }
 
 fn canonicalize_override_key(key: &str) -> String {
@@ -520,7 +586,12 @@ mod tests {
 
     #[test]
     fn nuwax_update_plan_seeds_the_tool_flag() {
-        for (raw, expected) in [("true", true), ("TRUE", true), ("false", false), (" false ", false)] {
+        for (raw, expected) in [
+            ("true", true),
+            ("TRUE", true),
+            ("false", false),
+            (" false ", false),
+        ] {
             let mut overrides = Vec::new();
             seed_env_update_plan(
                 &mut overrides,
@@ -560,10 +631,7 @@ mod tests {
     /// An explicit `-c tools.update_plan.enabled=...` wins over the environment.
     #[test]
     fn explicit_override_beats_nuwax_update_plan() {
-        let mut overrides = vec![(
-            UPDATE_PLAN_CONFIG_KEY.to_string(),
-            Value::Boolean(false),
-        )];
+        let mut overrides = vec![(UPDATE_PLAN_CONFIG_KEY.to_string(), Value::Boolean(false))];
         seed_env_update_plan(
             &mut overrides,
             (Some(OsString::from("true")), NUWAX_UPDATE_PLAN_ENV),

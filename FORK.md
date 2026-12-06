@@ -723,6 +723,16 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   词表同样加载期报错。显式 Off 不受它影响（仍是 `thinking:disabled`）。MiniMax M3.1-Flash 的
   关闭是已知例外：网关要求 adaptive 且拒绝 `effort:none`，用户应在该 provider 上设
   `reasoning_can_disable = false`（本地零请求拒绝）。
+- **统一入口 `NUWAX_THINKING_CONFIG`（2026-12-06）**：一个 JSON 对象描述当前部署的思考行为——
+  `default_effort`（`vendor_default` / `none` / 档位）、`force_off`、`reasoning_effort_levels`、
+  `reasoning_can_disable`、`thinking_off`（Chat）、`thinking_effort_style`（Anthropic）。与单用途
+  变量**按字段合并**：解析后相同幂等，冲突点名两边（JSON 路径 + 旧变量名）。意图字段与现有
+  `model_reasoning_effort` 种子合并后**只应用一次**（`force_off` 钉在 none，`default_effort`
+  与变量不等报错，显式 `-c` 仍优先）；provider 字段按 `thinking_off_style` 的附着规则落到启动
+  组 / `-c model_provider=<自定义 id>`（内置 provider 拒绝），并在种子层跑 provider 校验
+  （wire/bridge 不匹配启动期报错）。`env_group_isolation` 白名单加 `reasoning_can_disable`、
+  `thinking_effort_style`。解析器在 `model-provider-info/src/thinking_config.rs`，ACP 复用同一
+  契约。原则不变：不按端点/模型名推断，错值启动期点名。
 - **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
   （`TurnContext::reasoning_control_emitted`，重试与工具续步合并）→ `EventMsg::ReasoningControl`
   → app-server `reasoningControl` 通知（`threadId/turnId/requested/effective/reason`）。它是

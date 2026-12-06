@@ -79,6 +79,7 @@ fn the_groups_seeds_pass_the_reserved_provider_isolation_check() {
         bridge: Some(owned("rig")),
         reasoning_effort_levels: Some(owned("low,high,max")),
         thinking_off_style: Some(owned(r#"{"env-model":"chat_template_kwargs"}"#)),
+        thinking_config: None,
     };
     if let Err(error) =
         validate_env_group_isolation(&stack(vec![seed_layer(input)]), NUWAX_ENV_PROVIDER_ID)
@@ -100,4 +101,41 @@ fn an_empty_seed_layer_still_fails_the_check() {
     )
     .expect_err("no provider table means the group is not active");
     assert!(error.to_string().contains("not active"), "{}", error);
+}
+
+/// Fork (2026-12-06): the JSON object seeds the same provider fields plus
+/// `reasoning_can_disable` and `thinking_effort_style` (the latter only on the
+/// Anthropic wire), and every one of them must pass the isolation check.
+#[test]
+fn thinking_config_seeds_pass_the_reserved_provider_isolation_check() {
+    let base = NuwaxEnvInput {
+        model: Some(owned("env-model")),
+        base_url: Some(owned("https://gateway.example/anthropic")),
+        wire_api: Some(owned("anthropic")),
+        api_key: Some(owned("smoke-key")),
+        thinking_config: Some(owned(
+            r#"{"default_effort":"high","reasoning_effort_levels":["low","high"],
+                "reasoning_can_disable":true,"thinking_effort_style":"adaptive"}"#,
+        )),
+        ..Default::default()
+    };
+    let layer = seed_layer(base.clone());
+    let toml_text = toml::to_string(&layer.config).expect("serialize");
+    assert!(toml_text.contains("thinking_effort_style"), "{toml_text}");
+    // Intent fields never land on the provider.
+    assert!(!toml_text.contains("default_effort"), "{toml_text}");
+    assert!(!toml_text.contains("force_off"), "{toml_text}");
+    validate_env_group_isolation(&stack(vec![layer]), NUWAX_ENV_PROVIDER_ID)
+        .expect("every key the JSON seeds must be whitelisted");
+
+    // On the Chat wire the same object's Anthropic-only style is refused at
+    // startup, naming the variable.
+    let mut chat = base;
+    chat.wire_api = Some(owned("chat"));
+    chat.base_url = Some(owned("https://gateway.example/v1"));
+    let error = nuwax_env_overrides(chat, None, None, &[]).expect_err("wrong wire");
+    assert!(
+        error.contains("NUWAX_THINKING_CONFIG") && error.contains("anthropic wire only"),
+        "{error}"
+    );
 }

@@ -4333,6 +4333,7 @@ dependencies = [
  "pretty_assertions",
  "schemars 0.8.22",
  "serde",
+ "serde_json",
  "tempfile",
  "toml 0.9.11+spec-1.1.0",
 ]
@@ -5391,6 +5392,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "codex-client",
+ "codex-model-provider-info",
  "codex-protocol",
  "codex-shell-command",
  "codex-utils-home-dir",

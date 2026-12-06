@@ -25,7 +25,7 @@ use toml::Value as TomlValue;
 /// is active, which is the shape a newly added seed takes when this list is
 /// forgotten: the isolated smoke test in `cli/tests` catches it, since no unit
 /// test exercises the full load path with the reserved provider selected.
-const ENV_GROUP_SEED_KEYS: [&str; 11] = [
+const ENV_GROUP_SEED_KEYS: [&str; 13] = [
     "name",
     "base_url",
     "wire_api",
@@ -39,6 +39,11 @@ const ENV_GROUP_SEED_KEYS: [&str; 11] = [
     // Fork (2026-12-04): `NUWAX_THINKING_OFF_STYLE` seeds this on the reserved
     // provider like the tier list does.
     "thinking_off",
+    // Fork (2026-12-06): `NUWAX_THINKING_CONFIG` seeds the same provider
+    // fields plus these two; the intent fields (`default_effort`, `force_off`)
+    // ride the session and never appear on the provider.
+    "reasoning_can_disable",
+    "thinking_effort_style",
 ];
 
 /// Validates the reserved provider's origin using the caller's final

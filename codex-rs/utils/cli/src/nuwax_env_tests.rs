@@ -1171,8 +1171,14 @@ fn thinking_off_style_rejects_malformed_json_shapes() {
         // The engine's own mechanism vocabulary, validated here so a typo
         // names the variable (2026-12-05: `none` joined `chat_template_kwargs`).
         (r#"{"m1":"   "}"#, "unknown thinking-off mechanism"),
-        (r#"{"m1":"enable_thinking"}"#, "unknown thinking-off mechanism `enable_thinking`"),
-        (r#"{"m1":"off"}"#, "expected `chat_template_kwargs` or `none`"),
+        (
+            r#"{"m1":"enable_thinking"}"#,
+            "unknown thinking-off mechanism `enable_thinking`",
+        ),
+        (
+            r#"{"m1":"off"}"#,
+            "expected `chat_template_kwargs` or `none`",
+        ),
         ("   ", "blank"),
     ] {
         let error = nuwax_env_overrides(with_style(full_group_input(), raw), None, None, &[])
@@ -1188,9 +1194,13 @@ fn thinking_off_style_rejects_malformed_json_shapes() {
 fn thinking_off_style_accepts_the_none_mechanism() {
     // `none` is the operator's statement that this deployment takes the OpenAI
     // spelling `reasoning_effort:"none"`; it is seeded verbatim, not rewritten.
-    let seeds =
-        nuwax_env_overrides(with_style(full_group_input(), r#"{"m1":"none"}"#), None, None, &[])
-            .expect("a valid map seeds");
+    let seeds = nuwax_env_overrides(
+        with_style(full_group_input(), r#"{"m1":"none"}"#),
+        None,
+        None,
+        &[],
+    )
+    .expect("a valid map seeds");
     // The seeds are (config key, value) pairs; find the provider payload and
     // read the map back rather than matching escaped JSON text.
     let (_, value) = seeds
@@ -1218,4 +1228,228 @@ fn thinking_off_style_is_ignored_with_an_explicit_cli_provider() {
     )
     .expect_err("an explicit typed provider selection cannot be attached to");
     assert!(seeds.contains("NUWAX_THINKING_OFF_STYLE"), "{seeds}");
+}
+
+// ---- NUWAX_THINKING_CONFIG (2026-12-06) --------------------------------
+
+fn with_config(mut input: NuwaxEnvInput, raw: &str) -> NuwaxEnvInput {
+    input.thinking_config = Some(raw.to_string().into());
+    input
+}
+
+#[test]
+fn thinking_config_seeds_the_temporary_provider_in_the_full_group() {
+    let seeds = nuwax_env_overrides(
+        with_config(
+            full_group_input(),
+            r#"{"default_effort":"none","reasoning_effort_levels":["low","high"],
+                "thinking_off":{"m1":"chat_template_kwargs"}}"#,
+        ),
+        None,
+        None,
+        &[],
+    )
+    .expect("a valid object seeds");
+    let table = seed_provider_table(&seeds);
+    assert_eq!(
+        table.get("reasoning_effort_levels"),
+        Some(&Value::Array(vec![
+            Value::String("low".into()),
+            Value::String("high".into())
+        ]))
+    );
+    assert_eq!(
+        table.get("thinking_off"),
+        Some(&toml::Value::try_from(serde_json::json!({"m1": "chat_template_kwargs"})).unwrap())
+    );
+    // Intent fields ride the session, never the provider.
+    assert!(table.get("default_effort").is_none());
+    assert!(table.get("force_off").is_none());
+}
+
+#[test]
+fn thinking_config_attaches_to_an_explicit_c_provider_selection() {
+    // A config.toml-defined custom provider, selected with -c. The env group
+    // itself is not set: the object describes that provider.
+    let existing: Vec<(String, Value)> = vec![
+        ("model_provider".to_string(), Value::String("my-gw".into())),
+        (
+            "model_providers.my-gw".to_string(),
+            toml::from_str::<toml::Table>(
+                "name = \"g\"\nbase_url = \"https://gw.example/anthropic\"\nwire_api = \"anthropic\"\n",
+            )
+            .unwrap()
+            .into(),
+        ),
+    ];
+    let seeds = nuwax_env_overrides(
+        with_config(
+            NuwaxEnvInput::default(),
+            r#"{"default_effort":"high","thinking_effort_style":"adaptive"}"#,
+        ),
+        None,
+        None,
+        &existing,
+    )
+    .expect("attaches");
+    assert_eq!(
+        seeds,
+        vec![(
+            "model_providers.my-gw.thinking_effort_style".to_string(),
+            Value::String("adaptive".into())
+        )]
+    );
+}
+
+#[test]
+fn thinking_config_without_a_selected_provider_fails_fast() {
+    let error = nuwax_env_overrides(
+        with_config(
+            NuwaxEnvInput::default(),
+            r#"{"reasoning_effort_levels":["low"]}"#,
+        ),
+        None,
+        None,
+        &[],
+    )
+    .expect_err("no provider to attach to");
+    assert!(
+        error.contains("NUWAX_THINKING_CONFIG") && error.contains("model_provider"),
+        "{error}"
+    );
+    // Intent-only objects need no provider.
+    nuwax_env_overrides(
+        with_config(NuwaxEnvInput::default(), r#"{"default_effort":"none"}"#),
+        None,
+        None,
+        &[],
+    )
+    .expect("intent fields ride the session");
+}
+
+#[test]
+fn thinking_config_refuses_built_in_providers_by_name() {
+    let error = nuwax_env_overrides(
+        with_config(
+            NuwaxEnvInput::default(),
+            r#"{"reasoning_effort_levels":["low"]}"#,
+        ),
+        None,
+        None,
+        &[("model_provider".to_string(), Value::String("openai".into()))],
+    )
+    .expect_err("built-in providers drop the fields");
+    assert!(
+        error.contains("NUWAX_THINKING_CONFIG") && error.contains("`openai`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn thinking_config_malformed_json_names_the_variable_and_path() {
+    let error = nuwax_env_overrides(
+        with_config(full_group_input(), r#"{"thinking_off":{"m":"off"}}"#),
+        None,
+        None,
+        &[],
+    )
+    .expect_err("bad mechanism");
+    assert!(
+        error.contains("NUWAX_THINKING_CONFIG.thinking_off[\"m\"]") && error.contains("expected"),
+        "{error}"
+    );
+}
+
+#[test]
+fn thinking_config_and_the_single_purpose_variables_merge_per_field() {
+    // Same tier list in both spellings: one setting, seeded once.
+    let mut input = with_config(
+        full_group_input(),
+        r#"{"reasoning_effort_levels":["low","high"]}"#,
+    );
+    input.reasoning_effort_levels = Some("low,high".into());
+    let seeds = nuwax_env_overrides(input, None, None, &[]).expect("idempotent");
+    let table = seed_provider_table(&seeds);
+    assert_eq!(
+        table
+            .get("reasoning_effort_levels")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
+
+    // Different lists: both sources named.
+    let mut input = with_config(full_group_input(), r#"{"reasoning_effort_levels":["low"]}"#);
+    input.reasoning_effort_levels = Some("low,high".into());
+    let error = nuwax_env_overrides(input, None, None, &[]).expect_err("conflict");
+    assert!(
+        error.contains("NUWAX_REASONING_EFFORT_LEVELS")
+            && error.contains("NUWAX_THINKING_CONFIG.reasoning_effort_levels"),
+        "{error}"
+    );
+
+    // Different off maps: both named, old name included.
+    let mut input = with_config(full_group_input(), r#"{"thinking_off":{"m1":"none"}}"#);
+    input.thinking_off_style = Some(r#"{"m1":"chat_template_kwargs"}"#.into());
+    let error = nuwax_env_overrides(input, None, None, &[]).expect_err("conflict");
+    assert!(
+        error.contains("NUWAX_THINKING_OFF_STYLE")
+            && error.contains("NUWAX_THINKING_CONFIG.thinking_off"),
+        "{error}"
+    );
+
+    // Only the variable names the field: the variable still seeds it.
+    let mut input = full_group_input();
+    input.reasoning_effort_levels = Some("low".into());
+    let seeds = nuwax_env_overrides(
+        with_config(input, r#"{"default_effort":"low"}"#),
+        None,
+        None,
+        &[],
+    )
+    .expect("variable-only field");
+    assert!(
+        seed_provider_table(&seeds)
+            .get("reasoning_effort_levels")
+            .is_some()
+    );
+}
+
+#[test]
+fn thinking_config_cross_field_rules_apply_through_the_cli() {
+    let error = nuwax_env_overrides(
+        with_config(
+            full_group_input(),
+            r#"{"force_off":true,"default_effort":"high"}"#,
+        ),
+        None,
+        None,
+        &[],
+    )
+    .expect_err("conflict");
+    assert!(
+        error.contains(".default_effort") && error.contains("force_off"),
+        "{error}"
+    );
+}
+
+#[test]
+fn thinking_config_provider_fields_on_the_wrong_wire_are_refused_at_startup() {
+    // The temporary provider's wire is `chat` here; an Anthropic-only style
+    // is caught by the provider-layer validation once the config is loaded —
+    // and by the cross-check right here, naming the variable.
+    let error = nuwax_env_overrides(
+        with_config(
+            full_group_input(),
+            r#"{"thinking_effort_style":"adaptive"}"#,
+        ),
+        None,
+        None,
+        &[],
+    )
+    .expect_err("style on the chat wire");
+    assert!(
+        error.contains("NUWAX_THINKING_CONFIG") && error.contains("anthropic wire only"),
+        "{error}"
+    );
 }
