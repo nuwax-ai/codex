@@ -780,8 +780,6 @@ fn merge_thinking_sources(
                 from_json.join(",")
             ));
         }
-    } else if levels.is_none() {
-        // Only the JSON names tiers; the seeding below takes them from there.
     }
     if let (Some(from_var), Some(from_json)) = (&off_style, &config.thinking_off) {
         let json: std::collections::BTreeMap<String, String> = from_var.iter().cloned().collect();
@@ -848,6 +846,27 @@ fn thinking_config_seeds(
              rebuilds built-in providers from their own definition and would drop the fields. \
              Declare a custom provider and select it with `-c model_provider=<id>`"
         ));
+    }
+    // The provider's wire and bridge are known when it was declared with `-c`
+    // (a config.toml provider is validated at load, naming the field). Run the
+    // provider-layer rule here too so a wire mismatch names the variable.
+    if let Some((_, declared)) = existing
+        .iter()
+        .rev()
+        .find(|(key, _)| key == &format!("model_providers.{provider}"))
+        && let Some(table) = declared.as_table()
+        && table.get("wire_api").is_some()
+    {
+        let mut probe = table.clone();
+        for (field, value) in config.provider_overrides() {
+            let value =
+                toml::Value::try_from(value).map_err(|error| format!("{name}.{field}: {error}"))?;
+            probe.insert(field.into(), value);
+        }
+        let probe: codex_model_provider_info::ModelProviderInfo = probe
+            .try_into()
+            .map_err(|error: toml::de::Error| format!("{name}: {error}"))?;
+        config.validate_against(&probe)?;
     }
     let has = |field: &str| {
         existing

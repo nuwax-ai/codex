@@ -87,12 +87,7 @@ impl CliConfigOverrides {
         apply_env_effort_override(
             &mut overrides,
             resolve_seed_alias(NUWAX_MODEL_REASONING_EFFORT_ENV, MODEL_REASONING_EFFORT_ENV)?,
-            codex_model_provider_info::parse_thinking_config(
-                std::env::var(codex_model_provider_info::THINKING_CONFIG_ENV)
-                    .unwrap_or_default()
-                    .as_str(),
-            )
-            .ok(),
+            read_thinking_config_intent()?,
         )?;
         apply_env_context_seeds(
             &mut overrides,
@@ -492,6 +487,26 @@ fn apply_env_effort_override(
     }
     overrides.push(("model_reasoning_effort".into(), Value::String(canonical)));
     Ok(())
+}
+
+/// The JSON object's intent fields for the effort seed. Read from the process
+/// environment here because this layer has no access to the group's input; the
+/// group layer (`nuwax_env`) validates the same value again, so a non-Unicode
+/// or malformed value fails there naming the variable — and here too, rather
+/// than being silently treated as unset.
+fn read_thinking_config_intent() -> Result<Option<codex_model_provider_info::ThinkingConfig>, String>
+{
+    let name = codex_model_provider_info::THINKING_CONFIG_ENV;
+    let Some(raw) = std::env::var_os(name) else {
+        return Ok(None);
+    };
+    let raw = raw
+        .into_string()
+        .map_err(|_| format!("Invalid {name}: expected Unicode text"))?;
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    codex_model_provider_info::parse_thinking_config(&raw).map(Some)
 }
 
 /// Merges the single-purpose effort variable with the JSON object's intent

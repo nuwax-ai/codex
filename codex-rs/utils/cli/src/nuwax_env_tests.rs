@@ -1453,3 +1453,35 @@ fn thinking_config_provider_fields_on_the_wrong_wire_are_refused_at_startup() {
         "{error}"
     );
 }
+
+#[test]
+fn thinking_config_on_the_attach_path_names_the_variable_for_a_wire_mismatch() {
+    // A config.toml-shaped Chat provider selected with -c; the JSON carries an
+    // Anthropic-only style. The provider-layer rule runs here and the error
+    // names the variable, not just the field.
+    let existing: Vec<(String, Value)> = vec![
+        ("model_provider".to_string(), Value::String("my-gw".into())),
+        (
+            "model_providers.my-gw".to_string(),
+            toml::from_str::<toml::Table>(
+                "name = \"g\"\nbase_url = \"https://gw.example/v1\"\nwire_api = \"chat\"\n",
+            )
+            .unwrap()
+            .into(),
+        ),
+    ];
+    let error = nuwax_env_overrides(
+        with_config(
+            NuwaxEnvInput::default(),
+            r#"{"thinking_effort_style":"adaptive"}"#,
+        ),
+        None,
+        None,
+        &existing,
+    )
+    .expect_err("wrong wire");
+    assert!(
+        error.contains("NUWAX_THINKING_CONFIG") && error.contains("anthropic wire only"),
+        "{error}"
+    );
+}
