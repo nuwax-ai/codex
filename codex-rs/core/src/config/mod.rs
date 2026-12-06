@@ -1918,6 +1918,7 @@ impl Config {
             model_catalog: self.model_catalog.clone(),
             user_overlay: self.user_overlay.clone(),
             model_provider_id: Some(self.model_provider_id.clone()),
+            model_provider_effort_levels: self.model_provider.reasoning_effort_levels.clone(),
         }
     }
 

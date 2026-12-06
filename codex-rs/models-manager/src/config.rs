@@ -28,4 +28,10 @@ pub struct ModelsManagerConfig {
     /// along here; matching on the catalog's vendor id would bind the switch to
     /// an id the operator never writes.
     pub model_provider_id: Option<String>,
+    /// Fork (2026-12-06): the active provider's declared tier list
+    /// (`model_providers.<id>.reasoning_effort_levels`). A model with no tiers of
+    /// its own — a gateway model, which no catalog lists — advertises these, so
+    /// a host can offer them to the user. A cataloged model keeps its own list:
+    /// the provider list gates the wire, it does not replace the catalog's.
+    pub model_provider_effort_levels: Option<Vec<String>>,
 }

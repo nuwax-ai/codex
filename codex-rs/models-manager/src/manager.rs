@@ -332,6 +332,11 @@ pub struct OpenAiModelsManager {
     /// list surface (`/model` presets, `model/list`) serves exactly these
     /// slugs, replacing the bundled OpenAI seed and any fetched catalog.
     declared_models: Option<Vec<String>>,
+    /// Fork (2026-12-06): the provider's declared tier list
+    /// (`model_providers.<id>.reasoning_effort_levels`). A declared model no
+    /// catalog lists advertises these in `model/list`, so a host can offer them;
+    /// the request-time gate reads the same list. `None` leaves the entry alone.
+    declared_effort_levels: Option<Vec<String>>,
     /// Materialized Declared catalog, built once from `declared_models`:
     /// each slug costs a vendor resolve plus a full ModelInfo build
     /// (including a ~20KB instruction-template render), and models_for_entry
@@ -405,6 +410,7 @@ impl OpenAiModelsManager {
             catalog_source: CatalogSource::Default,
             auth_manager,
             declared_models: None,
+            declared_effort_levels: None,
             declared_catalog: std::sync::OnceLock::new(),
         }
     }
@@ -420,6 +426,12 @@ impl OpenAiModelsManager {
     /// Fork: pin the provider's user-declared model list. The declaration
     /// replaces every other source — the bundled seed, a cached snapshot, and
     /// a fetched catalog — because the user curated the list explicitly.
+    /// Fork (2026-12-06): tiers a declared model advertises when no catalog lists it.
+    pub fn with_declared_effort_levels(mut self, levels: Vec<String>) -> Self {
+        self.declared_effort_levels = Some(levels);
+        self
+    }
+
     pub fn with_declared_models(mut self, models: Vec<String>) -> Self {
         self.declared_models = Some(models);
         self
@@ -483,6 +495,7 @@ impl ModelsManager for OpenAiModelsManager {
             manager = manager.with_provider_catalog();
         }
         manager.declared_models = self.declared_models.clone();
+        manager.declared_effort_levels = self.declared_effort_levels.clone();
         manager.api_key_model_discovery_enabled = Arc::clone(&self.api_key_model_discovery_enabled);
         let manager: SharedModelsManager = Arc::new(manager);
         managers.insert(originator, Arc::clone(&manager));
@@ -619,7 +632,14 @@ impl OpenAiModelsManager {
                     .map(|slugs| {
                         slugs
                             .iter()
-                            .map(|slug| declared_catalog_model(slug))
+                            .map(|slug| {
+                                let mut model = declared_catalog_model(slug);
+                                apply_declared_effort_levels(
+                                    &mut model,
+                                    self.declared_effort_levels.as_deref(),
+                                );
+                                model
+                            })
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default()
@@ -1113,6 +1133,7 @@ fn construct_model_info(
     // through. Applying them inside each constructor left catalog hits with the
     // catalog's own value, so `[defaults]` silently did nothing there.
     apply_user_overlay(&mut metadata, config);
+    apply_provider_effort_levels(&mut metadata, config);
     // 仅对 fallback 模板（不在 catalog 里的模型）追加「分块写大文件」指引：
     // 官方 catalog 模型自带提示词，不该被这段额外约束影响。是否追加取决于
     // 输出上限——上限大的模型一次就能写完，加了只是白占上下文。
@@ -1154,6 +1175,35 @@ fn apply_user_overlay(metadata: &mut ModelInfo, config: &ModelsManagerConfig) {
     }
     // Apply the same model override to the tiers shown in the UI.
     apply_overlay_efforts(metadata, overlay);
+}
+
+/// Fork (2026-12-06): a model with no tiers of its own advertises the active
+/// provider's declared list. The list is the wire's gate (the bridge refuses a
+/// tier it does not name); without this the host's effort option is empty for
+/// every gateway model and the user cannot pick a tier at all. A model that
+/// already has tiers keeps them — the catalog's list is the model's, and the
+/// provider list only narrows what may pass.
+fn apply_provider_effort_levels(metadata: &mut ModelInfo, config: &ModelsManagerConfig) {
+    if !metadata.supported_reasoning_levels.is_empty() {
+        return;
+    }
+    let Some(levels) = config.model_provider_effort_levels.as_ref() else {
+        return;
+    };
+    metadata.supported_reasoning_levels = levels
+        .iter()
+        .filter_map(|word| {
+            word.parse::<codex_protocol::openai_models::ReasoningEffort>()
+                .ok()
+                .map(|effort| {
+                    let description = effort.to_string();
+                    codex_protocol::openai_models::ReasoningEffortPreset {
+                        effort,
+                        description,
+                    }
+                })
+        })
+        .collect();
 }
 
 /// Narrows `supported_reasoning_levels` to a `[effort.<slug>]` document.
@@ -1209,6 +1259,32 @@ fn overlay_skills_usage_value(
 /// slug stands in as its own display name and `model_info_from_slug` warns
 /// about the placeholder window. `construct_model_info` re-resolves per slug
 /// on selection for anything not found here.
+/// Fork (2026-12-06): a declared model with no tiers of its own advertises the
+/// provider's declared list (see `apply_provider_effort_levels`).
+fn apply_declared_effort_levels(catalog: &mut CatalogModel, levels: Option<&[String]>) {
+    let Some(levels) = levels else {
+        return;
+    };
+    let model = Arc::make_mut(&mut catalog.model);
+    if !model.supported_reasoning_levels.is_empty() {
+        return;
+    }
+    model.supported_reasoning_levels = levels
+        .iter()
+        .filter_map(|word| {
+            word.parse::<codex_protocol::openai_models::ReasoningEffort>()
+                .ok()
+                .map(|effort| {
+                    let description = effort.to_string();
+                    codex_protocol::openai_models::ReasoningEffortPreset {
+                        effort,
+                        description,
+                    }
+                })
+        })
+        .collect();
+}
+
 fn declared_catalog_model(slug: &str) -> CatalogModel {
     let mut catalog = match crate::vendor_catalog::resolve(slug) {
         Some(entry) => crate::vendor_catalog::vendor_model_info(&entry),

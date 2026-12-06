@@ -208,6 +208,9 @@ pub(crate) struct ModelInfoOverrides {
     pub(crate) user_overlay: Option<codex_models_manager::vendor_catalog::Overlay>,
     /// The session's provider id, needed to match `[provider.<id>]`.
     pub(crate) model_provider_id: Option<String>,
+    /// Fork (2026-12-06): the active provider's declared tier list, so a
+    /// gateway model keeps advertising it when a step rebuilds the config.
+    pub(crate) model_provider_effort_levels: Option<Vec<String>>,
 }
 
 impl From<ModelsManagerConfig> for ModelInfoOverrides {
@@ -222,6 +225,7 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
             base_instructions: config.base_instructions,
             user_overlay: config.user_overlay,
             model_provider_id: config.model_provider_id,
+            model_provider_effort_levels: config.model_provider_effort_levels,
         }
     }
 }
@@ -246,6 +250,7 @@ impl ModelInfoOverrides {
             model_catalog: None,
             user_overlay: self.user_overlay.clone(),
             model_provider_id: self.model_provider_id.clone(),
+            model_provider_effort_levels: self.model_provider_effort_levels.clone(),
         }
     }
 }

@@ -583,6 +583,13 @@ impl ConfiguredModelProvider {
             Some(models) => manager.with_declared_models(models),
             None => manager,
         };
+        // Fork (2026-12-06): the declared tiers are what a declared gateway
+        // model advertises in `model/list`; the bridge gates requests by the
+        // same list, so the host's effort option and the wire agree.
+        let manager = match self.info.reasoning_effort_levels.clone() {
+            Some(levels) => manager.with_declared_effort_levels(levels),
+            None => manager,
+        };
         match &self.info.model_catalog_url {
             Some(_) => Arc::new(manager.with_provider_catalog()),
             None => Arc::new(manager),

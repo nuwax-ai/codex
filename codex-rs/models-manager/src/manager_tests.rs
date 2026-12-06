@@ -1954,3 +1954,51 @@ async fn declared_slug_selection_keeps_vendor_origin_and_window_policy() {
     assert!(matches!(escape.origin, ModelOrigin::Vendor { .. }));
     assert_eq!(escape.slug, "mimo-v2.6-flash");
 }
+
+/// Fork (2026-12-06): a gateway model (no catalog row) advertises the active
+/// provider's declared tiers, so a host can offer them; without a declared list
+/// the placeholder advertises nothing (unchanged).
+#[test]
+fn a_gateway_model_advertises_the_providers_declared_tiers() {
+    let mut config = ModelsManagerConfig::default();
+    config.model_provider_id = Some("gw".to_owned());
+    config.model_provider_effort_levels = Some(vec!["low".to_owned(), "high".to_owned()]);
+    let info = construct_model_info("gw-model-xyz", None, &config).model;
+    let tiers: Vec<String> = info
+        .supported_reasoning_levels
+        .iter()
+        .map(|preset| preset.effort.to_string())
+        .collect();
+    assert_eq!(tiers, vec!["low", "high"]);
+
+    config.model_provider_effort_levels = None;
+    let info = construct_model_info("gw-model-xyz", None, &config).model;
+    assert!(info.supported_reasoning_levels.is_empty());
+}
+
+/// Fork (2026-12-06): `model/list` builds presets straight from the catalog
+/// snapshot, so a declared gateway model must carry the provider's tiers in
+/// the materialized declared catalog too — not only on the per-request path.
+#[test]
+fn the_declared_catalog_carries_the_providers_tiers() {
+    let catalog = declared_catalog_model("gw-model-xyz");
+    let tiers = |c: &CatalogModel| {
+        c.model
+            .supported_reasoning_levels
+            .iter()
+            .map(|preset| preset.effort.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        tiers(&catalog).is_empty(),
+        "no declaration: nothing advertised"
+    );
+    let mut with = catalog.clone();
+    apply_declared_effort_levels(&mut with, Some(&["low".to_owned(), "high".to_owned()]));
+    assert_eq!(tiers(&with), vec!["low", "high"]);
+    // A model that already carries tiers (a catalog row, or anything else
+    // that set them) keeps its own list.
+    let mut listed = with.clone();
+    apply_declared_effort_levels(&mut listed, Some(&["low".to_owned(), "max".to_owned()]));
+    assert_eq!(tiers(&listed), vec!["low", "high"]);
+}
