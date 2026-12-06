@@ -56,6 +56,7 @@ fn provider() -> Provider {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
     }
 }
 

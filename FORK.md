@@ -711,7 +711,19 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   声明（`thinking_off` / `NUWAX_THINKING_OFF_STYLE`）。各网关的实测记录见
   `my-docs/reasoning-control-env-plan-2026-12-04.md` §7，只作文档，不入代码。这与 opencode
   一致：它对 `openai-compatible` 自定义模型不生成 Off 变体、不发任何 reasoning 字段，方言
-  只挂在厂商专属 provider 上。- **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
+  只挂在厂商专属 provider 上。- **Anthropic 线正档位的写法（2026-12-06）**：Messages 网关对"正档位"接受所有写法却只执行一种——
+  真机对照：GLM-5.3 只认 `output_config.effort` 单发；MiMo Token Plan、MiniMax M3/M3.1-Flash 只认
+  它与 `thinking: {"type":"adaptive"}` 并发；Kimi k3 四种写法都无效果（网关侧行为，文档记录）。
+  rig 从目录行的 `compat.adaptive_thinking` 决定形状，而网关自有模型 id 没有目录行，默认
+  "一无所知"= 单发——于是用户选 `high`，我们发出去、网关 200、却没按它执行，**静默失效**。
+  处置与 `thinking_off` 同一模式：`model_providers.<id>.thinking_effort_style = "adaptive" |
+  "output_config"` 由用户按部署声明，引擎**不推断**（不按端点、不按模型名）；桥把它写进
+  `ModelSpec.compat.adaptive_thinking`，覆盖目录行或默认。未设保持原形状（单发）。仅
+  **anthropic wire + rig 桥**读取：配在 Chat/Responses 或 genai 上在加载期报错点名；值不在
+  词表同样加载期报错。显式 Off 不受它影响（仍是 `thinking:disabled`）。MiniMax M3.1-Flash 的
+  关闭是已知例外：网关要求 adaptive 且拒绝 `effort:none`，用户应在该 provider 上设
+  `reasoning_can_disable = false`（本地零请求拒绝）。
+- **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
   （`TurnContext::reasoning_control_emitted`，重试与工具续步合并）→ `EventMsg::ReasoningControl`
   → app-server `reasoningControl` 通知（`threadId/turnId/requested/effective/reason`）。它是
   瞬态事件（rollout 不持久化、不进助手历史），不改写会话保存的 Off 选择；TUI 本轮不渲染，

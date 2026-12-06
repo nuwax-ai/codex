@@ -9,6 +9,8 @@ mod auth_tests;
 mod cancellation_tests;
 #[path = "wire/chat_terminal_tests.rs"]
 mod chat_terminal_tests;
+#[path = "wire/effort_style_tests.rs"]
+mod effort_style_tests;
 #[path = "wire/error_tests.rs"]
 mod error_tests;
 #[path = "wire/history_tests.rs"]

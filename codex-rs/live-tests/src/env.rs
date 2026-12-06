@@ -60,6 +60,7 @@ pub fn vendor_provider(vendor: &str, base_url: &str) -> Provider {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
     }
 }
 

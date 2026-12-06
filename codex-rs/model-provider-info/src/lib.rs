@@ -386,6 +386,16 @@ pub struct ModelProviderInfo {
     /// is consulted for a `toggle` when the model has a row; otherwise the
     /// pre-existing rule stands — declared tiers mean always thinking.
     pub reasoning_can_disable: Option<bool>,
+    /// Fork (nuwax-codex, 2026-12-06): how a positive effort is spelled on
+    /// the Anthropic wire — `adaptive` (`thinking: {"type": "adaptive"}` beside
+    /// `output_config.effort`) or `output_config` (the effort alone, the
+    /// pre-existing shape). Probed: GLM-5.3 honours the effort alone; MiMo and
+    /// MiniMax honour it only beside adaptive thinking; all accept both with a
+    /// 200, so a wrong guess is silent. Operator-declared per deployment, never
+    /// inferred. Anthropic wire + rig bridge only; anywhere else is refused at
+    /// config load. Chat and Responses ignore the field's meaning because they
+    /// never read it, so it is refused there rather than accepted uselessly.
+    pub thinking_effort_style: Option<String>,
     /// Fork (nuwax-codex): the model slugs this provider serves, declared by
     /// the user. When set, `/model` lists exactly these slugs — replacing the
     /// bundled OpenAI seed that env-key providers without a catalog URL would
@@ -542,6 +552,24 @@ other non-default provider fields are not supported"
         // Fork (2026-12-04): the Chat wire's per-model off mechanism is a
         // closed vocabulary, so a typo must fail at config load instead of at
         // the first request that happens to name that model.
+        // Fork (2026-12-06): the Anthropic wire's effort spelling is a closed
+        // vocabulary too, and only one path applies it.
+        if let Some(style) = &self.thinking_effort_style {
+            codex_client::ThinkingEffortStyle::from_str(style)
+                .map_err(|error| format!("thinking_effort_style: {error}"))?;
+            if self.wire_api != WireApi::Anthropic {
+                return Err(format!(
+                    "thinking_effort_style applies to the anthropic wire only; this provider uses `{}`",
+                    self.wire_api
+                ));
+            }
+            if !matches!(self.experimental_bridge, None | Some(ChatBridge::Rig)) {
+                return Err(
+                    "thinking_effort_style is implemented by the rig bridge only; leave                      experimental_bridge unset or set it to `rig`"
+                        .to_string(),
+                );
+            }
+        }
         if let Some(mechanisms) = &self.thinking_off
             && !mechanisms.is_empty()
         {
@@ -872,6 +900,10 @@ other non-default provider fields are not supported"
             trailing_tool_result_user_turn: self.responses_trailing_tool_result_user_turn,
             reasoning_effort_levels: self.reasoning_effort_levels.clone(),
             reasoning_can_disable: self.reasoning_can_disable,
+            thinking_effort_style: self
+                .thinking_effort_style
+                .as_deref()
+                .and_then(|style| style.parse().ok()),
             // Parsed here, not at deserialization: the field is a string map so
             // `ModelProviderInfo` keeps one schema, and an unknown mechanism
             // fails provider construction (before any request) naming the
@@ -1034,6 +1066,7 @@ other non-default provider fields are not supported"
             reasoning_effort_levels: None,
             thinking_off: None,
             reasoning_can_disable: None,
+            thinking_effort_style: None,
             provider_id: None,
             include_internal_metadata: true,
         }
@@ -1088,6 +1121,7 @@ other non-default provider fields are not supported"
             reasoning_effort_levels: None,
             thinking_off: None,
             reasoning_can_disable: None,
+            thinking_effort_style: None,
             provider_id: None,
             include_internal_metadata: false,
         }
@@ -1143,6 +1177,7 @@ other non-default provider fields are not supported"
             reasoning_effort_levels: None,
             thinking_off: None,
             reasoning_can_disable: None,
+            thinking_effort_style: None,
             include_internal_metadata: false,
         }
     }
@@ -1513,6 +1548,7 @@ pub fn create_oss_provider_with_base_url(base_url: &str, wire_api: WireApi) -> M
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
         provider_id: None,
         include_internal_metadata: false,
     }

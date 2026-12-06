@@ -202,6 +202,7 @@ fn local_provider(address: std::net::SocketAddr, effort_levels: Option<Vec<Strin
         reasoning_effort_levels: effort_levels,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
     }
 }
 

@@ -58,6 +58,7 @@ pub(super) fn anthropic_provider(base_url: &str) -> ModelProviderInfo {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
     }
 }
 

@@ -217,6 +217,7 @@ fn model_provider_from_proto(
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
         stream_max_retries: provider.stream_max_retries,
         stream_idle_timeout_ms: provider.stream_idle_timeout_ms,
         websocket_connect_timeout_ms: provider.websocket_connect_timeout_ms,
@@ -283,6 +284,7 @@ fn model_provider_to_proto(
         // Fork (2026-12-04): same — no remote wire format; the remote session
         // keeps the inference the tiers imply.
         reasoning_can_disable: _,
+        thinking_effort_style: _,
         // Fork: the declared model list rides the wire; None maps to empty.
         models,
         stream_max_retries,
@@ -714,6 +716,7 @@ mod tests {
             reasoning_effort_levels: None,
             thinking_off: None,
             reasoning_can_disable: None,
+            thinking_effort_style: None,
         }
     }
 

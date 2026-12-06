@@ -88,6 +88,7 @@ fn test_provider(base_url: String) -> Provider {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
         trailing_tool_result_user_turn: None,
     }
 }

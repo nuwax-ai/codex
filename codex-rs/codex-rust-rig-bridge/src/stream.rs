@@ -295,9 +295,7 @@ fn stream_via_rig_attempt(
                 request.reasoning.as_ref().and_then(|r| r.effort.as_ref()),
                 Some(codex_protocol::openai_models::ReasoningEffort::None)
             ))
-        .then(|| {
-            crate::reasoning_effort::resolve_off_decision(api_provider, &request.model)
-        });
+        .then(|| crate::reasoning_effort::resolve_off_decision(api_provider, &request.model));
         let (mut completion_request, tool_meta) =
             crate::convert_request::responses_request_to_completion_request_with_off_decision(
                 &conversion_request,
@@ -610,6 +608,7 @@ fn stream_via_rig_attempt(
                     api_provider.anthropic_prompt_caching.unwrap_or(false),
                     &declared_levels,
                     can_disable,
+                    api_provider.thinking_effort_style,
                     idle_timeout,
                 )?;
                 anthropic_model.stream(completion_request)

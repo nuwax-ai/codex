@@ -378,6 +378,7 @@ pub(crate) fn effort_spec(
     model: &str,
     levels: &[Effort],
     can_disable: bool,
+    effort_style: Option<codex_client::ThinkingEffortStyle>,
 ) -> Option<Arc<ModelSpec>> {
     let declared = ProviderId::declare("nuwax").ok()?;
     let catalog_vendor = ProviderId::catalog(vendor)?;
@@ -399,6 +400,16 @@ pub(crate) fn effort_spec(
             default: None,
         }
     };
+    // Fork (2026-12-06): the operator's spelling for a positive effort
+    // overrides whatever row or default decided `adaptive_thinking` — the
+    // statement is about this deployment, which the catalog cannot know.
+    // Unset leaves the row's (or "nothing known"'s) shape alone.
+    if let Some(style) = effort_style {
+        spec.compat.adaptive_thinking = match style {
+            codex_client::ThinkingEffortStyle::Adaptive => true,
+            codex_client::ThinkingEffortStyle::OutputConfig => false,
+        };
+    }
     Some(Arc::new(spec.clone()))
 }
 
@@ -426,7 +437,7 @@ mod tests {
 
     fn declared(words: &[&str]) -> Arc<ModelSpec> {
         let parsed = levels(words).expect("declared tiers");
-        effort_spec("anthropic", "GLM-5.3-Flash", &parsed, false).expect("a declared vendor")
+        effort_spec("anthropic", "GLM-5.3-Flash", &parsed, false, None).expect("a declared vendor")
     }
 
     /// A gateway model rig does not list, with no tiers declared: the spec must
@@ -434,7 +445,7 @@ mod tests {
     /// gateway's own wire shape (no `thinking` sibling beside the effort).
     fn undeclared() -> Arc<ModelSpec> {
         let empty = unset().expect("an unset field is permissive");
-        effort_spec("anthropic", "GLM-5.3-Flash", &empty, false).expect("a declared vendor")
+        effort_spec("anthropic", "GLM-5.3-Flash", &empty, false, None).expect("a declared vendor")
     }
 
     #[test]
@@ -503,9 +514,10 @@ mod tests {
     #[test]
     fn the_anthropic_spec_carries_the_resolved_can_disable_axis() {
         let parsed = levels(&["low", "high", "max"]).expect("tiers");
-        let always = effort_spec("anthropic", "glm-5.3", &parsed, false).expect("spec");
+        let always = effort_spec("anthropic", "glm-5.3", &parsed, false, None).expect("spec");
         assert_eq!(always.reasoning.can_disable(), Some(false));
-        let toggle = effort_spec("anthropic", "deepseek-v4-pro", &parsed, true).expect("spec");
+        let toggle =
+            effort_spec("anthropic", "deepseek-v4-pro", &parsed, true, None).expect("spec");
         assert_eq!(toggle.reasoning.can_disable(), Some(true));
         // rig's own refusal logic then answers the off intent from that axis.
         assert!(toggle.reasoning.refusal(&Reasoning::Off).is_none());
@@ -525,7 +537,7 @@ mod tests {
     fn a_model_rig_lists_keeps_its_catalog_row() {
         // Claude Opus 4.8 is a listed Anthropic row; its adaptive thinking is
         // what makes rig pair the effort with `thinking: {"type":"adaptive"}`.
-        let listed = effort_spec("anthropic", "claude-opus-4-8", &[], false)
+        let listed = effort_spec("anthropic", "claude-opus-4-8", &[], false, None)
             .expect("a listed model still gets a bound spec");
         assert!(
             listed.compat.adaptive_thinking,
@@ -538,6 +550,38 @@ mod tests {
             facts.for_model("anthropic", "claude-opus-4-8").is_some(),
             "the bound row must still answer"
         );
+    }
+
+    /// Fork (2026-12-06): the operator's effort spelling overrides whatever the
+    /// row or "nothing known" decided, in both directions; unset keeps it.
+    #[test]
+    fn a_declared_effort_style_overrides_the_rows_adaptive_thinking() {
+        use codex_client::ThinkingEffortStyle;
+        let parsed = levels(&["low", "high"]).expect("tiers");
+        // A gateway model (no row) defaults to the effort alone.
+        let unset =
+            effort_spec("anthropic", "mimo-v2.6-flash", &parsed, false, None).expect("spec");
+        assert!(!unset.compat.adaptive_thinking);
+        // Declared adaptive: the effort travels beside `thinking: adaptive`.
+        let adaptive = effort_spec(
+            "anthropic",
+            "mimo-v2.6-flash",
+            &parsed,
+            false,
+            Some(ThinkingEffortStyle::Adaptive),
+        )
+        .expect("spec");
+        assert!(adaptive.compat.adaptive_thinking);
+        // Declared output_config wins over a row that says adaptive.
+        let alone = effort_spec(
+            "anthropic",
+            "claude-opus-4-8",
+            &[],
+            false,
+            Some(ThinkingEffortStyle::OutputConfig),
+        )
+        .expect("spec");
+        assert!(!alone.compat.adaptive_thinking);
     }
 
     /// Binding a spec must not cost the request its images: rig reads a bound
@@ -781,6 +825,7 @@ mod tests {
             reasoning_effort_levels: None,
             thinking_off: None,
             reasoning_can_disable: None,
+            thinking_effort_style: None,
         };
         // No catalog row, nothing declared: the pre-existing rule.
         assert!(!resolve_can_disable(&provider, "qwen4-35b-a3b"));
@@ -869,6 +914,7 @@ mod tests {
             reasoning_effort_levels: None,
             thinking_off: None,
             reasoning_can_disable: None,
+            thinking_effort_style: None,
         }
     }
 

@@ -54,6 +54,7 @@ fn the_configured_idle_timeout_reaches_rigs_driver() {
         false,
         &[],
         false,
+        None,
         longer,
     )
     .expect("anthropic model");

@@ -75,7 +75,21 @@ rig 0.47.2 和刷新后的目录快照。ACP `1.2.72` 已使用旧变量 `NUWAX_
   （v2 机制：`--profile <name>` 叠加 `<name>.config.toml`，旧 `[profiles.*]` 已被引擎拒绝）。
   用法：`nuwax-harness --profile qwen4` / `--profile qwen38`，Off 用 `-c model_reasoning_effort="none"`
   或 `NUWAX_MODEL_REASONING_EFFORT=none`。三条路径均经 rig wire capture 验证。
-- **待办**：发版顺序——引擎先发（含 M5a，≥0.18.86）→ ACP 锁版本联调 → 客户端 beta。
+- **M5e：Anthropic 线正档位的写法（2026-12-06）**。真机对照发现正档位**静默失效**：
+  网关对 `output_config.effort` 单发、`thinking:adaptive + output_config`、`thinking:enabled+budget`
+  都回 200 却只执行一种——GLM-5.3 只认单发（low→0 / high→359 chars）；MiMo、MiniMax 只认
+  adaptive 并发（单发时 low/high 差异在噪声内）；Kimi k3 四种写法都无效（网关侧，文档记录）。
+  rig 由目录行 `compat.adaptive_thinking` 决定形状，网关自有模型 id 无目录行 → 默认单发 →
+  用户选 `high` 发出去 200 却不执行。处置与 `thinking_off` 同一模式：
+  `model_providers.<id>.thinking_effort_style = "adaptive" | "output_config"` 用户按部署声明，
+  桥写进 `ModelSpec.compat.adaptive_thinking` 覆盖行/默认；未设保持单发；仅 anthropic + rig
+  读取，其它线/genai/未知值在加载期报错点名。显式 Off 不受影响（仍 `thinking:disabled`）。
+  真机：MiMo/MiniMax low/high 都按声明发出 adaptive + output_config；GLM 声明 output_config
+  保持有效；Chat 线配 style → 加载期拒绝；本机 `mimo`/`minimax` 两个 Messages provider 已声明。
+  MiniMax M3.1-Flash 关闭是已知例外：网关要求 adaptive 且拒绝 `effort:none`（`allowed: low,
+  medium, high, xhigh, max`），用 `reasoning_can_disable=false` 本地拒绝。
+  wire 测试 5 条（`effort_style_tests.rs`，最终 body）。
+- **待办**：发版顺序——引擎先发（含 M5a + M5e，≥0.18.86）→ ACP 锁版本联调 → 客户端 beta。
   MiniMax M3.1-Flash anthropic 的关闭需 `thinking:adaptive + output_config.effort` 组合，
   留 M6（rig minimax 方言）。
   联调验收：Qwen4 不配/配 `THINKING_OFF_STYLE` 两种路径的真机抓包；GLM 已知路线零请求拒绝；

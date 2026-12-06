@@ -427,6 +427,7 @@ fn rig_facts(
     model_name: &str,
     declared: &[rig_core::completion::Effort],
     can_disable: bool,
+    effort_style: Option<codex_client::ThinkingEffortStyle>,
 ) -> rig_core::catalog::ModelFacts {
     let vendor = match protocol {
         RigProtocol::Anthropic => rig_core::providers::anthropic::PROVIDER_NAME,
@@ -436,7 +437,7 @@ fn rig_facts(
     };
     // A refused vendor name leaves the wire unbound rather than panicking; a
     // literal vendor name cannot be refused.
-    crate::reasoning_effort::effort_spec(vendor, model_name, declared, can_disable)
+    crate::reasoning_effort::effort_spec(vendor, model_name, declared, can_disable, effort_style)
         .map(rig_core::catalog::ModelFacts::new)
         .unwrap_or_default()
 }
@@ -449,6 +450,7 @@ pub(crate) fn build_anthropic_model(
     prompt_caching: bool,
     declared_levels: &[rig_core::completion::Effort],
     can_disable: bool,
+    effort_style: Option<codex_client::ThinkingEffortStyle>,
     stream_idle_timeout: Duration,
 ) -> Result<RigAnthropicModel, codex_api::ApiError> {
     let (api_key, wire_auth) =
@@ -472,6 +474,7 @@ pub(crate) fn build_anthropic_model(
         model_name,
         declared_levels,
         can_disable,
+        effort_style,
     );
     let wire = rig_core::providers::anthropic::wire::Messages {
         provider: config,

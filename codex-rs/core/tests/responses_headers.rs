@@ -110,6 +110,7 @@ async fn responses_stream_includes_subagent_header_on_review() {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
     };
 
     let codex_home = TempDir::new().expect("failed to create TempDir");
@@ -272,6 +273,7 @@ async fn responses_stream_includes_subagent_header_on_other() {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
     };
 
     let codex_home = TempDir::new().expect("failed to create TempDir");
@@ -415,6 +417,7 @@ async fn responses_respects_model_info_overrides_from_config() {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
     };
 
     let codex_home = TempDir::new().expect("failed to create TempDir");

@@ -16,6 +16,7 @@ fn runtime_internal_metadata_opt_in_is_not_serialized_or_configurable() {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
         provider_id: None,
         include_internal_metadata: true,
         ..Default::default()
@@ -130,6 +131,7 @@ base_url = "http://localhost:11434/v1"
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -183,6 +185,7 @@ query_params = { api-version = "2025-04-01-preview" }
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -240,6 +243,7 @@ supports_standalone_web_search = true
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -493,6 +497,7 @@ fn test_create_amazon_bedrock_provider() {
             reasoning_effort_levels: None,
             thinking_off: None,
             reasoning_can_disable: None,
+            thinking_effort_style: None,
             provider_id: None,
             include_internal_metadata: false,
         }
@@ -1520,6 +1525,57 @@ fn thinking_off_mechanisms_are_parsed_by_model_and_unknown_ones_are_refused() {
 }
 
 #[test]
+fn thinking_effort_style_is_parsed_and_gated_to_the_anthropic_rig_wire() {
+    // Fork (2026-12-06): the Messages wire's effort spelling is a closed
+    // vocabulary, declared per deployment and read by one path only.
+    let mut info = ModelProviderInfo {
+        wire_api: WireApi::Anthropic,
+        thinking_effort_style: Some("adaptive".to_owned()),
+        ..ModelProviderInfo::create_openai_provider(Some("https://example.test".to_owned()))
+    };
+    let provider = info
+        .clone()
+        .to_api_provider(/*auth_mode*/ None)
+        .expect("adaptive on the anthropic wire resolves");
+    assert_eq!(
+        provider.thinking_effort_style,
+        Some(codex_client::ThinkingEffortStyle::Adaptive)
+    );
+
+    info.thinking_effort_style = Some("output_config".to_owned());
+    assert_eq!(
+        info.to_api_provider(None)
+            .expect("output_config resolves")
+            .thinking_effort_style,
+        Some(codex_client::ThinkingEffortStyle::OutputConfig)
+    );
+
+    // Unknown value: refused at load, naming the field.
+    info.thinking_effort_style = Some("budget".to_owned());
+    let error = info.validate().expect_err("an unknown style must not pass");
+    assert!(
+        error.contains("thinking_effort_style") && error.contains("`adaptive` or `output_config`"),
+        "{error}"
+    );
+
+    // The Chat wire never reads it: refused rather than accepted uselessly.
+    info.thinking_effort_style = Some("adaptive".to_owned());
+    info.wire_api = WireApi::Chat;
+    let error = info
+        .validate()
+        .expect_err("the chat wire does not read the style");
+    assert!(error.contains("anthropic wire only"), "{error}");
+
+    // So is the genai bridge on the anthropic wire.
+    info.wire_api = WireApi::Anthropic;
+    info.experimental_bridge = Some(ChatBridge::Genai);
+    let error = info
+        .validate()
+        .expect_err("genai does not implement the style");
+    assert!(error.contains("rig bridge only"), "{error}");
+}
+
+#[test]
 fn validate_refuses_an_unknown_thinking_off_mechanism_at_load() {
     // Fork (2026-12-04): config load validates the closed vocabulary, so a
     // typo names the model and the field before any request is built.
@@ -1623,6 +1679,7 @@ fn reasoning_can_disable_and_thinking_off_must_agree() {
 
     let provider = ModelProviderInfo {
         reasoning_can_disable: Some(true),
+        thinking_effort_style: None,
         ..info.clone()
     }
     .to_api_provider(/*auth_mode*/ None)

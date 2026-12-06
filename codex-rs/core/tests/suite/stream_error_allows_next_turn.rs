@@ -102,6 +102,7 @@ async fn continue_after_stream_error() {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
     };
 
     let TestCodex { codex, .. } = test_codex()

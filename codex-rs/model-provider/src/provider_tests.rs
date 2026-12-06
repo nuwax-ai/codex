@@ -95,6 +95,7 @@ fn provider_for(base_url: String) -> ModelProviderInfo {
         reasoning_effort_levels: None,
         thinking_off: None,
         reasoning_can_disable: None,
+        thinking_effort_style: None,
         provider_id: None,
         include_internal_metadata: false,
     }

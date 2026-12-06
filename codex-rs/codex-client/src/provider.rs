@@ -84,6 +84,60 @@ impl std::str::FromStr for ThinkingOff {
     }
 }
 
+/// How a provider's model spells a positive reasoning effort on the
+/// Anthropic (Messages) wire.
+///
+/// Fork (nuwax-codex, 2026-12-06): the Messages gateways disagree on which
+/// shape carries an effort, and they accept all of them with a 200 while
+/// applying only one — probed 2026-12-05: GLM-5.3 honours
+/// `output_config.effort` alone, MiMo and MiniMax only honour it beside
+/// `thinking: {"type": "adaptive"}`, and none of them documents it. rig
+/// answers from a catalog row's `compat.adaptive_thinking`, which a gateway's
+/// own model id does not have; so, as with [`ThinkingOff`], the operator
+/// states the spelling for this deployment and the engine infers nothing
+/// from endpoints or model names. Unset keeps the pre-existing shape
+/// (`output_config.effort` alone).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThinkingEffortStyle {
+    /// `thinking: {"type": "adaptive"}` beside `output_config.effort` —
+    /// MiMo Token Plan and MiniMax (M3 / M3.1-Flash) Messages endpoints.
+    Adaptive,
+    /// `output_config.effort` alone — GLM-5.3-Flash on the Coding Plan, and
+    /// the shape every undeclared gateway got before this field existed.
+    OutputConfig,
+}
+
+impl ThinkingEffortStyle {
+    /// The config value, as
+    /// `model_providers.<id>.thinking_effort_style = "<value>"` spells it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Adaptive => "adaptive",
+            Self::OutputConfig => "output_config",
+        }
+    }
+}
+
+impl std::str::FromStr for ThinkingEffortStyle {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "adaptive" => Ok(Self::Adaptive),
+            "output_config" => Ok(Self::OutputConfig),
+            other => Err(format!(
+                "unknown thinking-effort style `{other}`; expected `adaptive` or `output_config`"
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for ThinkingEffortStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 impl std::fmt::Display for ThinkingOff {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
@@ -134,6 +188,10 @@ pub struct Provider {
     /// with declared tiers always thinks. See
     /// `ModelProviderInfo::reasoning_can_disable`.
     pub reasoning_can_disable: Option<bool>,
+    /// How a positive effort is spelled on the Anthropic wire (fork
+    /// extension, 2026-12-06). Unset: `output_config.effort` alone. See
+    /// `ThinkingEffortStyle` and `ModelProviderInfo::thinking_effort_style`.
+    pub thinking_effort_style: Option<ThinkingEffortStyle>,
 }
 
 impl Provider {
