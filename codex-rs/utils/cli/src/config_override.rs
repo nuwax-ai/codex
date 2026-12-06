@@ -467,6 +467,13 @@ fn apply_env_effort_override(
     let Some(text) = text else {
         return Ok(());
     };
+    // Fork (2026-12-06): `force_off` is a lock the engine holds for the whole
+    // run, not merely a startup effort — a later `/model` or collaboration-mode
+    // change must not turn thinking back on. Seed both: the effort (so the
+    // first turn is off) and the lock (so every later turn stays off).
+    if matches!(&thinking_config, Some(config) if config.force_off) {
+        overrides.push(("model_reasoning_force_off".to_owned(), Value::Boolean(true)));
+    }
     let canonical = text.to_ascii_lowercase();
     const VALID: [&str; 9] = [
         "none",

@@ -457,6 +457,14 @@ pub struct ConfigToml {
     pub show_raw_agent_reasoning: Option<bool>,
 
     pub model_reasoning_effort: Option<ReasoningEffort>,
+    /// Fork (nuwax-codex, 2026-12-06): lock reasoning off for the whole run
+    /// (`NUWAX_THINKING_CONFIG.force_off`). Seeded by the CLI; every turn's
+    /// effort resolves to off while it is set, whatever a later settings change
+    /// asks for. Not a user-facing config.toml key — set it through the JSON —
+    /// so it stays out of the published schema.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub model_reasoning_force_off: bool,
     pub plan_mode_reasoning_effort: Option<ReasoningEffort>,
     pub model_reasoning_summary: Option<ReasoningSummary>,
     /// Optional verbosity control for GPT-5 models (Responses API `text.verbosity`).

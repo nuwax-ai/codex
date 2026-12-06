@@ -751,3 +751,57 @@ fn sparse_overlay_preserves_unvisited_base_aliases() {
         ),
     );
 }
+
+/// Fork (2026-12-06): a provider's `thinking_off` map is one declaration. A
+/// higher layer that names it replaces the whole map — an empty one clears it —
+/// instead of merging per model, so a model entry a layer removed cannot be
+/// filled back in from below.
+#[test]
+fn a_higher_layer_thinking_off_map_replaces_the_whole_map() {
+    let mut base: TomlValue = toml::from_str(
+        r#"[model_providers.p]
+thinking_off = {"m1"="chat_template_kwargs", "m2"="none"}
+"#,
+    )
+    .expect("lower");
+    let clear: TomlValue = toml::from_str(
+        r#"[model_providers.p]
+thinking_off = {}
+"#,
+    )
+    .expect("upper");
+    merge_toml_values(&mut base, &clear);
+    let table = base
+        .get("model_providers")
+        .and_then(|v| v.get("p"))
+        .and_then(|v| v.get("thinking_off"))
+        .and_then(TomlValue::as_table)
+        .expect("the map is present");
+    assert!(
+        table.is_empty(),
+        "the higher layer's empty map clears the lower one: {table:?}"
+    );
+
+    // A non-empty higher map replaces too — it does not gain the lower layer's models.
+    let mut base: TomlValue = toml::from_str(
+        r#"[model_providers.p]
+thinking_off = {"m1"="chat_template_kwargs", "m2"="none"}
+"#,
+    )
+    .expect("lower");
+    let replace: TomlValue = toml::from_str(
+        r#"[model_providers.p]
+thinking_off = {"m3"="none"}
+"#,
+    )
+    .expect("upper");
+    merge_toml_values(&mut base, &replace);
+    let table = base
+        .get("model_providers")
+        .and_then(|v| v.get("p"))
+        .and_then(|v| v.get("thinking_off"))
+        .and_then(TomlValue::as_table)
+        .expect("the map is present");
+    assert_eq!(table.len(), 1, "{table:?}");
+    assert!(table.contains_key("m3"));
+}

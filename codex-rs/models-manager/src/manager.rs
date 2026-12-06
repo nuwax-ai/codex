@@ -21,6 +21,8 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ModelVisibility;
 use codex_protocol::openai_models::ModelsResponse;
+use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::openai_models::ReasoningEffortPreset;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -1177,33 +1179,16 @@ fn apply_user_overlay(metadata: &mut ModelInfo, config: &ModelsManagerConfig) {
     apply_overlay_efforts(metadata, overlay);
 }
 
-/// Fork (2026-12-06): a model with no tiers of its own advertises the active
-/// provider's declared list. The list is the wire's gate (the bridge refuses a
-/// tier it does not name); without this the host's effort option is empty for
-/// every gateway model and the user cannot pick a tier at all. A model that
-/// already has tiers keeps them — the catalog's list is the model's, and the
-/// provider list only narrows what may pass.
+/// Fork (2026-12-06): the request-time twin of [`apply_declared_effort_levels`] —
+/// the same rule, so a session's metadata and `model/list` cannot disagree.
 fn apply_provider_effort_levels(metadata: &mut ModelInfo, config: &ModelsManagerConfig) {
-    if !metadata.supported_reasoning_levels.is_empty() {
-        return;
-    }
     let Some(levels) = config.model_provider_effort_levels.as_ref() else {
         return;
     };
-    metadata.supported_reasoning_levels = levels
-        .iter()
-        .filter_map(|word| {
-            word.parse::<codex_protocol::openai_models::ReasoningEffort>()
-                .ok()
-                .map(|effort| {
-                    let description = effort.to_string();
-                    codex_protocol::openai_models::ReasoningEffortPreset {
-                        effort,
-                        description,
-                    }
-                })
-        })
-        .collect();
+    metadata.supported_reasoning_levels = effective_tiers(
+        std::mem::take(&mut metadata.supported_reasoning_levels),
+        levels,
+    );
 }
 
 /// Narrows `supported_reasoning_levels` to a `[effort.<slug>]` document.
@@ -1259,30 +1244,58 @@ fn overlay_skills_usage_value(
 /// slug stands in as its own display name and `model_info_from_slug` warns
 /// about the placeholder window. `construct_model_info` re-resolves per slug
 /// on selection for anything not found here.
-/// Fork (2026-12-06): a declared model with no tiers of its own advertises the
-/// provider's declared list (see `apply_provider_effort_levels`).
+/// Fork (2026-12-06): the tiers a deployment advertises for `metadata`, given the
+/// active provider's declared list. One rule for every path (request-time
+/// `get_model_info` and `model/list`):
+///
+/// * No declared list: the model's own tiers stand (a catalog row's, or none).
+/// * Declared list, model has no tiers of its own (a gateway model): the declared
+///   list is advertised — it is the gate the bridge enforces.
+/// * Declared list, model has tiers: the **intersection** — the declared list
+///   narrows a wider catalog list, because the bridge refuses a tier the
+///   deployment did not name; the catalog's descriptions are kept for the
+///   survivors. (2026-12-06 review: the list used to stand as-is here, so a
+///   host offered `high` on a deployment that only declared `low`.)
+///
+/// A declared tier the model does not have is never invented: a model with its
+/// own tiers keeps only the ones it actually has.
 fn apply_declared_effort_levels(catalog: &mut CatalogModel, levels: Option<&[String]>) {
     let Some(levels) = levels else {
         return;
     };
     let model = Arc::make_mut(&mut catalog.model);
-    if !model.supported_reasoning_levels.is_empty() {
-        return;
-    }
-    model.supported_reasoning_levels = levels
+    model.supported_reasoning_levels = effective_tiers(
+        std::mem::take(&mut model.supported_reasoning_levels),
+        levels,
+    );
+}
+
+/// The one rule (see [`apply_declared_effort_levels`]).
+fn effective_tiers(
+    own: Vec<ReasoningEffortPreset>,
+    declared: &[String],
+) -> Vec<ReasoningEffortPreset> {
+    let declared: Vec<ReasoningEffort> = declared
         .iter()
-        .filter_map(|word| {
-            word.parse::<codex_protocol::openai_models::ReasoningEffort>()
-                .ok()
-                .map(|effort| {
-                    let description = effort.to_string();
-                    codex_protocol::openai_models::ReasoningEffortPreset {
-                        effort,
-                        description,
-                    }
-                })
-        })
+        .filter_map(|word| word.parse::<ReasoningEffort>().ok())
         .collect();
+    if own.is_empty() {
+        return declared
+            .into_iter()
+            .map(|effort| {
+                let description = effort.to_string();
+                ReasoningEffortPreset {
+                    effort,
+                    description,
+                }
+            })
+            .collect();
+    }
+    // Keep the model's own entries (descriptions included) for the declared tiers, in the
+    // model's order.
+    own.into_iter()
+        .filter(|preset| declared.contains(&preset.effort))
+        .collect()
 }
 
 fn declared_catalog_model(slug: &str) -> CatalogModel {

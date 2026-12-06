@@ -148,11 +148,11 @@ pub fn parse_thinking_config(raw: &str) -> Result<ThinkingConfig, String> {
         }
     }
     if let Some(styles) = &config.thinking_off {
+        // `{}` is a deliberate "no off mechanism on this deployment": it clears
+        // a map a lower layer declared (the config merge replaces the whole
+        // map). Anything else empty-shaped was already refused by the parser.
         if styles.is_empty() {
-            return Err(bad(
-                ".thinking_off",
-                "must name at least one model; omit the field".to_owned(),
-            ));
+            return Ok(config);
         }
         for (model, mechanism) in styles {
             if model.trim().is_empty() || model != model.trim() {

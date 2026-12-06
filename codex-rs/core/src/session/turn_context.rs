@@ -849,10 +849,11 @@ impl TurnContext {
             Some(reasoning_effort),
             /*developer_instructions*/ None,
         );
-        let step_settings = Arc::new(ResolvedStepSettings::new(
+        let step_settings = Arc::new(ResolvedStepSettings::with_force_off(
             Arc::new(selected),
             model_info,
             &config.features,
+            config.model_reasoning_force_off,
         ));
         config.service_tier = step_settings.service_tier.clone();
         let session_telemetry = step_settings.telemetry(&self.session_telemetry);
@@ -1009,6 +1010,13 @@ impl Session {
             .step_settings
             .collaboration_mode
             .reasoning_effort();
+        // Fork (2026-12-06): the deployment's lock overrides the session's
+        // choice here too, so every reader of the per-turn config agrees with
+        // the step settings (which apply the same lock).
+        if per_turn_config.model_reasoning_force_off {
+            per_turn_config.model_reasoning_effort =
+                Some(codex_protocol::openai_models::ReasoningEffort::None);
+        }
         per_turn_config.model_reasoning_summary =
             session_configuration.step_settings.reasoning_summary;
         per_turn_config.service_tier = session_configuration.step_settings.service_tier.clone();
@@ -1370,10 +1378,11 @@ impl Session {
                 .snapshot_for_config(&skills_input, fs)
                 .await
         };
-        let step_settings = Arc::new(ResolvedStepSettings::new(
+        let step_settings = Arc::new(ResolvedStepSettings::with_force_off(
             Arc::clone(&session_configuration.step_settings),
             Arc::new(model_info),
             &self.features,
+            per_turn_config.model_reasoning_force_off,
         ));
         let mut turn_context: TurnContext = Self::make_turn_context(
             self.thread_id(),

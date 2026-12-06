@@ -1158,6 +1158,11 @@ pub struct Config {
     /// Value to use for `reasoning.effort` when making a request using the
     /// Responses API.
     pub model_reasoning_effort: Option<ReasoningEffort>,
+    /// Fork (2026-12-06): the deployment pins reasoning off
+    /// (`NUWAX_THINKING_CONFIG.force_off`). Unlike `model_reasoning_effort`, which
+    /// a later `/model` or collaboration-mode change may replace, this is a lock:
+    /// every turn's effort resolves to `None` (off) while it is set.
+    pub model_reasoning_force_off: bool,
     /// Optional Plan-mode-specific reasoning effort override used by the TUI.
     ///
     /// When unset, Plan mode uses the built-in Plan preset default (currently
@@ -5062,6 +5067,7 @@ impl Config {
                 .and_then(|auto_review| auto_review.circuit_break_action)
                 .unwrap_or_default(),
             model_reasoning_effort: cfg.model_reasoning_effort,
+            model_reasoning_force_off: cfg.model_reasoning_force_off,
             plan_mode_reasoning_effort: cfg.plan_mode_reasoning_effort,
             model_reasoning_summary: cfg.model_reasoning_summary,
             user_overlay,

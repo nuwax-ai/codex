@@ -59,6 +59,27 @@ impl ResolvedStepSettings {
         model_info: Arc<CatalogModel>,
         features: &Features,
     ) -> Self {
+        Self::with_force_off(selected, model_info, features, false)
+    }
+
+    /// Fork (2026-12-06): `force_off` is the deployment's lock on the off intent
+    /// (`NUWAX_THINKING_CONFIG.force_off`). Every step's request values derive
+    /// here, so applying it once — whatever the session's collaboration mode
+    /// says, however it was changed — is what makes the lock hold at runtime
+    /// rather than only at startup.
+    pub(super) fn with_force_off(
+        selected: Arc<StepSettings>,
+        model_info: Arc<CatalogModel>,
+        features: &Features,
+        force_off: bool,
+    ) -> Self {
+        let selected = if force_off {
+            let mut pinned = (*selected).clone();
+            pinned.collaboration_mode.settings.reasoning_effort = Some(ReasoningEffort::None);
+            Arc::new(pinned)
+        } else {
+            selected
+        };
         let reasoning_summary = selected
             .reasoning_summary
             .unwrap_or(model_info.default_reasoning_summary);
@@ -386,3 +407,64 @@ impl StepSettings {
 #[cfg(test)]
 #[path = "step_settings_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+mod force_off_tests {
+    use super::*;
+    use codex_models_manager::model_info::model_info_from_slug;
+    use codex_protocol::config_types::ModeKind;
+    use codex_protocol::config_types::Settings;
+    use codex_protocol::openai_models::ModelOrigin;
+    use codex_protocol::openai_models::ReasoningEffort;
+
+    fn selected(effort: ReasoningEffort) -> Arc<StepSettings> {
+        Arc::new(StepSettings {
+            collaboration_mode: CollaborationMode {
+                mode: ModeKind::Default,
+                settings: Settings {
+                    model: "m".to_owned(),
+                    reasoning_effort: Some(effort),
+                    developer_instructions: None,
+                },
+            },
+            reasoning_summary: None,
+            service_tier: None,
+            personality: None,
+            approval_policy: Constrained::allow_only(AskForApproval::Never),
+            approvals_reviewer: ApprovalsReviewer::default(),
+        })
+    }
+
+    fn model_info() -> Arc<CatalogModel> {
+        Arc::new(CatalogModel {
+            model: model_info_from_slug("m").into(),
+            origin: ModelOrigin::Provider,
+        })
+    }
+
+    /// Fork (2026-12-06): a locked deployment resolves every step to off,
+    /// whatever the session's collaboration mode says — the lock holds at
+    /// runtime, not only at startup.
+    #[test]
+    fn a_locked_deployment_resolves_every_step_to_off_whatever_the_session_says() {
+        let features = Features::default();
+        let locked = ResolvedStepSettings::with_force_off(
+            selected(ReasoningEffort::High),
+            model_info(),
+            &features,
+            true,
+        );
+        assert_eq!(locked.reasoning_effort(), Some(&ReasoningEffort::None));
+        assert_eq!(
+            locked.effective_reasoning_effort(),
+            Some(ReasoningEffort::None)
+        );
+        let free = ResolvedStepSettings::with_force_off(
+            selected(ReasoningEffort::High),
+            model_info(),
+            &features,
+            false,
+        );
+        assert_eq!(free.reasoning_effort(), Some(&ReasoningEffort::High));
+    }
+}

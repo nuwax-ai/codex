@@ -112,11 +112,6 @@ fn refuses_malformed_input_naming_the_variable_and_path() {
             "surrounding whitespace",
         ),
         (
-            r#"{"thinking_off":{}}"#,
-            ".thinking_off",
-            "at least one model",
-        ),
-        (
             r#"{"thinking_off":{" m":"none"}}"#,
             ".thinking_off[\" m\"]",
             "surrounding whitespace",
@@ -249,4 +244,17 @@ fn the_effort_words_match_the_cli_seed_vocabulary() {
         let raw = format!(r#"{{"default_effort":"{word}"}}"#);
         parse_thinking_config(&raw).unwrap_or_else(|error| panic!("{word}: {error}"));
     }
+}
+
+#[test]
+fn an_empty_thinking_off_map_is_a_deliberate_clear() {
+    // Plan §2 acceptance: a higher layer's empty map clears a lower layer's map.
+    let config = parse_thinking_config(r#"{"thinking_off":{}}"#).expect("an empty map is a clear");
+    assert_eq!(config.thinking_off.as_ref().map(BTreeMap::len), Some(0));
+    // It still conflicts with "cannot be turned off" only when non-empty — an empty
+    // map names no mechanism, so the cross-field rule leaves it alone.
+    parse_thinking_config(
+        r#"{"reasoning_can_disable":false,"reasoning_effort_levels":["low"],"thinking_off":{}}"#,
+    )
+    .expect("an empty map is not a mechanism");
 }

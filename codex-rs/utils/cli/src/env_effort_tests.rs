@@ -130,3 +130,172 @@ fn parse_non_unicode_effort_child() {
     };
     assert_eq!(parsed, expected);
 }
+
+// ---- NUWAX_THINKING_CONFIG intent fields (2026-12-06) -----------------------
+
+fn cfg(raw: &str) -> codex_model_provider_info::ThinkingConfig {
+    codex_model_provider_info::parse_thinking_config(raw).expect("valid object")
+}
+
+#[test]
+fn thinking_config_default_effort_seeds_when_the_variable_is_unset() {
+    let mut overrides = vec![];
+    apply_env_effort_override(
+        &mut overrides,
+        seed_env(None, MODEL_REASONING_EFFORT_ENV),
+        Some(cfg(r#"{"default_effort":"high"}"#)),
+    )
+    .expect("seeds");
+    assert_eq!(
+        overrides,
+        vec![(
+            "model_reasoning_effort".to_string(),
+            Value::String("high".into())
+        )]
+    );
+}
+
+#[test]
+fn thinking_config_force_off_pins_the_off_and_seeds_the_runtime_lock() {
+    let mut overrides = vec![];
+    apply_env_effort_override(
+        &mut overrides,
+        seed_env(None, MODEL_REASONING_EFFORT_ENV),
+        Some(cfg(r#"{"force_off":true}"#)),
+    )
+    .expect("the pin seeds");
+    assert_eq!(
+        overrides,
+        vec![
+            (
+                "model_reasoning_force_off".to_string(),
+                Value::Boolean(true)
+            ),
+            (
+                "model_reasoning_effort".to_string(),
+                Value::String("none".into())
+            ),
+        ]
+    );
+    // A conflicting legacy effort is a startup error naming both, not a silent win.
+    let error = apply_env_effort_override(
+        &mut vec![],
+        seed_env(Some("high"), MODEL_REASONING_EFFORT_ENV),
+        Some(cfg(r#"{"force_off":true}"#)),
+    )
+    .expect_err("conflict");
+    assert!(error.contains("force_off = true"), "{error}");
+    // Without the object, the variable alone still seeds its effort and no lock.
+    let mut overrides = vec![];
+    apply_env_effort_override(
+        &mut overrides,
+        seed_env(Some("high"), MODEL_REASONING_EFFORT_ENV),
+        None,
+    )
+    .expect("variable alone");
+    assert_eq!(
+        overrides,
+        vec![(
+            "model_reasoning_effort".to_string(),
+            Value::String("high".into())
+        )]
+    );
+}
+
+#[test]
+fn thinking_config_default_effort_conflicts_with_a_different_variable() {
+    let error = apply_env_effort_override(
+        &mut vec![],
+        seed_env(Some("high"), MODEL_REASONING_EFFORT_ENV),
+        Some(cfg(r#"{"default_effort":"low"}"#)),
+    )
+    .expect_err("conflict");
+    assert!(
+        error.contains("CODEX_MODEL_REASONING_EFFORT")
+            || error.contains("NUWAX_MODEL_REASONING_EFFORT"),
+        "{error}"
+    );
+    assert!(
+        error.contains("NUWAX_THINKING_CONFIG.default_effort"),
+        "{error}"
+    );
+    apply_env_effort_override(
+        &mut vec![],
+        seed_env(Some("high"), MODEL_REASONING_EFFORT_ENV),
+        Some(cfg(r#"{"default_effort":"high"}"#)),
+    )
+    .expect("idempotent");
+}
+
+#[test]
+fn thinking_config_vendor_default_seeds_nothing_and_yields_to_explicit_c() {
+    let mut overrides = vec![];
+    apply_env_effort_override(
+        &mut overrides,
+        seed_env(None, MODEL_REASONING_EFFORT_ENV),
+        Some(cfg(r#"{"default_effort":"vendor_default"}"#)),
+    )
+    .expect("no seed");
+    assert!(overrides.is_empty());
+    let mut overrides = vec![(
+        "model_reasoning_effort".to_string(),
+        Value::String("low".into()),
+    )];
+    apply_env_effort_override(
+        &mut overrides,
+        seed_env(None, MODEL_REASONING_EFFORT_ENV),
+        Some(cfg(r#"{"force_off":true}"#)),
+    )
+    .expect("explicit wins");
+    assert_eq!(overrides[0].1, Value::String("low".into()));
+}
+
+#[test]
+fn thinking_config_vendor_default_yields_to_the_legacy_variable() {
+    // `vendor_default` says "no deployment default"; it must not erase an
+    // explicit legacy effort. (Both sides agree: ACP keeps the legacy value.)
+    let mut overrides = vec![];
+    apply_env_effort_override(
+        &mut overrides,
+        seed_env(Some("high"), MODEL_REASONING_EFFORT_ENV),
+        Some(cfg(r#"{"default_effort":"vendor_default"}"#)),
+    )
+    .expect("legacy stands");
+    assert_eq!(
+        overrides,
+        vec![(
+            "model_reasoning_effort".to_string(),
+            Value::String("high".into())
+        )]
+    );
+}
+
+/// The same cases the ACP adapter loads (`src/__tests__/fixtures/thinking-merge-cases.json`);
+/// both copies of `utils/cli/tests/thinking_merge_cases.json` must stay identical.
+#[test]
+fn thinking_config_merge_agrees_with_the_shared_cases() {
+    let raw = include_str!("../tests/thinking_merge_cases.json");
+    let cases: Vec<serde_json::Value> = serde_json::from_str(raw).expect("fixture parses");
+    assert!(cases.len() >= 5);
+    for case in cases {
+        let json = case["json"].as_str().expect("json");
+        let legacy_effort = case["legacy"]["effort"].as_str();
+        let config = codex_model_provider_info::parse_thinking_config(json).expect("valid object");
+        let result = merge_effort_intent(
+            legacy_effort.map(str::to_owned),
+            "CODEX_MODEL_REASONING_EFFORT",
+            &config,
+        );
+        if case["conflict"].as_bool() == Some(true) {
+            let error = result.expect_err("the case must conflict on both sides");
+            assert!(error.contains("conflicts with"), "{case}: {error}");
+            continue;
+        }
+        let effort = result.expect("merges");
+        let expected = case["intent"]["default_effort"].as_str();
+        let got = effort.as_deref().map(str::to_ascii_lowercase);
+        // `vendor_default` and unset both mean "no explicit tier".
+        let expected = expected.filter(|e| *e != "vendor_default");
+        assert_eq!(got.as_deref(), expected, "{case}");
+    }
+}

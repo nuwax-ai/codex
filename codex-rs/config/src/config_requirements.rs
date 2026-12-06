@@ -3265,7 +3265,7 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
                 new_thread: Some(NewThreadModelDefaultsToml {
                     model: Some("managed-model".to_string()),
                     model_reasoning_effort: Some(ReasoningEffort::Medium),
-                    service_tier: Some("fast".to_string()),
+                        service_tier: Some("fast".to_string()),
                 }),
             })
         );

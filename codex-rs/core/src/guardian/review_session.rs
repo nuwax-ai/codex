@@ -195,7 +195,7 @@ impl GuardianReviewSessionReuseKey {
             model_auto_compact_token_limit: spawn_config.model_auto_compact_token_limit,
             model_auto_compact_token_limit_scope: spawn_config.model_auto_compact_token_limit_scope,
             model_reasoning_effort: spawn_config.model_reasoning_effort.clone(),
-            model_reasoning_summary: spawn_config.model_reasoning_summary,
+                    model_reasoning_summary: spawn_config.model_reasoning_summary,
             omit_personality: spawn_config.personality == Some(Personality::None),
             permissions: spawn_config.permissions.clone(),
             developer_instructions: spawn_config.developer_instructions.clone(),

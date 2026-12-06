@@ -81,7 +81,7 @@ async fn apply_role_to_config_inner(
         developer_instructions: role_config.developer_instructions,
         model: role_config.model,
         model_reasoning_effort: role_config.model_reasoning_effort,
-        model_reasoning_summary: role_config.model_reasoning_summary,
+            model_reasoning_summary: role_config.model_reasoning_summary,
         model_verbosity: role_config.model_verbosity,
         personality: role_config.personality,
         service_tier: role_config.service_tier,

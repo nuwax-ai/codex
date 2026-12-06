@@ -733,6 +733,17 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   （wire/bridge 不匹配启动期报错）。`env_group_isolation` 白名单加 `reasoning_can_disable`、
   `thinking_effort_style`。解析器在 `model-provider-info/src/thinking_config.rs`，ACP 复用同一
   契约。原则不变：不按端点/模型名推断，错值启动期点名。
+- **`force_off` 是运行时锁，不是启动档位（2026-12-06 复查）**：CLI 种子同时写 `model_reasoning_effort=none`
+  与内部配置键 `model_reasoning_force_off=true`（不进公开 schema）；core 在每一步的设置派生点
+  （`ResolvedStepSettings::with_force_off`）把档位解析为 `None`，所以之后的 `/model` 或协作模式变更也
+  无法把思考打开。ACP 侧同一个裁决器覆盖配置选项、旧 `session/set_model` 与两条 prompt 路径。
+  模型不可关时（档位表无 `none` 且非 Chat 路由）沿用旧行为：回落到模型默认档位，并在关闭来自操作员
+  开关时拒绝并点名。
+- **声明档位与目录档位取交集（2026-12-06 复查）**：`reasoning_effort_levels` 比 catalog 行窄时，
+  `model/list` 与请求路径都只宣传交集（桥会拒绝其余档位，宿主不应提供选不了的选项）；比 catalog 宽时
+  不发明目录没有的档位。两条路径同一函数 `effective_tiers`。
+- **`thinking_off: {}` 是显式清除（2026-12-06 复查）**：配置层对该映射整表替换（不按键合并），高层空表
+  清除低层映射；两端解析器接受 `{}`，它不构成"关闭机制"所以不与 `reasoning_can_disable=false` 冲突。
 - **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
   （`TurnContext::reasoning_control_emitted`，重试与工具续步合并）→ `EventMsg::ReasoningControl`
   → app-server `reasoningControl` 通知（`threadId/turnId/requested/effective/reason`）。它是

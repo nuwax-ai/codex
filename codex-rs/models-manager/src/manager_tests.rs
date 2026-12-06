@@ -1996,9 +1996,37 @@ fn the_declared_catalog_carries_the_providers_tiers() {
     let mut with = catalog.clone();
     apply_declared_effort_levels(&mut with, Some(&["low".to_owned(), "high".to_owned()]));
     assert_eq!(tiers(&with), vec!["low", "high"]);
-    // A model that already carries tiers (a catalog row, or anything else
-    // that set them) keeps its own list.
+    // A model that already carries tiers: the declared list NARROWS it (the
+    // bridge refuses the rest); a declared tier the model lacks is not invented.
     let mut listed = with.clone();
     apply_declared_effort_levels(&mut listed, Some(&["low".to_owned(), "max".to_owned()]));
-    assert_eq!(tiers(&listed), vec!["low", "high"]);
+    assert_eq!(tiers(&listed), vec!["low"]);
+    // An empty intersection is honest: nothing on this deployment is selectable.
+    let mut none = with.clone();
+    apply_declared_effort_levels(&mut none, Some(&["max".to_owned()]));
+    assert!(tiers(&none).is_empty());
+    // The request-time twin applies the same rule.
+    let mut config = ModelsManagerConfig::default();
+    config.model_provider_effort_levels = Some(vec!["low".to_owned(), "max".to_owned()]);
+    // (construct_model_info already applied the narrowing; assert the outcome directly.)
+    let info = construct_model_info("gw-model-xyz", None, &config).model;
+    let tiers: Vec<String> = info
+        .supported_reasoning_levels
+        .iter()
+        .map(|preset| preset.effort.to_string())
+        .collect();
+    // gw-model-xyz has no tiers of its own → the declared list is advertised in full.
+    assert_eq!(tiers, vec!["low", "max"]);
+    // And a tierless model's list, narrowed by a narrower declaration, matches the list path.
+    let mut narrow = ModelsManagerConfig::default();
+    narrow.model_provider_effort_levels = Some(vec!["low".to_owned()]);
+    let listed = construct_model_info("gw-model-xyz", None, &narrow).model;
+    assert_eq!(
+        listed
+            .supported_reasoning_levels
+            .iter()
+            .map(|p| p.effort.to_string())
+            .collect::<Vec<_>>(),
+        vec!["low"]
+    );
 }

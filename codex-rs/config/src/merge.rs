@@ -97,6 +97,17 @@ fn merge_toml_values_at_path(base: &mut TomlValue, overlay: TomlValue, path: &mu
         }
     }
 
+    // Fork (2026-12-06): a provider's `thinking_off` map is one declaration,
+    // not a bag of independent keys — a higher layer that names it replaces the
+    // whole map (an empty one clears it) rather than merging per model, so a
+    // model entry a layer removed cannot be filled back in from below.
+    if path
+        .split_last()
+        .is_some_and(|(field, _)| field == "thinking_off")
+    {
+        *base = overlay;
+        return;
+    }
     if let TomlValue::Table(base_table) = &mut *base
         && let TomlValue::Table(mut overlay_table) = overlay
     {
