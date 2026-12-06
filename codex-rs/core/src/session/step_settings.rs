@@ -50,6 +50,11 @@ pub(crate) struct ResolvedStepSettings {
     /// MCP historically follows refreshed thread defaults. Preserve that behavior
     /// for older clients until this turn receives an explicit live reviewer update.
     pub(crate) mcp_approvals_reviewer_override: Option<ApprovalsReviewer>,
+    /// Fork (2026-12-06): the deployment's lock was applied to `selected`. A
+    /// rebuild from this instance (an in-turn settings update) must keep it —
+    /// rebuilding through `new` from the raw update would silently drop the pin
+    /// and the next request of the same turn would send a positive tier.
+    force_off: bool,
 }
 
 impl ResolvedStepSettings {
@@ -60,6 +65,11 @@ impl ResolvedStepSettings {
         features: &Features,
     ) -> Self {
         Self::with_force_off(selected, model_info, features, false)
+    }
+
+    /// Whether the deployment's lock is applied to these settings.
+    pub(crate) fn force_off(&self) -> bool {
+        self.force_off
     }
 
     /// Fork (2026-12-06): `force_off` is the deployment's lock on the off intent
@@ -91,6 +101,7 @@ impl ResolvedStepSettings {
             reasoning_summary,
             service_tier,
             mcp_approvals_reviewer_override: None,
+            force_off,
         }
     }
 
@@ -174,7 +185,11 @@ impl ResolvedStepSettings {
             } else {
                 Arc::new(selected.resolve_model_info(models_manager, overrides).await)
             };
-        let mut next = Self::new(Arc::new(selected), model_info, features);
+        // Fork (2026-12-06): the lock is this instance's; the rebuilt settings
+        // keep it, so an in-turn `turn/settings/update` that names a positive
+        // tier cannot turn thinking back on for the rest of the turn.
+        let mut next =
+            Self::with_force_off(Arc::new(selected), model_info, features, self.force_off);
         next.mcp_approvals_reviewer_override = update
             .approvals_reviewer
             .or(self.mcp_approvals_reviewer_override);
@@ -473,5 +488,108 @@ mod force_off_tests {
             false,
         );
         assert_eq!(free.reasoning_effort(), Some(&ReasoningEffort::High));
+    }
+}
+
+#[cfg(test)]
+mod force_off_rebuild_tests {
+    use super::*;
+    use codex_models_manager::model_info::model_info_from_slug;
+    use codex_protocol::config_types::{CollaborationMode, ModeKind, Settings};
+    use codex_protocol::openai_models::{CatalogModel, ModelOrigin, ReasoningEffort};
+    use codex_protocol::protocol::AskForApproval;
+
+    fn selected(effort: ReasoningEffort) -> Arc<StepSettings> {
+        Arc::new(StepSettings {
+            collaboration_mode: CollaborationMode {
+                mode: ModeKind::Default,
+                settings: Settings {
+                    model: "m".to_owned(),
+                    reasoning_effort: Some(effort),
+                    developer_instructions: None,
+                },
+            },
+            reasoning_summary: None,
+            service_tier: None,
+            personality: None,
+            approval_policy: Constrained::allow_only(AskForApproval::Never),
+            approvals_reviewer: ApprovalsReviewer::default(),
+        })
+    }
+
+    fn model_info() -> Arc<CatalogModel> {
+        Arc::new(CatalogModel {
+            model: model_info_from_slug("m").into(),
+            origin: ModelOrigin::Provider,
+        })
+    }
+
+    fn constraints() -> StepSettingsConstraints<'static> {
+        StepSettingsConstraints {
+            requirements: Box::leak(Box::new(ConfigRequirements::default())),
+            guardian_approval_enabled: false,
+            trusted_guardian_reviewer: false,
+            has_full_disk_write_access: false,
+        }
+    }
+
+    /// Fork (2026-12-06 review round 3): an in-turn `turn/settings/update`
+    /// that names a positive tier rebuilds the settings through `apply_update`.
+    /// On a locked deployment the rebuild must keep the lock, so the second
+    /// request of the same turn is off like the first.
+    #[tokio::test]
+    async fn an_in_turn_update_cannot_drop_the_lock() {
+        let features = Features::default();
+        let locked = ResolvedStepSettings::with_force_off(
+            selected(ReasoningEffort::High),
+            model_info(),
+            &features,
+            true,
+        );
+        assert_eq!(locked.reasoning_effort(), Some(&ReasoningEffort::None));
+        let update = StepSettingsUpdate {
+            effort: Some(Some(ReasoningEffort::High)),
+            ..StepSettingsUpdate::default()
+        };
+        let manager = codex_models_manager::manager::StaticModelsManager::new(
+            None,
+            codex_models_manager::bundled_models_response().unwrap_or_default(),
+            ModelOrigin::Bundled,
+        );
+        let next = locked
+            .apply_update(
+                &update,
+                &constraints(),
+                &manager,
+                &ModelInfoOverrides::default(),
+                &features,
+            )
+            .await
+            .expect("the update applies");
+        assert_eq!(
+            next.reasoning_effort(),
+            Some(&ReasoningEffort::None),
+            "the lock survives the in-turn rebuild"
+        );
+        assert!(next.force_off());
+        // Unlocked: the update is honoured as before.
+        let free = ResolvedStepSettings::with_force_off(
+            selected(ReasoningEffort::None),
+            model_info(),
+            &features,
+            false,
+        );
+        let next = free
+            .apply_update(
+                &update,
+                &constraints(),
+                &manager,
+                &ModelInfoOverrides::default(),
+                &features,
+            )
+            .await
+            .expect("the update applies");
+        assert_eq!(next.reasoning_effort(), Some(&ReasoningEffort::High));
+        assert!(!next.force_off());
     }
 }

@@ -739,6 +739,9 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   无法把思考打开。ACP 侧同一个裁决器覆盖配置选项、旧 `session/set_model` 与两条 prompt 路径。
   模型不可关时（档位表无 `none` 且非 Chat 路由）沿用旧行为：回落到模型默认档位，并在关闭来自操作员
   开关时拒绝并点名。
+- **锁在轮内更新中保持（2026-12-06 复查三轮）**：锁是 `ResolvedStepSettings` 实例的属性（`force_off` 字段），
+  轮内 `turn/settings/update` 经 `apply_update` 重建设置时沿用，所以同一轮里一个点名正档位的更新不会让
+  后续工具续步把思考打开（真机：`step_model_switching` 下 update applied，同轮两个请求均关）。
 - **声明档位与目录档位取交集（2026-12-06 复查）**：`reasoning_effort_levels` 比 catalog 行窄时，
   `model/list` 与请求路径都只宣传交集（桥会拒绝其余档位，宿主不应提供选不了的选项）；比 catalog 宽时
   不发明目录没有的档位。两条路径同一函数 `effective_tiers`。
