@@ -94,6 +94,13 @@ impl ResolvedStepSettings {
         }
     }
 
+    /// The selected settings after any deployment pin was applied (the
+    /// re-derivation in `run_turn` must start from these, not the raw
+    /// selection, or a locked deployment would lose its pin).
+    pub(crate) fn pinned_selected(&self) -> &StepSettings {
+        &self.selected
+    }
+
     pub(crate) fn reasoning_effort(&self) -> Option<&ReasoningEffort> {
         self.selected
             .collaboration_mode

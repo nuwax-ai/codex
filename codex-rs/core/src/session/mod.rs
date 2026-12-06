@@ -4457,7 +4457,10 @@ impl Session {
         ) {
             let root_service_tier = self.services.agent_control.service_tier();
             if settings.selected().service_tier != root_service_tier {
-                let mut selected = settings.selected().clone();
+                // Re-derive from the already-resolved settings so the pinned
+                // effort (a locked deployment resolves to off in `selected`)
+                // survives; only the service tier is inherited here.
+                let mut selected = settings.pinned_selected().clone();
                 selected.service_tier = root_service_tier;
                 let mut inherited_settings = ResolvedStepSettings::new(
                     Arc::new(selected),

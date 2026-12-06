@@ -2030,3 +2030,28 @@ fn the_declared_catalog_carries_the_providers_tiers() {
         vec!["low"]
     );
 }
+
+/// Fork (2026-12-06 review): narrowing a catalog list must keep the model's
+/// default inside the surviving tiers, or the sentinel ("use the model default")
+/// would error on the wire.
+#[test]
+fn a_narrowed_default_resolves_inside_the_intersection() {
+    let mut config = ModelsManagerConfig::default();
+    config.model_provider_effort_levels = Some(vec!["low".to_owned(), "medium".to_owned()]);
+    // A vendor-catalog model whose default (`high`) is not declared on this deployment.
+    let info = construct_model_info("glm-5.3-flash", None, &config).model;
+    let tiers: Vec<String> = info
+        .supported_reasoning_levels
+        .iter()
+        .map(|preset| preset.effort.to_string())
+        .collect();
+    assert!(!tiers.contains(&"high".to_owned()), "{tiers:?}");
+    let default = info
+        .default_reasoning_level
+        .clone()
+        .expect("a default survives");
+    assert!(
+        tiers.iter().any(|t| *t == default.to_string()),
+        "the default must be one of the surviving tiers: default={default} tiers={tiers:?}"
+    );
+}

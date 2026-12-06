@@ -819,7 +819,14 @@ impl TurnContext {
             .iter()
             .map(|preset| preset.effort.clone())
             .collect::<Vec<_>>();
-        let reasoning_effort = if let Some(current_reasoning_effort) = self.reasoning_effort() {
+        // Fork (2026-12-06): a locked deployment resolves to off before the
+        // "current tier not in the new model's tiers" fallback, which would
+        // otherwise turn a locked off into a positive tier. Off is a legal
+        // request on any model as far as this resolver is concerned; the
+        // bridge decides how (or whether) the wire can express it.
+        let reasoning_effort = if config.model_reasoning_force_off {
+            Some(codex_protocol::openai_models::ReasoningEffort::None)
+        } else if let Some(current_reasoning_effort) = self.reasoning_effort() {
             if supported_reasoning_levels.contains(current_reasoning_effort) {
                 Some(current_reasoning_effort.clone())
             } else {

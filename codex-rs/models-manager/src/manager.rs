@@ -1179,6 +1179,21 @@ fn apply_user_overlay(metadata: &mut ModelInfo, config: &ModelsManagerConfig) {
     apply_overlay_efforts(metadata, overlay);
 }
 
+/// Fork (2026-12-06): after [`effective_tiers`] narrowed a model's tiers, its
+/// catalog default may no longer be among them (catalog default `high`,
+/// deployment declares `low`). A default the gate refuses is a trap: the
+/// sentinel ("use the model default") would then error on the wire. Resolve the
+/// default to the first surviving tier, or `None` when nothing survives.
+pub(crate) fn effective_default_level(
+    own_default: Option<ReasoningEffort>,
+    tiers: &[ReasoningEffortPreset],
+) -> Option<ReasoningEffort> {
+    match own_default {
+        Some(default) if tiers.iter().any(|preset| preset.effort == default) => Some(default),
+        _ => tiers.first().map(|preset| preset.effort.clone()),
+    }
+}
+
 /// Fork (2026-12-06): the request-time twin of [`apply_declared_effort_levels`] —
 /// the same rule, so a session's metadata and `model/list` cannot disagree.
 fn apply_provider_effort_levels(metadata: &mut ModelInfo, config: &ModelsManagerConfig) {
@@ -1188,6 +1203,10 @@ fn apply_provider_effort_levels(metadata: &mut ModelInfo, config: &ModelsManager
     metadata.supported_reasoning_levels = effective_tiers(
         std::mem::take(&mut metadata.supported_reasoning_levels),
         levels,
+    );
+    metadata.default_reasoning_level = effective_default_level(
+        metadata.default_reasoning_level.take(),
+        &metadata.supported_reasoning_levels,
     );
 }
 
@@ -1267,6 +1286,10 @@ fn apply_declared_effort_levels(catalog: &mut CatalogModel, levels: Option<&[Str
     model.supported_reasoning_levels = effective_tiers(
         std::mem::take(&mut model.supported_reasoning_levels),
         levels,
+    );
+    model.default_reasoning_level = effective_default_level(
+        model.default_reasoning_level.take(),
+        &model.supported_reasoning_levels,
     );
 }
 
