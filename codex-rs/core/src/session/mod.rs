@@ -4462,10 +4462,11 @@ impl Session {
                 // survives; only the service tier is inherited here.
                 let mut selected = settings.pinned_selected().clone();
                 selected.service_tier = root_service_tier;
-                let mut inherited_settings = ResolvedStepSettings::new(
+                let mut inherited_settings = ResolvedStepSettings::with_force_off(
                     Arc::new(selected),
                     Arc::clone(&settings.model_info),
                     &self.features,
+                    settings.force_off(),
                 );
                 inherited_settings.mcp_approvals_reviewer_override =
                     settings.mcp_approvals_reviewer_override;

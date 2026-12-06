@@ -593,3 +593,63 @@ mod force_off_rebuild_tests {
         assert!(!next.force_off());
     }
 }
+
+#[cfg(test)]
+mod force_off_carry_tests {
+    use super::*;
+    use codex_models_manager::model_info::model_info_from_slug;
+    use codex_protocol::openai_models::{CatalogModel, ModelOrigin, ReasoningEffort};
+
+    /// Fork (2026-12-07 review): the lock flag itself must travel with the
+    /// instance — `force_off()` is what the sub-agent re-derivation passes on,
+    /// and an instance that pinned the effort but lost the flag would let a
+    /// later in-turn update drop the lock.
+    #[test]
+    fn the_flag_travels_with_the_instance() {
+        let features = Features::default();
+        let model_info: Arc<CatalogModel> = Arc::new(CatalogModel {
+            model: codex_models_manager::model_info::model_info_from_slug("m").into(),
+            origin: ModelOrigin::Provider,
+        });
+        let selected = Arc::new(StepSettings {
+            collaboration_mode: codex_protocol::config_types::CollaborationMode {
+                mode: codex_protocol::config_types::ModeKind::Default,
+                settings: codex_protocol::config_types::Settings {
+                    model: "m".to_owned(),
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    developer_instructions: None,
+                },
+            },
+            reasoning_summary: None,
+            service_tier: None,
+            personality: None,
+            approval_policy: Constrained::allow_only(
+                codex_protocol::protocol::AskForApproval::Never,
+            ),
+            approvals_reviewer: ApprovalsReviewer::default(),
+        });
+        let locked = ResolvedStepSettings::with_force_off(
+            Arc::clone(&selected),
+            Arc::clone(&model_info),
+            &features,
+            true,
+        );
+        assert!(locked.force_off());
+        assert_eq!(locked.reasoning_effort(), Some(&ReasoningEffort::None));
+        // Re-deriving from the pinned selection with the flag keeps the lock;
+        // `new` (the old way) would have produced an unlocked instance.
+        let rederived = ResolvedStepSettings::with_force_off(
+            Arc::new(locked.pinned_selected().clone()),
+            model_info,
+            &features,
+            locked.force_off(),
+        );
+        assert!(rederived.force_off());
+        assert_eq!(rederived.reasoning_effort(), Some(&ReasoningEffort::None));
+        let via_new = ResolvedStepSettings::new(selected, rederived.model_info.clone(), &features);
+        assert!(
+            !via_new.force_off(),
+            "`new` never carries a lock — callers must pass the flag"
+        );
+    }
+}
