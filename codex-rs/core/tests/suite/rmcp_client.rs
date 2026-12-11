@@ -5540,6 +5540,7 @@ async fn twenty_synthetic_screenshots_trigger_formal_compaction() -> anyhow::Res
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
     };
     let server_name = "rmcp";
     let command = remote_aware_stdio_server_bin()?;

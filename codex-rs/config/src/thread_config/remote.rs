@@ -218,6 +218,7 @@ fn model_provider_from_proto(
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
         stream_max_retries: provider.stream_max_retries,
         stream_idle_timeout_ms: provider.stream_idle_timeout_ms,
         websocket_connect_timeout_ms: provider.websocket_connect_timeout_ms,
@@ -285,6 +286,7 @@ fn model_provider_to_proto(
         // keeps the inference the tiers imply.
         reasoning_can_disable: _,
         thinking_effort_style: _,
+        thinking_inline: _,
         // Fork: the declared model list rides the wire; None maps to empty.
         models,
         stream_max_retries,
@@ -717,6 +719,7 @@ mod tests {
             thinking_off: None,
             reasoning_can_disable: None,
             thinking_effort_style: None,
+            thinking_inline: None,
         }
     }
 

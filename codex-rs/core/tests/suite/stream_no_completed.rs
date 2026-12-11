@@ -89,6 +89,7 @@ async fn retries_on_early_close() {
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
     };
 
     let TestCodex { codex, .. } = test_codex()

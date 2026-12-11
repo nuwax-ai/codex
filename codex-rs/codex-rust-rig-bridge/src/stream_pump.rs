@@ -29,6 +29,9 @@ pub(crate) const PAUSE_CONTINUATION_LIMIT: u32 = 4;
 /// moved into the spawned task; shared handles are the same `Arc`s the
 /// attempt (or its chainer) observes.
 pub(crate) struct PumpContext {
+    /// Fork (2026-12-11): the deployment prefills the opening `<think>` tag
+    /// (provider `thinking_inline`); the Chat converter splits inline thinking.
+    pub(crate) prefilled_think: bool,
     pub(crate) protocol: RigProtocol,
     pub(crate) idle_timeout: Duration,
     pub(crate) pause_depth: u32,
@@ -65,6 +68,7 @@ pub(crate) fn spawn_pump(
     context: PumpContext,
 ) -> tokio::task::JoinHandle<()> {
     let PumpContext {
+        prefilled_think,
         protocol,
         idle_timeout,
         pause_depth,
@@ -82,7 +86,8 @@ pub(crate) fn spawn_pump(
     tokio::spawn(async move {
         let tx = tx;
         let pump_source = source.clone();
-        let mut pending = PendingRigMessage::new(custom_tool_names, source);
+        let mut pending =
+            PendingRigMessage::new(custom_tool_names, source).with_prefilled_think(prefilled_think);
 
         // rig streams have no start event; synthesize `Created` so the
         // event sequence matches the genai bridge (A/B parity) and any

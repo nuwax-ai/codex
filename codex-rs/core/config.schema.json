@@ -3316,6 +3316,10 @@
           "description": "Fork (nuwax-codex, 2026-12-06): how a positive effort is spelled on the Anthropic wire — `adaptive` (`thinking: {\"type\": \"adaptive\"}` beside `output_config.effort`) or `output_config` (the effort alone, the pre-existing shape). Probed: GLM-5.3 honours the effort alone; MiMo and MiniMax honour it only beside adaptive thinking; all accept both with a 200, so a wrong guess is silent. Operator-declared per deployment, never inferred. Anthropic wire + rig bridge only; anywhere else is refused at config load. Chat and Responses ignore the field's meaning because they never read it, so it is refused there rather than accepted uselessly.",
           "type": "string"
         },
+        "thinking_inline": {
+          "description": "Fork (nuwax-codex, 2026-12-11): the deployment's chat template prefills the opening `<think>` tag, so the model's ordinary content carries the thinking followed by a closing `</think>` (vLLM/SGLang Qwen templates served without a reasoning parser). With `true`, the Chat bridge splits that span into a Reasoning item so hosts show it as thinking instead of as the answer. Opt-in: a deployment that does not prefill would otherwise have its first sentence shown as thinking until a `</think>` that never comes. An explicit `<think>` in the stream is split regardless. Chat wire + rig bridge only.",
+          "type": "boolean"
+        },
         "thinking_off": {
           "additionalProperties": {
             "type": "string"

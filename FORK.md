@@ -747,6 +747,12 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   不发明目录没有的档位。两条路径同一函数 `effective_tiers`。
 - **`thinking_off: {}` 是显式清除（2026-12-06 复查）**：配置层对该映射整表替换（不按键合并），高层空表
   清除低层映射；两端解析器接受 `{}`，它不构成"关闭机制"所以不与 `reasoning_can_disable=false` 冲突。
+- **内联 `<think>` 拆分（2026-12-11）**：vLLM/SGLang 的 Qwen 模板在 assistant 轮预填裸 `<think>`，且不开
+  reasoning parser 时，思考以普通 content 到达，直到闭合 `</think>` 才结束；此前整段被当作助手消息，
+  宿主在普通消息里看到 thinking。现在 provider 可声明 `thinking_inline = true`（仅 Chat + rig）：桥把首个
+  text delta 到 `</think>` 之间的内容路由为 Reasoning item（`item/reasoning/textDelta`），之后的是答案；
+  跨 delta 的 `</think>` 会被暂存识别。**opt-in**：不声明时预填流保持原样——否则不预填的部署会把第一句话
+  当成思考直到一个永远不会来的 `</think>`；流中显式的 `<think>` 标签无论是否声明都会拆分。
 - **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
   （`TurnContext::reasoning_control_emitted`，重试与工具续步合并）→ `EventMsg::ReasoningControl`
   → app-server `reasoningControl` 通知（`threadId/turnId/requested/effective/reason`）。它是

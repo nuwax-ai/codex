@@ -192,6 +192,10 @@ pub struct Provider {
     /// extension, 2026-12-06). Unset: `output_config.effort` alone. See
     /// `ThinkingEffortStyle` and `ModelProviderInfo::thinking_effort_style`.
     pub thinking_effort_style: Option<ThinkingEffortStyle>,
+    /// Fork (2026-12-11): the deployment's template prefills the opening
+    /// `<think>` tag; the Chat bridge splits the inline thinking out of the
+    /// content. See `ModelProviderInfo::thinking_inline`.
+    pub thinking_inline: bool,
 }
 
 impl Provider {

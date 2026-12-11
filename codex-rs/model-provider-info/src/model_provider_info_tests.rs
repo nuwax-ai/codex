@@ -17,6 +17,7 @@ fn runtime_internal_metadata_opt_in_is_not_serialized_or_configurable() {
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
         provider_id: None,
         include_internal_metadata: true,
         ..Default::default()
@@ -132,6 +133,7 @@ base_url = "http://localhost:11434/v1"
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -186,6 +188,7 @@ query_params = { api-version = "2025-04-01-preview" }
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -244,6 +247,7 @@ supports_standalone_web_search = true
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
         provider_id: None,
         include_internal_metadata: false,
     };
@@ -498,6 +502,7 @@ fn test_create_amazon_bedrock_provider() {
             thinking_off: None,
             reasoning_can_disable: None,
             thinking_effort_style: None,
+            thinking_inline: None,
             provider_id: None,
             include_internal_metadata: false,
         }
@@ -1680,6 +1685,7 @@ fn reasoning_can_disable_and_thinking_off_must_agree() {
     let provider = ModelProviderInfo {
         reasoning_can_disable: Some(true),
         thinking_effort_style: None,
+        thinking_inline: None,
         ..info.clone()
     }
     .to_api_provider(/*auth_mode*/ None)
@@ -1712,4 +1718,44 @@ fn reasoning_can_disable_false_needs_declared_tiers() {
     info.reasoning_can_disable = Some(false);
     info.reasoning_effort_levels = Some(vec!["low".to_owned(), "high".to_owned()]);
     info.validate().expect("false beside tiers is consistent");
+}
+
+#[test]
+fn thinking_inline_is_gated_to_the_rig_chat_wire() {
+    let mut info = ModelProviderInfo {
+        wire_api: WireApi::Chat,
+        thinking_inline: Some(true),
+        ..ModelProviderInfo::create_openai_provider(Some("https://example.test".to_owned()))
+    };
+    info.validate().expect("chat + rig: accepted");
+    assert!(
+        info.to_api_provider(None)
+            .expect("resolves")
+            .thinking_inline
+    );
+
+    info.wire_api = WireApi::Anthropic;
+    let error = info.validate().expect_err("anthropic wire");
+    assert!(
+        error.contains("thinking_inline applies to the chat wire only"),
+        "{error}"
+    );
+
+    info.wire_api = WireApi::Chat;
+    info.experimental_bridge = Some(ChatBridge::Genai);
+    let error = info.validate().expect_err("genai bridge");
+    assert!(
+        error.contains("thinking_inline is implemented by the rig bridge only"),
+        "{error}"
+    );
+
+    // Unset/false: no split (the default).
+    info.experimental_bridge = None;
+    info.thinking_inline = Some(false);
+    assert!(
+        !info
+            .to_api_provider(None)
+            .expect("resolves")
+            .thinking_inline
+    );
 }

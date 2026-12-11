@@ -41,6 +41,18 @@ pub(crate) struct PendingRigMessage {
     tool_segment_ids: std::collections::HashMap<String, String>,
     text_buffer: String,
     text_item_id: Option<String>,
+    /// Fork (2026-12-11): a template-prefilled `<think>` block arriving as
+    /// ordinary content. `true` from the first text delta until the closing
+    /// `</think>` is seen (or the stream ends); text in that span is routed to
+    /// a Reasoning item instead of the message.
+    inline_thinking: bool,
+    inline_thinking_decided: bool,
+    /// Whether the deployment's template prefills the opening `<think>` tag
+    /// (provider field `thinking_inline`); `None`/`false` disables the
+    /// prefilled rule — an explicit `<think>` in the stream still splits.
+    prefilled_think: Option<bool>,
+    /// Holds text that might be the start of a `</think>` tag split across deltas.
+    inline_pending_tag: String,
     reasoning: crate::reasoning::ReasoningState,
     reasoning_item_id: Option<String>,
     source: String,
@@ -52,6 +64,9 @@ pub(crate) struct PendingRigMessage {
     tool_positions: HashSet<String>,
     suffix: Vec<DeferredOutput>,
 }
+
+/// The reasoning part id for a template-prefilled inline `<think>` span.
+const INLINE_THINKING_PART_ID: &str = "inline-think";
 
 pub(crate) fn unique_suffix() -> String {
     use std::sync::atomic::AtomicU64;
@@ -79,6 +94,10 @@ impl PendingRigMessage {
             segments: Vec::new(),
             tool_segment_ids: std::collections::HashMap::new(),
             text_buffer: String::new(),
+            inline_thinking: false,
+            inline_thinking_decided: false,
+            prefilled_think: None,
+            inline_pending_tag: String::new(),
             text_item_id: None,
             reasoning: Default::default(),
             reasoning_item_id: None,
@@ -92,6 +111,13 @@ impl PendingRigMessage {
             suffix: Vec::new(),
         }
     }
+    /// Declares whether the deployment's template prefills the opening
+    /// `<think>` tag (see `push_inline_text`). Chat only.
+    pub(crate) fn with_prefilled_think(mut self, prefilled: bool) -> Self {
+        self.prefilled_think = Some(prefilled);
+        self
+    }
+
     pub(crate) fn response_id(&self) -> &str {
         &self.response_id
     }
@@ -137,6 +163,126 @@ impl PendingRigMessage {
         Ok(())
     }
 
+    /// Routes a content delta under the inline-`<think>` rule (see the field).
+    ///
+    /// A delta that begins with `<think>` (or the very first delta of a stream
+    /// whose template prefilled the opening tag) opens the thinking span. The
+    /// span closes at `</think>`; text before it is thinking, text after it is
+    /// the answer. A tag split across deltas is held back until it resolves.
+    /// A stream with no `</think>` at all is left as plain text: the model
+    /// simply did not think.
+    fn push_inline_text(&mut self, text: &str, events: &mut Vec<ResponseEvent>) {
+        let mut rest = text;
+        // An explicit opening tag is unambiguous and always opens a span,
+        // wherever it appears (before it, the text is the answer).
+        if !self.inline_thinking {
+            if let Some(pos) = rest.find("<think>") {
+                let (before, after) = rest.split_at(pos);
+                self.push_plain_text(before, events);
+                rest = &after["<think>".len()..];
+                self.inline_thinking_decided = true;
+                self.inline_thinking = true;
+            }
+        }
+        if !self.inline_thinking && !self.inline_thinking_decided {
+            if self.prefilled_think.unwrap_or(false)
+                && !rest.contains('<')
+                && self.text_buffer.is_empty()
+                && self.reasoning_item_id.is_none()
+                && self.active_reasoning_parts.is_empty()
+                && self.closed_reasoning_parts.is_empty()
+            {
+                // Template-prefilled opening tag (vLLM/SGLang Qwen templates
+                // whose chat template ends the assistant turn with a bare
+                // `<think>`): the stream's first text IS thinking until a
+                // closing tag says otherwise. Opt-in per provider
+                // (`thinking_inline`): a deployment that does not prefill
+                // would otherwise have its first sentence shown as thinking
+                // until a `</think>` that never comes.
+                self.inline_thinking = true;
+            } else {
+                self.inline_thinking_decided = true;
+            }
+        }
+        if !self.inline_thinking {
+            self.push_plain_text(rest, events);
+            return;
+        }
+        // Thinking span: look for the closing tag, holding back a possible partial tag.
+        let mut buffer = std::mem::take(&mut self.inline_pending_tag);
+        buffer.push_str(rest);
+        if let Some(pos) = buffer.find("</think>") {
+            let (thinking, after) = buffer.split_at(pos);
+            self.inline_thinking_decided = true;
+            self.inline_thinking = false;
+            self.inline_pending_tag.clear();
+            self.push_thinking_text(thinking, events);
+            self.finish_inline_thinking(events);
+            let after = after["</think>".len()..].trim_start();
+            self.push_plain_text(after, events);
+            return;
+        }
+        // No closing tag yet: emit what cannot be part of one, hold the rest.
+        let hold = buffer.rfind('<').map(|pos| pos).unwrap_or(buffer.len());
+        let (emit, held) = buffer.split_at(hold);
+        self.push_thinking_text(emit, events);
+        self.inline_pending_tag = held.to_string();
+    }
+
+    fn push_thinking_text(&mut self, text: &str, events: &mut Vec<ResponseEvent>) {
+        if text.is_empty() {
+            return;
+        }
+        let id = INLINE_THINKING_PART_ID.to_string();
+        if !self.active_reasoning_parts.contains(&id) {
+            finish_text(self, events);
+            self.reasoning_added(&id, events).ok();
+            self.open_reasoning_parts.insert(id.clone());
+        }
+        let index = self.reasoning.delta(id, text);
+        events.push(ResponseEvent::ReasoningContentDelta {
+            delta: text.to_owned(),
+            content_index: index as i64,
+        });
+    }
+
+    /// Ends an inline thinking span: the reasoning item is closed with the
+    /// text accumulated so far (no native block to complete it).
+    fn finish_inline_thinking(&mut self, events: &mut Vec<ResponseEvent>) {
+        let id = INLINE_THINKING_PART_ID.to_string();
+        // Close the part without a native block: `finish_reasoning` builds
+        // the item from the text the deltas accumulated.
+        if self.open_reasoning_parts.remove(&id) {
+            finish_reasoning(self, events);
+        }
+    }
+
+    fn open_text_item(&mut self, events: &mut Vec<ResponseEvent>) {
+        if self.text_item_id.is_some() {
+            return;
+        }
+        let id = self.new_segment(crate::hosted_replay::SegmentKind::Text);
+        self.text_item_id = Some(id.clone());
+        events.push(ResponseEvent::OutputItemAdded(ResponseItem::Message {
+            id: Some(ResponseItemId::from_server(id)),
+            role: "assistant".into(),
+            content: vec![],
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+            encrypted_content: None,
+            status: None,
+        }));
+    }
+
+    fn push_plain_text(&mut self, text: &str, events: &mut Vec<ResponseEvent>) {
+        if text.is_empty() {
+            return;
+        }
+        self.open_text_item(events);
+        self.text_buffer.push_str(text);
+        events.push(ResponseEvent::OutputTextDelta(text.to_owned()));
+    }
+
     fn tool_position(&mut self, id: &str, events: &mut Vec<ResponseEvent>) {
         if !self.open_reasoning_parts.is_empty()
             && let Some(reasoning_id) = &self.reasoning_item_id
@@ -174,22 +320,31 @@ pub(crate) fn rig_event_to_response_events(
     let mut events = Vec::new();
     match event {
         Item::Event(StreamEvent::Text { text, .. }) => {
-            finish_reasoning(pending, &mut events);
-            if pending.text_item_id.is_none() {
-                let id = pending.new_segment(crate::hosted_replay::SegmentKind::Text);
-                pending.text_item_id = Some(id.clone());
-                events.push(ResponseEvent::OutputItemAdded(ResponseItem::Message {
-                    id: Some(ResponseItemId::from_server(id)),
-                    role: "assistant".into(),
-                    content: vec![],
-                    phase: None,
-                    internal_chat_message_metadata_passthrough: None,
-                    encrypted_content: None,
-                    status: None,
-                }));
+            // Fork (2026-12-11): a text delta may be answer text or — under
+            // the inline-`<think>` rule — thinking. The routing opens the item
+            // it needs (and closes the other) lazily, so the previous
+            // "close reasoning, open message" prefix only applies when the
+            // delta turns out to be answer text.
+            if !pending.inline_thinking
+                && pending.text_buffer.is_empty()
+                && pending.text_item_id.is_none()
+            {
+                // Possibly the start of an inline span: decide without opening the message yet.
+                let opens_span = text.starts_with("<think>")
+                    || (pending.prefilled_think.unwrap_or(false)
+                        && !text.contains('<')
+                        && pending.reasoning_item_id.is_none()
+                        && pending.active_reasoning_parts.is_empty()
+                        && pending.closed_reasoning_parts.is_empty());
+                if !opens_span {
+                    finish_reasoning(pending, &mut events);
+                    pending.open_text_item(&mut events);
+                }
+            } else if !pending.inline_thinking && pending.text_item_id.is_none() {
+                finish_reasoning(pending, &mut events);
+                pending.open_text_item(&mut events);
             }
-            pending.text_buffer.push_str(&text);
-            events.push(ResponseEvent::OutputTextDelta(text));
+            pending.push_inline_text(&text, &mut events);
         }
         Item::Event(StreamEvent::Reasoning { part, text }) => {
             let id = part_key(part);
@@ -413,13 +568,34 @@ pub(crate) fn handle_stream_terminal(
 }
 
 fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<ResponseEvent>, ApiError> {
+    // Fork (2026-12-11): a still-open inline `<think>` span closes with the
+    // stream; any held partial tag was ordinary thinking text after all. It
+    // has no native block to confirm it, so it is closed here, before the
+    // unconfirmed-reasoning guard that only concerns rig's own parts.
+    let mut inline_events = Vec::new();
+    if pending.inline_thinking {
+        let held = std::mem::take(&mut pending.inline_pending_tag);
+        if !held.is_empty() {
+            let id = INLINE_THINKING_PART_ID.to_string();
+            if !pending.active_reasoning_parts.contains(&id) {
+                pending.reasoning_added(&id, &mut inline_events).ok();
+                pending.open_reasoning_parts.insert(id.clone());
+            }
+            let index = pending.reasoning.delta(id, &held);
+            inline_events.push(ResponseEvent::ReasoningContentDelta {
+                delta: held,
+                content_index: index as i64,
+            });
+        }
+        pending.finish_inline_thinking(&mut inline_events);
+    }
     if !pending.open_reasoning_parts.is_empty() {
         return Err(ApiError::Stream(
             "stream ended with unconfirmed reasoning".into(),
         ));
     }
     let mut tool_events = pending.tools.finish()?;
-    let mut events = Vec::new();
+    let mut events = inline_events;
     finish_reasoning(pending, &mut events);
     finish_text(pending, &mut events);
     if !pending.suffix.is_empty() {

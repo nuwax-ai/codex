@@ -439,3 +439,175 @@ mod custom_tool_response_tests {
         assert!(!pending.completed_emitted());
     }
 }
+
+#[cfg(test)]
+mod inline_think {
+    use super::*;
+    use crate::convert_response::PendingRigMessage;
+    use rig_core::completion::request::FinishReason;
+    use rig_core::streaming::{Item, Part, PartKind, StreamEvent};
+
+    fn part_of(index: u32) -> Part {
+        serde_json::from_value(serde_json::Value::from(index)).expect("Part is transparent")
+    }
+
+    fn drive(deltas: &[&str]) -> Vec<ResponseEvent> {
+        drive_with(deltas, true)
+    }
+
+    fn drive_with(deltas: &[&str], prefilled: bool) -> Vec<ResponseEvent> {
+        let mut pending =
+            PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into())
+                .with_prefilled_think(prefilled);
+        let mut out = Vec::new();
+        for text in deltas {
+            out.extend(
+                crate::convert_response::rig_event_to_response_events(
+                    Item::Event(StreamEvent::Text {
+                        part: part_of(0),
+                        text: (*text).to_owned(),
+                    }),
+                    &mut pending,
+                )
+                .expect("events"),
+            );
+        }
+        out.extend(
+            crate::convert_response::handle_stream_terminal(
+                StreamTerminal {
+                    finish_reason: Some(FinishReason::Stop),
+                    response_id: None,
+                    model: None,
+                    usage: rig_core::completion::Usage::default(),
+                },
+                &mut pending,
+            )
+            .expect("terminal"),
+        );
+        out
+    }
+
+    fn joined<'a>(
+        events: &'a [ResponseEvent],
+        pick: fn(&'a ResponseEvent) -> Option<&'a str>,
+    ) -> String {
+        events.iter().filter_map(pick).collect()
+    }
+
+    fn reasoning_text(e: &ResponseEvent) -> Option<&str> {
+        match e {
+            ResponseEvent::ReasoningContentDelta { delta, .. } => Some(delta.as_str()),
+            _ => None,
+        }
+    }
+
+    fn answer_text(e: &ResponseEvent) -> Option<&str> {
+        match e {
+            ResponseEvent::OutputTextDelta(delta) => Some(delta.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Fork (2026-12-11): a vLLM/Qwen template prefills the opening `<think>`
+    /// and the model's content carries the thinking, then a closing `</think>`,
+    /// then the answer. The thinking must surface as a Reasoning item, never
+    /// as the message.
+    #[test]
+    fn a_template_prefilled_think_block_becomes_reasoning_not_the_answer() {
+        let events = drive(&[" The user asks", " for a sum. ", "</think> 38, 84"]);
+        assert_eq!(
+            joined(&events, reasoning_text),
+            " The user asks for a sum. "
+        );
+        assert_eq!(joined(&events, answer_text), "38, 84");
+        let done_reasoning = events.iter().any(|e| {
+            matches!(
+                e,
+                ResponseEvent::OutputItemDone(ResponseItem::Reasoning {
+                    content: Some(_),
+                    ..
+                })
+            )
+        });
+        assert!(done_reasoning, "the thinking is closed as a reasoning item");
+    }
+
+    #[test]
+    fn a_closing_tag_split_across_deltas_is_recognised() {
+        let events = drive(&[" thinking", " more </thi", "nk> the answer"]);
+        assert_eq!(joined(&events, reasoning_text), " thinking more ");
+        assert_eq!(joined(&events, answer_text), "the answer");
+    }
+
+    #[test]
+    fn an_explicit_open_tag_also_splits() {
+        // Deltas: the answer before the tag, the tag + thinking + closing tag, the rest.
+        // The declaration is off here: text before an explicit tag is never thinking.
+        let events = drive_with(&["before ", "<think>reasoned</think>", "after"], false);
+        // Text before an explicit opening tag is the answer; the tag itself opens the span.
+        assert_eq!(joined(&events, reasoning_text), "reasoned");
+        assert_eq!(joined(&events, answer_text), "before after");
+    }
+
+    #[test]
+    fn a_stream_that_never_closes_the_span_stays_reasoning() {
+        // Prefilled opening, no closing tag: everything is thinking, nothing is a message.
+        let events = drive(&[" still thinking", " and more"]);
+        assert_eq!(joined(&events, reasoning_text), " still thinking and more");
+        assert_eq!(joined(&events, answer_text), "");
+    }
+
+    #[test]
+    fn a_plain_answer_stream_is_untouched_even_when_the_declaration_is_on() {
+        // A first delta that is not plain text (starts with '<' but not the tag) is a normal answer.
+        let events = drive(&["<b>38</b>", " and 84"]);
+        assert_eq!(joined(&events, reasoning_text), "");
+        assert_eq!(joined(&events, answer_text), "<b>38</b> and 84");
+    }
+
+    #[test]
+    fn without_the_declaration_a_prefilled_stream_stays_plain_text() {
+        // Opt-in: a deployment that did not declare `thinking_inline` keeps the
+        // whole stream as the answer, whatever it looks like.
+        let events = drive_with(&[" thinking", " more </think> the answer"], false);
+        assert_eq!(joined(&events, reasoning_text), "");
+        assert_eq!(
+            joined(&events, answer_text),
+            " thinking more </think> the answer"
+        );
+    }
+
+    #[test]
+    fn an_explicit_tag_splits_without_the_declaration() {
+        // An explicit `<think>` is unambiguous; it splits regardless of the declaration.
+        let events = drive_with(&["<think>reasoned</think>", "after"], false);
+        assert_eq!(joined(&events, reasoning_text), "reasoned");
+        assert_eq!(joined(&events, answer_text), "after");
+    }
+
+    #[test]
+    fn a_reasoning_content_stream_is_untouched() {
+        // Native reasoning_content (rig Reasoning events) and the text after it: no inline split.
+        let mut pending =
+            PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into());
+        let mut out = Vec::new();
+        let reasoning = Item::Event(StreamEvent::Reasoning {
+            part: part_of(1),
+            text: "native".to_owned(),
+        });
+        out.extend(
+            crate::convert_response::rig_event_to_response_events(reasoning, &mut pending)
+                .expect("events"),
+        );
+        let text = Item::Event(StreamEvent::Text {
+            part: part_of(0),
+            text: "answer".to_owned(),
+        });
+        out.extend(
+            crate::convert_response::rig_event_to_response_events(text, &mut pending)
+                .expect("events"),
+        );
+        assert_eq!(joined(&out, reasoning_text), "native");
+        assert_eq!(joined(&out, answer_text), "answer");
+    }
+}

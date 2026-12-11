@@ -191,6 +191,48 @@ async fn no_endpoint_or_model_name_inference() {
 }
 
 #[tokio::test]
+async fn a_template_prefilled_think_block_streams_as_reasoning_with_the_declaration() {
+    // Fork (2026-12-11): a vLLM/Qwen template prefills the opening `<think>`;
+    // the model's content carries the thinking, a closing `</think>`, then the
+    // answer. With the provider's `thinking_inline` declaration the Chat wire
+    // splits that span into a reasoning item; without it the stream is left
+    // as the message (opt-in: a deployment that does not prefill would
+    // otherwise have its first sentence shown as thinking).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = super::error_tests::provider(listener.local_addr().unwrap());
+    provider.thinking_inline = true;
+    let body = "data: {\"choices\":[{\"delta\":{\"content\":\" thinking\"}}]}\n\n\
+                data: {\"choices\":[{\"delta\":{\"content\":\" more </think> the answer\"}}]}\n\n\
+                data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                data: [DONE]\n\n";
+    let server = tokio::spawn(async move { support::serve_payload(&listener, body).await });
+    let mut request = support::request(vec![support::user()]);
+    let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
+    let mut stream = stream_via_rig(
+        &request,
+        &provider,
+        &auth,
+        http::HeaderMap::new(),
+        RigProtocol::Chat,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("reaches the wire");
+    let mut reasoning = String::new();
+    let mut answer = String::new();
+    while let Some(Ok(event)) = stream.next().await {
+        match event {
+            ResponseEvent::ReasoningContentDelta { delta, .. } => reasoning.push_str(&delta),
+            ResponseEvent::OutputTextDelta(delta) => answer.push_str(&delta),
+            _ => {}
+        }
+    }
+    server.await.unwrap();
+    assert_eq!(reasoning, " thinking more ");
+    assert_eq!(answer, "the answer");
+}
+
+#[tokio::test]
 async fn explicit_false_refuses_before_any_request() {
     let (body, _, error) = run(Some(ReasoningEffort::None), |p| {
         p.reasoning_can_disable = Some(false);

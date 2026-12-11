@@ -826,6 +826,7 @@ mod tests {
             thinking_off: None,
             reasoning_can_disable: None,
             thinking_effort_style: None,
+            thinking_inline: false,
         };
         // No catalog row, nothing declared: the pre-existing rule.
         assert!(!resolve_can_disable(&provider, "qwen4-35b-a3b"));
@@ -915,6 +916,7 @@ mod tests {
             thinking_off: None,
             reasoning_can_disable: None,
             thinking_effort_style: None,
+            thinking_inline: false,
         }
     }
 

@@ -672,6 +672,7 @@ fn stream_via_rig_attempt(
             tx.clone(),
             rig_stream,
             crate::stream_pump::PumpContext {
+                prefilled_think: api_provider.thinking_inline,
                 protocol,
                 idle_timeout,
                 pause_depth,

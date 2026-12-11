@@ -1803,6 +1803,7 @@ async fn send_provider_auth_request(server: &MockServer, auth: ModelProviderAuth
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
     };
 
     send_request_with_provider(provider).await;
@@ -3326,6 +3327,7 @@ async fn azure_responses_request_does_not_store_and_preserves_prefixed_item_ids(
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
     };
 
     let codex_home = TempDir::new().unwrap();
@@ -4192,6 +4194,7 @@ async fn azure_overrides_assign_properties_used_for_responses_url() {
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
     };
 
     // Init session
@@ -4296,6 +4299,7 @@ async fn env_var_overrides_loaded_auth() {
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
     };
 
     // Init session

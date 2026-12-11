@@ -82,6 +82,7 @@ fn rig_image_provider(base_url: &str, wire_api: WireApi) -> ModelProviderInfo {
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
     }
 }
 

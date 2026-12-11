@@ -36,10 +36,10 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 mod capabilities;
-mod thinking_config;
 mod catalog_overrides;
 mod gateway_oauth;
 mod oauth_session;
+mod thinking_config;
 pub use capabilities::ModelProviderCapabilities;
 pub use capabilities::RemoteCompactionSupport;
 pub use catalog_overrides::ignores_catalog_defaults;
@@ -397,6 +397,16 @@ pub struct ModelProviderInfo {
     /// config load. Chat and Responses ignore the field's meaning because they
     /// never read it, so it is refused there rather than accepted uselessly.
     pub thinking_effort_style: Option<String>,
+    /// Fork (nuwax-codex, 2026-12-11): the deployment's chat template prefills
+    /// the opening `<think>` tag, so the model's ordinary content carries the
+    /// thinking followed by a closing `</think>` (vLLM/SGLang Qwen templates
+    /// served without a reasoning parser). With `true`, the Chat bridge splits
+    /// that span into a Reasoning item so hosts show it as thinking instead of
+    /// as the answer. Opt-in: a deployment that does not prefill would
+    /// otherwise have its first sentence shown as thinking until a
+    /// `</think>` that never comes. An explicit `<think>` in the stream is
+    /// split regardless. Chat wire + rig bridge only.
+    pub thinking_inline: Option<bool>,
     /// Fork (nuwax-codex): the model slugs this provider serves, declared by
     /// the user. When set, `/model` lists exactly these slugs — replacing the
     /// bundled OpenAI seed that env-key providers without a catalog URL would
@@ -553,6 +563,20 @@ other non-default provider fields are not supported"
         // Fork (2026-12-04): the Chat wire's per-model off mechanism is a
         // closed vocabulary, so a typo must fail at config load instead of at
         // the first request that happens to name that model.
+        if self.thinking_inline == Some(true) && self.wire_api != WireApi::Chat {
+            return Err(format!(
+                "thinking_inline applies to the chat wire only; this provider uses `{}`",
+                self.wire_api
+            ));
+        }
+        if self.thinking_inline == Some(true)
+            && !matches!(self.experimental_bridge, None | Some(ChatBridge::Rig))
+        {
+            return Err(
+                "thinking_inline is implemented by the rig bridge only; leave experimental_bridge unset or set it to `rig`"
+                    .to_string(),
+            );
+        }
         // Fork (2026-12-06): the Anthropic wire's effort spelling is a closed
         // vocabulary too, and only one path applies it.
         if let Some(style) = &self.thinking_effort_style {
@@ -905,6 +929,7 @@ other non-default provider fields are not supported"
                 .thinking_effort_style
                 .as_deref()
                 .and_then(|style| style.parse().ok()),
+            thinking_inline: self.thinking_inline.unwrap_or(false),
             // Parsed here, not at deserialization: the field is a string map so
             // `ModelProviderInfo` keeps one schema, and an unknown mechanism
             // fails provider construction (before any request) naming the
@@ -1068,6 +1093,7 @@ other non-default provider fields are not supported"
             thinking_off: None,
             reasoning_can_disable: None,
             thinking_effort_style: None,
+            thinking_inline: None,
             provider_id: None,
             include_internal_metadata: true,
         }
@@ -1123,6 +1149,7 @@ other non-default provider fields are not supported"
             thinking_off: None,
             reasoning_can_disable: None,
             thinking_effort_style: None,
+            thinking_inline: None,
             provider_id: None,
             include_internal_metadata: false,
         }
@@ -1179,6 +1206,7 @@ other non-default provider fields are not supported"
             thinking_off: None,
             reasoning_can_disable: None,
             thinking_effort_style: None,
+            thinking_inline: None,
             include_internal_metadata: false,
         }
     }
@@ -1550,6 +1578,7 @@ pub fn create_oss_provider_with_base_url(base_url: &str, wire_api: WireApi) -> M
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
         provider_id: None,
         include_internal_metadata: false,
     }
@@ -1558,4 +1587,4 @@ pub fn create_oss_provider_with_base_url(base_url: &str, wire_api: WireApi) -> M
 #[cfg(test)]
 #[path = "model_provider_info_tests.rs"]
 mod tests;
-pub use thinking_config::{parse_thinking_config, ThinkingConfig, THINKING_CONFIG_ENV};
+pub use thinking_config::{THINKING_CONFIG_ENV, ThinkingConfig, parse_thinking_config};

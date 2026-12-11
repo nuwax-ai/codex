@@ -95,6 +95,7 @@ mod tests {
             thinking_off: None,
             reasoning_can_disable: None,
             thinking_effort_style: None,
+            thinking_inline: None,
             responses_trailing_tool_result_user_turn: None,
         };
 

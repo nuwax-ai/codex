@@ -64,6 +64,7 @@ fn bridged_responses_provider(server: &MockServer) -> ModelProviderInfo {
         thinking_off: None,
         reasoning_can_disable: None,
         thinking_effort_style: None,
+        thinking_inline: None,
     }
 }
 
