@@ -268,7 +268,10 @@ impl PendingRigMessage {
     /// must read exactly like `Example: ` and then the tag. So the start is
     /// resolved against everything held so far, and a possible beginning of
     /// the tag (`<thi`) is held until a later delta completes or rules it
-    /// out. Leading whitespace is held with it, within a bound.
+    /// out. Leading whitespace is held with it for as long as it takes: a
+    /// prefix that is nothing but whitespace is either dropped (a tag
+    /// follows) or the answer's own layout, and which one it is must not
+    /// depend on a bound that one chunking crosses and another does not.
     fn resolve_stream_start<'a>(&mut self, text: &'a str) -> Start<'a> {
         if self.inline == InlineThink::Off || self.span_opened || self.answer_started {
             return Start::Plain(Cow::Borrowed(text));
@@ -279,8 +282,10 @@ impl PendingRigMessage {
         if rest.starts_with("<think>") {
             return Start::Span(rest["<think>".len()..].to_owned());
         }
-        let candidate = "<think>".starts_with(rest) && rest.len() < "<think>".len();
-        if candidate && (!rest.is_empty() || buffer.len() <= 64) {
+        // Still a possible beginning of the tag, or nothing but whitespace
+        // yet: wait for more. Holding costs no more than the message buffer
+        // would for the same text.
+        if "<think>".starts_with(rest) && rest.len() < "<think>".len() {
             self.start_hold = buffer;
             return Start::Held;
         }

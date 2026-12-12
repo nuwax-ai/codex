@@ -865,6 +865,51 @@ mod inline_think {
     }
 
     #[test]
+    fn a_long_leading_whitespace_prefix_reads_the_same_however_the_server_chunks_it() {
+        let spaces = "\n".repeat(70);
+        // …then the tag: the whitespace is not the answer, in one delta or in seventy.
+        let one = [format!("{spaces}<think>x</think>y")];
+        let two = [spaces.clone(), "<think>x</think>y".to_owned()];
+        let many: Vec<String> = std::iter::repeat_n("\n".to_owned(), 70)
+            .chain(["<think>x</think>y".to_owned()])
+            .collect();
+        for deltas in [&one[..], &two[..], &many[..]] {
+            let refs: Vec<&str> = deltas.iter().map(String::as_str).collect();
+            let events = drive_mode(&refs, InlineThink::Observe);
+            assert_eq!(
+                joined(&events, reasoning_text),
+                "x",
+                "{} deltas",
+                deltas.len()
+            );
+            assert_eq!(joined(&events, answer_text), "y", "{} deltas", deltas.len());
+            let messages = events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        ResponseEvent::OutputItemDone(ResponseItem::Message { .. })
+                    )
+                })
+                .count();
+            assert_eq!(
+                messages,
+                1,
+                "{} deltas: no whitespace-only message",
+                deltas.len()
+            );
+        }
+        // …then answer text: the whitespace is the answer's own layout, kept whole.
+        let one = [format!("{spaces}Hello")];
+        let two = [spaces.clone(), "Hello".to_owned()];
+        for deltas in [&one[..], &two[..]] {
+            let refs: Vec<&str> = deltas.iter().map(String::as_str).collect();
+            let events = drive_mode(&refs, InlineThink::Observe);
+            assert_eq!(joined(&events, answer_text), format!("{spaces}Hello"));
+        }
+    }
+
+    #[test]
     fn the_answer_keeps_its_layout_after_the_tag_however_the_server_chunks_it() {
         // An indented code block right after the tag: the separator newline
         // goes, the indentation stays, in one delta or in three.
