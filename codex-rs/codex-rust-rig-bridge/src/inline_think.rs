@@ -246,12 +246,21 @@ pub(crate) fn record(key: &Key, evidence: Evidence) {
 
 /// Watches passed-through answer text for the two tags, in the code context a
 /// Markdown reader would give them. Lines are scanned once complete, so the
-/// state of fences and inline code carries across deltas and across lines; call
-/// [`Self::finish`] before reading the flags.
+/// state of fences and inline code carries across deltas and across lines, and
+/// each byte is looked at a bounded number of times; call [`Self::finish`]
+/// before reading the flags.
 #[derive(Default)]
 pub(crate) struct TagScan {
-    /// The line that has not ended yet.
+    /// Text that is not scanned yet, from `line_start` on. The scanned part
+    /// in front of it is dropped once it outweighs what is left, and a
+    /// newline is only ever looked for in the bytes that are new, so the
+    /// work stays linear in the length of the text.
     tail: String,
+    line_start: usize,
+    /// How far though `tail` a newline has been looked for and not found.
+    /// Only bytes past it are searched again, so a line that never ends
+    /// (minified output, base64) is not rescanned with every delta.
+    searched: usize,
     in_fence: bool,
     fence_char: u8,
     /// How many marker characters opened the fence: a closing fence has the
@@ -269,10 +278,26 @@ pub(crate) struct TagScan {
 impl TagScan {
     pub(crate) fn push(&mut self, text: &str) {
         self.tail.push_str(text);
-        while let Some(nl) = self.tail.find('\n') {
-            let line: String = self.tail[..=nl].to_owned();
-            self.tail.drain(..=nl);
-            self.line(&line);
+        loop {
+            let from = self.line_start.max(self.searched);
+            match self.tail[from..].find('\n') {
+                Some(offset) => {
+                    let end = from + offset;
+                    let line: String = self.tail[self.line_start..=end].to_owned();
+                    self.line_start = end + 1;
+                    self.searched = self.line_start;
+                    self.line(&line);
+                }
+                None => {
+                    self.searched = self.tail.len();
+                    break;
+                }
+            }
+        }
+        if self.line_start > 4096 && self.line_start * 2 > self.tail.len() {
+            self.tail.drain(..self.line_start);
+            self.searched -= self.line_start;
+            self.line_start = 0;
         }
     }
 
@@ -288,8 +313,11 @@ impl TagScan {
 
     /// Scans the last, unfinished line.
     pub(crate) fn finish(&mut self) {
-        if !self.tail.is_empty() {
-            let line = std::mem::take(&mut self.tail);
+        if self.line_start < self.tail.len() {
+            let line = self.tail[self.line_start..].to_owned();
+            self.tail.clear();
+            self.line_start = 0;
+            self.searched = 0;
             self.line(&line);
         }
     }
@@ -327,7 +355,8 @@ impl TagScan {
             self.code_run = 0;
             return;
         }
-        // Inline code: a backtick run opens it, a run at least as long closes.
+        // Inline code: a backtick run opens it, and only a run of exactly the
+        // same length closes it — any other run is content, as in Markdown.
         let bytes = line.as_bytes();
         let mut i = 0;
         let mut code_run = self.code_run;
@@ -339,7 +368,7 @@ impl TagScan {
                 }
                 if code_run == 0 {
                     code_run = length;
-                } else if length >= code_run {
+                } else if length == code_run {
                     code_run = 0;
                 }
                 i += length;
@@ -575,5 +604,41 @@ mod tests {
         assert!(scan(&["````\n```\n````\n</think>\n"]).saw_close);
         // A tilde fence is not closed by backticks.
         assert!(!scan(&["~~~\n```\n</think>\n~~~\n"]).saw_close);
+    }
+
+    #[test]
+    fn a_backtick_run_of_another_length_is_content_not_the_end_of_inline_code() {
+        // Markdown: only a run of exactly the opener's length closes a code
+        // span. The shorter/longer run inside is content, and so is the tag.
+        assert!(!scan(&["`a `` b </think> c` more\n"]).saw_close);
+        assert!(!scan(&["`a ``` b </think> c` more\n"]).saw_close);
+        assert!(!scan(&["``a ` b </think> c`` more\n"]).saw_close);
+        // Outside the span, as Markdown reads it, a tag is evidence.
+        assert!(scan(&["`a `` b` x </think> more\n"]).saw_close);
+        assert!(scan(&["``a ` b`` x </think> more\n"]).saw_close);
+    }
+
+    #[test]
+    fn long_text_arriving_in_small_pieces_is_scanned_correctly() {
+        // One very long line, sixteen bytes at a time.
+        let mut s = TagScan::default();
+        let filler = "x".repeat(200_000);
+        for chunk in filler.as_bytes().chunks(16) {
+            s.push(std::str::from_utf8(chunk).expect("ascii"));
+        }
+        s.push(" then </think> answer");
+        s.finish();
+        assert!(s.saw_close);
+        // Many short lines.
+        let mut s = TagScan::default();
+        for n in 0..20_000 {
+            s.push(if n % 7 == 0 { "```\n" } else { "line\n" });
+        }
+        s.push("</think>\n");
+        s.finish();
+        // 20000 / 7 fences: an odd count leaves the last one open or closed;
+        // what matters is that the scanner kept up: decide by the fence parity.
+        let fences = (0..20_000).filter(|n| n % 7 == 0).count();
+        assert_eq!(s.saw_close, fences % 2 == 0);
     }
 }

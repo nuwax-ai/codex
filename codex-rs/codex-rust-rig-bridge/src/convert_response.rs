@@ -68,13 +68,20 @@ pub(crate) struct PendingRigMessage {
     answer_started: bool,
     /// The routing saw an explicit tag open the span (not the scanner).
     saw_explicit_open: bool,
-    /// Stream start: a possible beginning of `<think>` split across deltas.
+    /// Stream start: text whose role is not decided yet — leading
+    /// whitespace, and a possible beginning of `<think>` split across deltas.
     start_hold: String,
+    /// How many leading bytes of `start_hold` are known to be whitespace.
+    /// Only bytes beyond it are ever looked at again.
+    start_ws: usize,
     /// After a closing tag: the whitespace seen so far is held until the
     /// answer's first character shows whether it is the separator or the
-    /// answer's own indentation (see `answer_after_tag`).
+    /// answer's own indentation (see `answer_after_tag`). `after_tag_ws_only`
+    /// says whether nothing but whitespace has arrived yet, so that is
+    /// decided from each delta alone.
     trim_after_tag: bool,
     after_tag_ws: String,
+    after_tag_ws_only: bool,
     /// `Observe`: a native reasoning part arrived, and `scan` watches the
     /// passed-through text for the tags in code context.
     saw_native_reasoning: bool,
@@ -165,8 +172,10 @@ impl PendingRigMessage {
             answer_started: false,
             saw_explicit_open: false,
             start_hold: String::new(),
+            start_ws: 0,
             trim_after_tag: false,
             after_tag_ws: String::new(),
+            after_tag_ws_only: false,
             saw_native_reasoning: false,
             scan: crate::inline_think::TagScan::default(),
             inline_pending_tag: String::new(),
@@ -272,25 +281,37 @@ impl PendingRigMessage {
     /// prefix that is nothing but whitespace is either dropped (a tag
     /// follows) or the answer's own layout, and which one it is must not
     /// depend on a bound that one chunking crosses and another does not.
+    ///
+    /// Such a prefix can last for the whole stream, so each delta looks at
+    /// its own bytes only — never at the prefix again — and the work stays
+    /// linear in the length of the text.
     fn resolve_stream_start<'a>(&mut self, text: &'a str) -> Start<'a> {
         if self.inline == InlineThink::Off || self.span_opened || self.answer_started {
             return Start::Plain(Cow::Borrowed(text));
         }
-        let mut buffer = std::mem::take(&mut self.start_hold);
-        buffer.push_str(text);
-        let rest = buffer.trim_start();
-        if rest.starts_with("<think>") {
-            return Start::Span(rest["<think>".len()..].to_owned());
+        let scanned = self.start_hold.len();
+        self.start_hold.push_str(text);
+        if self.start_ws == scanned {
+            // Everything before this delta was whitespace: so is whatever
+            // the delta opens with, and no more of it is looked at again.
+            let fresh = self.start_hold.split_at(scanned).1;
+            self.start_ws += fresh.len() - fresh.trim_start().len();
         }
-        // Still a possible beginning of the tag, or nothing but whitespace
-        // yet: wait for more. Holding costs no more than the message buffer
-        // would for the same text.
-        if "<think>".starts_with(rest) && rest.len() < "<think>".len() {
-            self.start_hold = buffer;
-            return Start::Held;
+        let rest = &self.start_hold[self.start_ws..];
+        let tag = rest.starts_with("<think>");
+        if !tag && !("<think>".starts_with(rest) && rest.len() < "<think>".len()) {
+            // Answer text (or, under `Split`, thinking): the held prefix
+            // with it, handed over once.
+            self.start_ws = 0;
+            return Start::Plain(Cow::Owned(std::mem::take(&mut self.start_hold)));
         }
-        self.start_hold.clear();
-        Start::Plain(Cow::Owned(buffer))
+        if tag {
+            self.start_ws = 0;
+            let after = rest["<think>".len()..].to_owned();
+            self.start_hold.clear();
+            return Start::Span(after);
+        }
+        Start::Held
     }
 
     /// Routes a content delta under the inline-`<think>` rule (see the field).
@@ -334,12 +355,16 @@ impl PendingRigMessage {
             // however the server chunks them.
             let trimmed;
             let text: &str = if self.trim_after_tag {
-                self.after_tag_ws.push_str(text);
-                if self.after_tag_ws.trim().is_empty() {
+                // Still nothing but whitespace: this delta alone says so, and
+                // what was held is not looked at again.
+                if self.after_tag_ws_only && text.trim().is_empty() {
+                    self.after_tag_ws.push_str(text);
                     return;
                 }
-                let held = std::mem::take(&mut self.after_tag_ws);
                 self.trim_after_tag = false;
+                self.after_tag_ws_only = false;
+                let mut held = std::mem::take(&mut self.after_tag_ws);
+                held.push_str(text);
                 trimmed = answer_after_tag(&held).to_owned();
                 &trimmed
             } else {
@@ -371,6 +396,7 @@ impl PendingRigMessage {
                 // by the answer's first character, in this delta or a later one.
                 self.trim_after_tag = true;
                 self.after_tag_ws = after.to_owned();
+                self.after_tag_ws_only = true;
             } else {
                 self.push_plain_text(answer_after_tag(after), events);
             }
@@ -756,6 +782,8 @@ fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<Response
     // Nothing but whitespace followed the closing tag: there is no answer.
     pending.trim_after_tag = false;
     pending.after_tag_ws.clear();
+    pending.after_tag_ws_only = false;
+    pending.start_ws = 0;
     if pending.inline_thinking {
         let held = std::mem::take(&mut pending.inline_pending_tag);
         if !held.is_empty() {

@@ -942,4 +942,43 @@ mod inline_think {
             assert_eq!(joined(&events, answer_text), "", "{deltas:?}");
         }
     }
+    fn pieces(text: &str) -> Vec<String> {
+        text.as_bytes()
+            .chunks(16)
+            .map(|chunk| String::from_utf8(chunk.to_vec()).expect("ascii"))
+            .collect()
+    }
+
+    #[test]
+    fn a_whitespace_prefix_arriving_in_small_pieces_is_resolved_from_the_new_bytes_only() {
+        // 40,000 spaces sixteen bytes at a time, then the tag.
+        let prefix = " ".repeat(40_000);
+        let mut deltas = pieces(&prefix);
+        deltas.push("<think>x</think>y".to_owned());
+        let refs: Vec<&str> = deltas.iter().map(String::as_str).collect();
+        let events = drive_mode(&refs, InlineThink::Observe);
+        assert_eq!(joined(&events, reasoning_text), "x");
+        assert_eq!(joined(&events, answer_text), "y");
+
+        // …then answer text: the whitespace is the answer's own, kept whole.
+        let mut deltas = pieces(&prefix);
+        deltas.push("Hello".to_owned());
+        let refs: Vec<&str> = deltas.iter().map(String::as_str).collect();
+        let events = drive_mode(&refs, InlineThink::Observe);
+        assert_eq!(joined(&events, answer_text), format!("{prefix}Hello"));
+
+        // After a closing tag the same: a newline and then four thousand
+        // spaces sixteen bytes at a time, then more indentation: the newline is
+        // the separator, every space after it is the answer's.
+        let mut deltas = vec![" a</think>".to_owned()];
+        deltas.extend(pieces(&format!("\n{}", " ".repeat(4_000))));
+        deltas.push("    code".to_owned());
+        let refs: Vec<&str> = deltas.iter().map(String::as_str).collect();
+        let events = drive_mode(&refs, InlineThink::Split);
+        assert_eq!(joined(&events, reasoning_text), " a");
+        assert_eq!(
+            joined(&events, answer_text),
+            format!("{}code", " ".repeat(4_004))
+        );
+    }
 }

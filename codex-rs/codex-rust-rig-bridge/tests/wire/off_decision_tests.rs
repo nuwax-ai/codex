@@ -627,3 +627,26 @@ async fn under_a_declaration_the_split_does_not_depend_on_chunking_either() {
         assert_eq!(answer, "    code");
     }
 }
+
+/// A backtick run of another length does not end inline code, so a tag shown
+/// inside it is not evidence: the next round's ordinary answer stays whole.
+#[tokio::test]
+async fn a_tag_shown_inside_inline_code_does_not_poison_the_next_round() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let shown = "data: {\"choices\":[{\"delta\":{\"content\":\"`a `` b </think> c` more\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "tick-model", shown).await;
+    assert_eq!(reasoning, "");
+    assert_eq!(answer, "`a `` b </think> c` more");
+    let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "tick-model", plain).await;
+    assert_eq!(
+        reasoning, "",
+        "nothing was learned from a tag inside inline code"
+    );
+    assert_eq!(answer, " a plain answer");
+}
