@@ -44,12 +44,6 @@ pub(crate) struct PendingRigMessage {
     tool_segment_ids: std::collections::HashMap<String, String>,
     text_buffer: String,
     text_item_id: Option<String>,
-    /// Fork (2026-12-11): a template-prefilled `<think>` block arriving as
-    /// ordinary content. `true` from the first text delta until the closing
-    /// `</think>` is seen (or the stream ends); text in that span is routed to
-    /// a Reasoning item instead of the message.
-    inline_thinking: bool,
-    inline_thinking_decided: bool,
     /// Fork (2026-12-12): how the deployment's template treats the opening
     /// `<think>` tag (see `crate::inline_think`). `Split` enables the
     /// prefilled rule — declared on the provider, or learned from the
@@ -59,35 +53,14 @@ pub(crate) struct PendingRigMessage {
     inline: InlineThink,
     /// What this stream is evidence for (deployment + model + thinking knobs).
     inline_key: Option<crate::inline_think::Key>,
-    /// `Split`: the closing tag was found, and some thinking was emitted.
-    inline_closed: bool,
-    inline_emitted: bool,
-    /// A thinking span already opened in this stream (explicit or prefilled).
-    span_opened: bool,
-    /// Non-whitespace answer text was emitted: the stream's start is decided.
-    answer_started: bool,
-    /// The routing saw an explicit tag open the span (not the scanner).
-    saw_explicit_open: bool,
-    /// Stream start: text whose role is not decided yet — leading
-    /// whitespace, and a possible beginning of `<think>` split across deltas.
-    start_hold: String,
-    /// How many leading bytes of `start_hold` are known to be whitespace.
-    /// Only bytes beyond it are ever looked at again.
-    start_ws: usize,
-    /// After a closing tag: the whitespace seen so far is held until the
-    /// answer's first character shows whether it is the separator or the
-    /// answer's own indentation (see `answer_after_tag`). `after_tag_ws_only`
-    /// says whether nothing but whitespace has arrived yet, so that is
-    /// decided from each delta alone.
-    trim_after_tag: bool,
-    after_tag_ws: String,
-    after_tag_ws_only: bool,
+    /// Where the stream stands with its inline `<think>`. Every rule below
+    /// reads this and nothing else: a combination of flags that cannot
+    /// happen cannot be written either.
+    inline_state: Inline,
     /// `Observe`: a native reasoning part arrived, and `answer_text` keeps
     /// the passed-through text for the code-aware evidence check.
     saw_native_reasoning: bool,
     answer_text: crate::inline_think::AnswerText,
-    /// Holds text that might be the start of a `</think>` tag split across deltas.
-    inline_pending_tag: String,
     reasoning: crate::reasoning::ReasoningState,
     reasoning_item_id: Option<String>,
     source: String,
@@ -111,6 +84,28 @@ enum Start<'a> {
     Span(String),
     /// Text to route: the answer, or thinking under `Split`.
     Plain(std::borrow::Cow<'a, str>),
+}
+
+/// Where a stream stands with its inline `<think>` (see `push_inline_text`).
+enum Inline {
+    /// The stream's start is not decided. `held` is what has arrived —
+    /// leading whitespace and maybe a beginning of `<think>` — and `ws` of
+    /// its leading bytes are known to be whitespace.
+    Undecided { held: String, ws: usize },
+    /// Inside the thinking span. `pending` may begin `</think>`; `emitted`
+    /// says whether any thinking text was written; `explicit` says a tag
+    /// opened the span rather than a template prefilling it.
+    Thinking {
+        pending: String,
+        emitted: bool,
+        explicit: bool,
+    },
+    /// The answer after the closing tag. `ws` is the whitespace seen since
+    /// the tag while nothing else has: the template's separator or the
+    /// answer's own indentation, decided by the answer's first character.
+    AfterTag { ws: Option<String>, explicit: bool },
+    /// Answer text, with no thinking span before it in this stream.
+    Answer,
 }
 
 /// The answer that follows a closing `</think>`'s leading whitespace, which
@@ -162,23 +157,11 @@ impl PendingRigMessage {
             segments: Vec::new(),
             tool_segment_ids: std::collections::HashMap::new(),
             text_buffer: String::new(),
-            inline_thinking: false,
-            inline_thinking_decided: false,
             inline: InlineThink::Off,
             inline_key: None,
-            inline_closed: false,
-            inline_emitted: false,
-            span_opened: false,
-            answer_started: false,
-            saw_explicit_open: false,
-            start_hold: String::new(),
-            start_ws: 0,
-            trim_after_tag: false,
-            after_tag_ws: String::new(),
-            after_tag_ws_only: false,
+            inline_state: Inline::Answer,
             saw_native_reasoning: false,
             answer_text: crate::inline_think::AnswerText::default(),
-            inline_pending_tag: String::new(),
             text_item_id: None,
             reasoning: Default::default(),
             reasoning_item_id: None,
@@ -199,6 +182,16 @@ impl PendingRigMessage {
         inline: InlineThink,
         key: Option<crate::inline_think::Key>,
     ) -> Self {
+        // Nothing is split and nothing observed under `Off`; otherwise the
+        // stream's start is the first thing to resolve.
+        self.inline_state = if inline == InlineThink::Off {
+            Inline::Answer
+        } else {
+            Inline::Undecided {
+                held: String::new(),
+                ws: 0,
+            }
+        };
         self.inline = inline;
         self.inline_key = key;
         self
@@ -286,35 +279,33 @@ impl PendingRigMessage {
     /// its own bytes only — never at the prefix again — and the work stays
     /// linear in the length of the text.
     fn resolve_stream_start<'a>(&mut self, text: &'a str) -> Start<'a> {
-        if self.inline == InlineThink::Off || self.span_opened || self.answer_started {
+        let Inline::Undecided { held, ws } = &mut self.inline_state else {
             return Start::Plain(Cow::Borrowed(text));
-        }
-        let scanned = self.start_hold.len();
-        self.start_hold.push_str(text);
-        if self.start_ws == scanned {
+        };
+        let scanned = held.len();
+        held.push_str(text);
+        if *ws == scanned {
             // Everything before this delta was whitespace: so is whatever
             // the delta opens with, and no more of it is looked at again.
-            let fresh = self.start_hold.split_at(scanned).1;
-            self.start_ws += fresh.len() - fresh.trim_start().len();
+            let fresh = held.split_at(scanned).1;
+            *ws += fresh.len() - fresh.trim_start().len();
         }
-        let rest = &self.start_hold[self.start_ws..];
+        let rest = &held[*ws..];
         let tag = rest.starts_with("<think>");
         if !tag && !("<think>".starts_with(rest) && rest.len() < "<think>".len()) {
             // Answer text (or, under `Split`, thinking): the held prefix
             // with it, handed over once.
-            self.start_ws = 0;
-            return Start::Plain(Cow::Owned(std::mem::take(&mut self.start_hold)));
+            return Start::Plain(Cow::Owned(std::mem::take(held)));
         }
         if tag {
-            self.start_ws = 0;
             let after = rest["<think>".len()..].to_owned();
-            self.start_hold.clear();
+            held.clear();
             return Start::Span(after);
         }
         Start::Held
     }
 
-    /// Routes a content delta under the inline-`<think>` rule (see the field).
+    /// Routes a content delta under the inline-`<think>` rule (see `Inline`).
     ///
     /// A stream that opens with `<think>`, or — under `Split` — one whose
     /// template prefilled it, starts a thinking span. The span closes at
@@ -325,79 +316,56 @@ impl PendingRigMessage {
         let text: &str = match self.resolve_stream_start(text) {
             Start::Held => return,
             Start::Span(after) => {
-                self.inline_thinking = true;
-                self.inline_thinking_decided = true;
-                self.span_opened = true;
-                self.saw_explicit_open = true;
+                self.inline_state = Inline::Thinking {
+                    pending: String::new(),
+                    emitted: false,
+                    explicit: true,
+                };
                 owned = after;
                 &owned
             }
             Start::Plain(buffer) => {
-                if !self.inline_thinking && !self.inline_thinking_decided {
-                    // Only when declared on the provider or learned from this
-                    // deployment's streams: for a deployment that does not
-                    // prefill, the first sentence would otherwise be shown as
-                    // thinking until a `</think>` that never comes.
-                    if self.opens_thinking_span() {
-                        self.inline_thinking = true;
-                        self.span_opened = true;
+                // The stream's first text decides its start. Under `Split` it
+                // is thinking — declared on the provider, or learned from this
+                // deployment's streams; anywhere else the first sentence of a
+                // deployment that does not prefill would be shown as thinking
+                // until a `</think>` that never comes.
+                if matches!(self.inline_state, Inline::Undecided { .. }) {
+                    self.inline_state = if self.opens_thinking_span() {
+                        Inline::Thinking {
+                            pending: String::new(),
+                            emitted: false,
+                            explicit: false,
+                        }
                     } else {
-                        self.inline_thinking_decided = true;
-                    }
+                        Inline::Answer
+                    };
                 }
                 owned = buffer.into_owned();
                 &owned
             }
         };
-        if !self.inline_thinking {
-            // Right after a closing tag, the whitespace waits for the answer's
-            // first character: the same bytes then give the same answer
-            // however the server chunks them.
-            let trimmed;
-            let text: &str = if self.trim_after_tag {
-                // Still nothing but whitespace: this delta alone says so, and
-                // what was held is not looked at again.
-                if self.after_tag_ws_only && text.trim().is_empty() {
-                    self.after_tag_ws.push_str(text);
-                    return;
-                }
-                self.trim_after_tag = false;
-                self.after_tag_ws_only = false;
-                let mut held = std::mem::take(&mut self.after_tag_ws);
-                held.push_str(text);
-                trimmed = answer_after_tag(&held).to_owned();
-                &trimmed
-            } else {
-                text
-            };
-            // Answer text: the same prefix every Text event had before the
-            // fork — close a native reasoning item whose End has arrived
-            // (Chat keeps it open until then), then the message, which opens
-            // lazily so a held or thinking start opens none.
-            finish_reasoning(self, events);
-            self.open_text_item(events);
-            self.push_plain_text(text, events);
-            return;
-        }
+        let (explicit, mut buffer) = match &mut self.inline_state {
+            Inline::Thinking {
+                pending, explicit, ..
+            } => (*explicit, std::mem::take(pending)),
+            _ => {
+                self.push_answer(text, events);
+                return;
+            }
+        };
         // Thinking span: look for the closing tag, holding back a possible partial tag.
-        let mut buffer = std::mem::take(&mut self.inline_pending_tag);
         buffer.push_str(text);
         if let Some(pos) = buffer.find("</think>") {
             let (thinking, after) = buffer.split_at(pos);
-            self.inline_thinking_decided = true;
-            self.inline_thinking = false;
-            self.inline_closed = true;
-            self.inline_pending_tag.clear();
+            let after = &after["</think>".len()..];
+            self.inline_state = Inline::AfterTag {
+                ws: after.trim().is_empty().then(|| after.to_owned()),
+                explicit,
+            };
             self.push_thinking_text(thinking, events);
             self.finish_inline_thinking(events);
-            let after = &after["</think>".len()..];
-            if after.trim().is_empty() {
-                // Only whitespace so far: separator or indentation is decided
-                // by the answer's first character, in this delta or a later one.
-                self.trim_after_tag = true;
-                self.after_tag_ws = after.to_owned();
-                self.after_tag_ws_only = true;
-            } else {
+            if !after.trim().is_empty() {
                 self.push_plain_text(answer_after_tag(after), events);
             }
             return;
@@ -406,14 +374,49 @@ impl PendingRigMessage {
         let hold = pending_tag_start(&buffer).unwrap_or(buffer.len());
         let (emit, held) = buffer.split_at(hold);
         self.push_thinking_text(emit, events);
-        self.inline_pending_tag = held.to_string();
+        if let Inline::Thinking { pending, .. } = &mut self.inline_state {
+            *pending = held.to_string();
+        }
+    }
+
+    /// Answer text: the same prefix every Text event had before the fork —
+    /// close a native reasoning item whose End has arrived (Chat keeps it
+    /// open until then), then the message, which opens lazily so a held or
+    /// thinking start opens none.
+    fn push_answer(&mut self, text: &str, events: &mut Vec<ResponseEvent>) {
+        let trimmed;
+        let text: &str = if let Inline::AfterTag { ws, .. } = &mut self.inline_state
+            && ws.is_some()
+        {
+            // Right after a closing tag the whitespace waits for the answer's
+            // first character: the same bytes then give the same answer
+            // however the server chunks them. Each delta alone says whether it
+            // is still nothing but whitespace; what was held is not looked at
+            // again.
+            let mut seen = ws.take().unwrap_or_default();
+            if text.trim().is_empty() {
+                seen.push_str(text);
+                *ws = Some(seen);
+                return;
+            }
+            seen.push_str(text);
+            trimmed = answer_after_tag(&seen).to_owned();
+            &trimmed
+        } else {
+            text
+        };
+        finish_reasoning(self, events);
+        self.open_text_item(events);
+        self.push_plain_text(text, events);
     }
 
     fn push_thinking_text(&mut self, text: &str, events: &mut Vec<ResponseEvent>) {
         if text.is_empty() {
             return;
         }
-        self.inline_emitted = true;
+        if let Inline::Thinking { emitted, .. } = &mut self.inline_state {
+            *emitted = true;
+        }
         let id = INLINE_THINKING_PART_ID.to_string();
         if !self.active_reasoning_parts.contains(&id) {
             finish_text(self, events);
@@ -455,6 +458,16 @@ impl PendingRigMessage {
         }));
     }
 
+    /// Whether the thinking span never saw its closing tag.
+    fn thinking_left_open(&self) -> bool {
+        matches!(self.inline_state, Inline::Thinking { emitted: true, .. })
+    }
+
+    /// Whether a tag — not a template — opened the span, and it closed.
+    fn explicit_span_closed(&self) -> bool {
+        matches!(self.inline_state, Inline::AfterTag { explicit: true, .. })
+    }
+
     /// Fork (2026-12-12): reports what the finished stream showed about the
     /// deployment's opening `<think>` (see `crate::inline_think`). Called once
     /// a stream reaches its natural end; a truncated or failed one is no
@@ -465,14 +478,16 @@ impl PendingRigMessage {
         };
         match self.inline {
             InlineThink::Split => {
-                if self.inline_emitted && !self.inline_closed {
+                // The deployment contradicted what was learned: the answer
+                // was shown as thinking.
+                if self.thinking_left_open() {
                     crate::inline_think::record(&key, Evidence::SplitMissed);
                 }
             }
             InlineThink::Observe => {
                 // A tag the routing consumed at the stream's start is as much
                 // an opening tag as one in the answer text.
-                if !self.saw_explicit_open
+                if !self.explicit_span_closed()
                     && !self.saw_native_reasoning
                     && self.answer_text.shows_a_lone_closing_tag()
                 {
@@ -489,9 +504,6 @@ impl PendingRigMessage {
         }
         if self.inline == InlineThink::Observe {
             self.answer_text.push(text);
-        }
-        if !text.trim().is_empty() {
-            self.answer_started = true;
         }
         self.open_text_item(events);
         self.text_buffer.push_str(text);
@@ -765,38 +777,42 @@ pub(crate) fn handle_stream_terminal(
 }
 
 fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<ResponseEvent>, ApiError> {
-    // Fork (2026-12-11): a still-open inline `<think>` span closes with the
-    // stream; any held partial tag was ordinary thinking text after all. It
-    // has no native block to confirm it, so it is closed here, before the
-    // unconfirmed-reasoning guard that only concerns rig's own parts.
+    // Fork (2026-12-11/12): what the inline `<think>` state still holds is
+    // settled with the stream — before the unconfirmed-reasoning guard, which
+    // only concerns rig's own parts.
     let mut inline_events = Vec::new();
-    // A held beginning of `<think>` that never resolved was answer text.
-    if !pending.start_hold.is_empty() {
-        let held = std::mem::take(&mut pending.start_hold);
-        finish_reasoning(pending, &mut inline_events);
-        pending.open_text_item(&mut inline_events);
-        pending.push_plain_text(&held, &mut inline_events);
-    }
-    // Nothing but whitespace followed the closing tag: there is no answer.
-    pending.trim_after_tag = false;
-    pending.after_tag_ws.clear();
-    pending.after_tag_ws_only = false;
-    pending.start_ws = 0;
-    if pending.inline_thinking {
-        let held = std::mem::take(&mut pending.inline_pending_tag);
-        if !held.is_empty() {
-            let id = INLINE_THINKING_PART_ID.to_string();
-            if !pending.active_reasoning_parts.contains(&id) {
-                pending.reasoning_added(&id, &mut inline_events).ok();
-                pending.open_reasoning_parts.insert(id.clone());
+    match &mut pending.inline_state {
+        // A held stream start that never resolved was answer text.
+        Inline::Undecided { held, .. } => {
+            let held = std::mem::take(held);
+            if !held.is_empty() {
+                finish_reasoning(pending, &mut inline_events);
+                pending.open_text_item(&mut inline_events);
+                pending.push_plain_text(&held, &mut inline_events);
             }
-            let index = pending.reasoning.delta(id, &held);
-            inline_events.push(ResponseEvent::ReasoningContentDelta {
-                delta: held,
-                content_index: index as i64,
-            });
+            pending.inline_state = Inline::Answer;
         }
-        pending.finish_inline_thinking(&mut inline_events);
+        // A span still open closes here: any held partial tag was ordinary
+        // thinking text after all. It has no native block to confirm it.
+        Inline::Thinking { pending: tail, .. } => {
+            let held = std::mem::take(tail);
+            if !held.is_empty() {
+                let id = INLINE_THINKING_PART_ID.to_string();
+                if !pending.active_reasoning_parts.contains(&id) {
+                    pending.reasoning_added(&id, &mut inline_events).ok();
+                    pending.open_reasoning_parts.insert(id.clone());
+                }
+                let index = pending.reasoning.delta(id, &held);
+                inline_events.push(ResponseEvent::ReasoningContentDelta {
+                    delta: held,
+                    content_index: index as i64,
+                });
+            }
+            pending.finish_inline_thinking(&mut inline_events);
+        }
+        // Nothing but whitespace followed the closing tag: there is no answer.
+        Inline::AfterTag { ws, .. } => *ws = None,
+        Inline::Answer => {}
     }
     if !pending.open_reasoning_parts.is_empty() {
         return Err(ApiError::Stream(

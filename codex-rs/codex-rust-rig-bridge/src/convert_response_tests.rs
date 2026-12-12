@@ -688,7 +688,10 @@ mod inline_think {
             &["<think>reasoned</think> the answer"],
             InlineThink::Observe,
         );
-        assert!(pending.saw_explicit_open, "the routing opened the span");
+        assert!(
+            pending.explicit_span_closed(),
+            "the routing opened the span"
+        );
         assert!(
             !pending.answer_text.shows_a_lone_closing_tag(),
             "the tag never reached the answer text"
@@ -710,7 +713,7 @@ mod inline_think {
                 "Example: <think>literal</think> complete",
                 "{deltas:?}"
             );
-            assert!(!pending.saw_explicit_open, "{deltas:?}");
+            assert!(!pending.explicit_span_closed(), "{deltas:?}");
         }
         assert_eq!(learned_mode(), InlineThink::Observe);
     }
@@ -782,7 +785,7 @@ mod inline_think {
             InlineThink::Split
         );
         let (_, pending) = drive_pending(&[" still thinking"], InlineThink::Split);
-        assert!(pending.inline_emitted && !pending.inline_closed);
+        assert!(pending.thinking_left_open(), "emitted, never closed");
         assert_eq!(
             crate::inline_think::resolve(None, Some(&test_key())),
             InlineThink::Observe,
@@ -797,7 +800,16 @@ mod inline_think {
         crate::inline_think::reset_for_tests();
 
         let (_, pending) = drive_pending(&[" thinking</think> answer"], InlineThink::Split);
-        assert!(pending.inline_emitted && pending.inline_closed);
+        assert!(
+            matches!(
+                pending.inline_state,
+                Inline::AfterTag {
+                    explicit: false,
+                    ..
+                }
+            ),
+            "closed by the tag, not a miss"
+        );
         assert_eq!(
             crate::inline_think::resolve(None, Some(&test_key())),
             InlineThink::Observe,
@@ -818,7 +830,7 @@ mod inline_think {
             assert_eq!(joined(&events, reasoning_text), "");
             assert_eq!(joined(&events, answer_text), deltas[0]);
             assert!(
-                !pending.answer_text.shows_a_lone_closing_tag() && !pending.saw_explicit_open,
+                !pending.answer_text.shows_a_lone_closing_tag() && !pending.explicit_span_closed(),
                 "not observed"
             );
         }
@@ -855,7 +867,10 @@ mod inline_think {
         assert_eq!(joined(&events, reasoning_text), "");
         assert_eq!(joined(&events, answer_text), "38, 84");
         let (_, pending) = drive_pending(&["</think> 38, 84"], InlineThink::Split);
-        assert!(pending.inline_closed, "not a miss");
+        assert!(
+            matches!(pending.inline_state, Inline::AfterTag { .. }),
+            "closed by the tag, not a miss"
+        );
     }
 
     #[test]
@@ -1012,7 +1027,7 @@ mod inline_think {
             reasoning: joined(&events, reasoning_text),
             answer: joined(&events, answer_text),
             items: shape(&events),
-            explicit_open: pending.saw_explicit_open,
+            explicit_open: pending.explicit_span_closed(),
             lone_close: pending.answer_text.shows_a_lone_closing_tag(),
         }
     }
