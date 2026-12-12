@@ -224,6 +224,7 @@ impl PendingRigMessage {
     ) -> Result<(), ApiError> {
         if id != INLINE_THINKING_PART_ID {
             self.saw_native_reasoning = true;
+            self.settle_start_before_item(events);
         }
         if self.closed_reasoning_parts.contains(id) {
             return Err(ApiError::Stream(
@@ -445,6 +446,9 @@ impl PendingRigMessage {
         if self.text_item_id.is_some() {
             return;
         }
+        // A new message item is a new block of answer text: the evidence it
+        // shows is judged on its own (see `AnswerText`).
+        self.answer_text.start_item();
         let id = self.new_segment(crate::hosted_replay::SegmentKind::Text);
         self.text_item_id = Some(id.clone());
         events.push(ResponseEvent::OutputItemAdded(ResponseItem::Message {
@@ -468,33 +472,29 @@ impl PendingRigMessage {
         matches!(self.inline_state, Inline::AfterTag { explicit: true, .. })
     }
 
-    /// Fork (2026-12-12): reports what the finished stream showed about the
-    /// deployment's opening `<think>` (see `crate::inline_think`). Called once
-    /// a stream reaches its natural end; a truncated or failed one is no
-    /// evidence either way.
-    fn report_inline_evidence(&mut self) {
-        let Some(key) = self.inline_key.clone() else {
-            return;
-        };
+    /// Fork (2026-12-12): what the finished stream showed about the
+    /// deployment's opening `<think>` (see `crate::inline_think`). Only a
+    /// candidate: the caller records it once the stream turned out complete,
+    /// because a stream that fails its final checks — a tool call whose
+    /// arguments never arrived — is no evidence either way.
+    fn inline_evidence(&self) -> Option<(crate::inline_think::Key, Evidence)> {
+        let key = self.inline_key.clone()?;
         match self.inline {
             InlineThink::Split => {
                 // The deployment contradicted what was learned: the answer
                 // was shown as thinking.
-                if self.thinking_left_open() {
-                    crate::inline_think::record(&key, Evidence::SplitMissed);
-                }
+                self.thinking_left_open()
+                    .then_some((key, Evidence::SplitMissed))
             }
             InlineThink::Observe => {
                 // A tag the routing consumed at the stream's start is as much
                 // an opening tag as one in the answer text.
-                if !self.explicit_span_closed()
+                (!self.explicit_span_closed()
                     && !self.saw_native_reasoning
-                    && self.answer_text.shows_a_lone_closing_tag()
-                {
-                    crate::inline_think::record(&key, Evidence::LoneClose);
-                }
+                    && self.answer_text.shows_a_lone_closing_tag())
+                .then_some((key, Evidence::LoneClose))
             }
-            InlineThink::Off => {}
+            InlineThink::Off => None,
         }
     }
 
@@ -502,15 +502,52 @@ impl PendingRigMessage {
         if text.is_empty() {
             return;
         }
+        // The item opens first: the text is then read as part of it.
+        self.open_text_item(events);
         if self.inline == InlineThink::Observe {
             self.answer_text.push(text);
         }
-        self.open_text_item(events);
         self.text_buffer.push_str(text);
         events.push(ResponseEvent::OutputTextDelta(text.to_owned()));
     }
 
+    /// A tool call or a native reasoning part ends the message item. Whatever
+    /// the stream's start still holds came before it, and what follows cannot
+    /// complete it: a held `<thi` is answer text — thinking under `Split` —
+    /// never the first half of a tag that the next item closes. Whitespace
+    /// alone carries nothing: it is dropped, and the start stays undecided.
+    fn settle_start_before_item(&mut self, events: &mut Vec<ResponseEvent>) {
+        let held = match &mut self.inline_state {
+            Inline::Undecided { held, ws } => {
+                let held = std::mem::take(held);
+                *ws = 0;
+                held
+            }
+            _ => return,
+        };
+        if held.trim().is_empty() {
+            return;
+        }
+        if self.opens_thinking_span() {
+            self.inline_state = Inline::Thinking {
+                pending: String::new(),
+                emitted: false,
+                explicit: false,
+            };
+            self.push_thinking_text(&held, events);
+        } else {
+            // The held text is the message item that ends here: closed at
+            // once, so what follows the call or the reasoning opens its own.
+            self.inline_state = Inline::Answer;
+            finish_reasoning(self, events);
+            self.open_text_item(events);
+            self.push_plain_text(&held, events);
+            finish_text(self, events);
+        }
+    }
+
     fn tool_position(&mut self, id: &str, events: &mut Vec<ResponseEvent>) {
+        self.settle_start_before_item(events);
         if !self.open_reasoning_parts.is_empty()
             && let Some(reasoning_id) = &self.reasoning_item_id
             && !self.deferred_reasoning.contains_key(reasoning_id)
@@ -755,7 +792,9 @@ pub(crate) fn handle_stream_terminal(
         }
         None => None,
     };
-    pending.report_inline_evidence();
+    // What the stream showed is evidence only once the stream is complete:
+    // held until every check below has passed.
+    let evidence = pending.inline_evidence();
     let mut events = finish_pending_output(pending)?;
     if let Some(model) = terminal.model {
         events.push(ResponseEvent::ServerModel(model));
@@ -773,6 +812,9 @@ pub(crate) fn handle_stream_terminal(
         end_turn,
     });
     pending.completed = true;
+    if let Some((key, evidence)) = evidence {
+        crate::inline_think::record(&key, evidence);
+    }
     Ok(events)
 }
 

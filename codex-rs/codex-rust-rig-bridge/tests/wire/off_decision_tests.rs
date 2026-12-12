@@ -701,3 +701,93 @@ async fn a_tag_indented_after_a_heading_or_a_rule_does_not_poison_the_next_round
         assert_eq!(answer, " a plain answer", "{model}");
     }
 }
+
+/// One Chat round trip with a function tool declared. `frames` are the chunk
+/// objects of the scripted reply; returns every event the stream produced.
+async fn tooled_round_trip(
+    listener: &tokio::net::TcpListener,
+    provider: &codex_api::Provider,
+    model: &str,
+    frames: Vec<serde_json::Value>,
+) -> Vec<Result<ResponseEvent, codex_api::ApiError>> {
+    let mut payload: String = frames
+        .iter()
+        .map(|frame| format!("data: {frame}\n\n"))
+        .collect();
+    payload.push_str("data: [DONE]\n\n");
+    let mut request = support::request(vec![support::user()]);
+    request.model = model.to_owned();
+    support::set_tools(
+        &mut request,
+        serde_json::json!([{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}}]),
+    );
+    let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
+    let (served, events) = tokio::join!(support::serve_payload(listener, &payload), async {
+        let mut stream = stream_via_rig(
+            &request,
+            provider,
+            &auth,
+            http::HeaderMap::new(),
+            RigProtocol::Chat,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("reaches the wire");
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            events.push(event);
+        }
+        events
+    });
+    drop(served);
+    events
+}
+
+fn chunk(delta: serde_json::Value, finish: Option<&str>) -> serde_json::Value {
+    let mut choice = serde_json::json!({"index":0,"delta":delta});
+    if let Some(finish) = finish {
+        choice["finish_reason"] = serde_json::json!(finish);
+    }
+    serde_json::json!({"choices":[choice]})
+}
+
+const LOOKUP_CALL: &str =
+    r#"{"index":0,"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}"#;
+
+/// The answer text before a tool call and the text after it are two message
+/// items: a closing tag half of which came on each side was never written.
+#[tokio::test]
+async fn a_tag_stitched_across_a_tool_call_is_no_evidence() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let frames = vec![
+        chunk(serde_json::json!({"content":"</thi"}), None),
+        chunk(
+            serde_json::json!({"tool_calls":[serde_json::from_str::<serde_json::Value>(LOOKUP_CALL).expect("call")]}),
+            None,
+        ),
+        chunk(serde_json::json!({"content":"nk> tail"}), None),
+        chunk(serde_json::json!({}), Some("tool_calls")),
+    ];
+    let events = tooled_round_trip(&listener, &provider, "stitch-model", frames).await;
+    let mut reasoning = String::new();
+    let mut answer = String::new();
+    for event in events.into_iter().flatten() {
+        match event {
+            ResponseEvent::ReasoningContentDelta { delta, .. } => reasoning.push_str(&delta),
+            ResponseEvent::OutputTextDelta(delta) => answer.push_str(&delta),
+            _ => {}
+        }
+    }
+    assert_eq!(reasoning, "");
+    assert_eq!(answer, "</think> tail", "two items, shown as they came");
+    let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "stitch-model", plain).await;
+    assert_eq!(
+        reasoning, "",
+        "a tag stitched across two items taught nothing"
+    );
+    assert_eq!(answer, " a plain answer");
+}

@@ -1157,4 +1157,216 @@ mod inline_think {
         assert_eq!(joined(&events, answer_text), "  answer");
         assert!(pending.explicit_span_closed());
     }
+    /// A stream that fails its final checks is no evidence, though it showed
+    /// a closing tag. The tool call below is never confirmed, so the terminal
+    /// fails inside the final checks — after the text was already shown.
+    #[test]
+    fn a_stream_failing_its_final_checks_is_no_evidence() {
+        crate::inline_think::reset_for_tests();
+        let mut pending =
+            PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into())
+                .with_inline_think(InlineThink::Observe, Some(test_key()));
+        let text = |delta: &str| {
+            Item::Event(StreamEvent::Text {
+                part: part_of(0),
+                text: delta.to_owned(),
+            })
+        };
+        crate::convert_response::rig_event_to_response_events(
+            text("thinking </think> answer"),
+            &mut pending,
+        )
+        .expect("events");
+        assert!(
+            pending.answer_text.shows_a_lone_closing_tag(),
+            "the text shows the tag"
+        );
+        crate::convert_response::rig_event_to_response_events(
+            Item::Event(StreamEvent::Start {
+                part: part_of(1),
+                kind: PartKind::ToolCall,
+                name: Some(
+                    rig_core::completion::message::ToolName::new("lookup")
+                        .expect("non-empty tool name"),
+                ),
+            }),
+            &mut pending,
+        )
+        .expect("events");
+        crate::convert_response::rig_event_to_response_events(
+            Item::Event(StreamEvent::Arguments {
+                part: part_of(1),
+                json: "{\"q\":".to_owned(),
+            }),
+            &mut pending,
+        )
+        .expect("events");
+        let terminal = crate::convert_response::handle_stream_terminal(
+            StreamTerminal {
+                finish_reason: Some(FinishReason::ToolCalls),
+                response_id: None,
+                model: None,
+                usage: rig_core::completion::Usage::default(),
+            },
+            &mut pending,
+        );
+        assert!(
+            terminal.is_err(),
+            "the unconfirmed tool call fails the stream"
+        );
+        assert_eq!(
+            crate::inline_think::resolve(None, Some(&test_key())),
+            InlineThink::Observe,
+            "a failed stream taught nothing"
+        );
+        crate::inline_think::reset_for_tests();
+    }
+    /// Drives `deltas` with a confirmed tool call between `before` and `after`:
+    /// text, a whole tool call, text. Returns the events and the state.
+    fn drive_across_tool(
+        before: &str,
+        after: &str,
+        mode: InlineThink,
+    ) -> (Vec<ResponseEvent>, PendingRigMessage) {
+        let mut pending =
+            PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into())
+                .with_inline_think(mode, Some(test_key()));
+        let text = |delta: &str, part: u32| {
+            Item::Event(StreamEvent::Text {
+                part: part_of(part),
+                text: delta.to_owned(),
+            })
+        };
+        let mut out = Vec::new();
+        let name = rig_core::completion::message::ToolName::new("lookup").expect("name");
+        let call = rig_core::completion::message::ToolCall::from_wire(
+            "call-1",
+            rig_core::completion::message::ToolFunction {
+                name: name.clone(),
+                arguments: serde_json::Map::new(),
+                invalid_arguments: None,
+            },
+        );
+        for event in [
+            text(before, 0),
+            Item::Event(StreamEvent::Start {
+                part: part_of(1),
+                kind: PartKind::ToolCall,
+                name: Some(name),
+            }),
+            Item::Event(StreamEvent::Arguments {
+                part: part_of(1),
+                json: "{}".to_owned(),
+            }),
+            Item::Event(StreamEvent::End {
+                part: part_of(1),
+                content: rig_core::completion::message::AssistantContent::ToolCall(call),
+            }),
+            text(after, 2),
+        ] {
+            out.extend(
+                crate::convert_response::rig_event_to_response_events(event, &mut pending)
+                    .expect("events"),
+            );
+        }
+        out.extend(
+            crate::convert_response::handle_stream_terminal(
+                StreamTerminal {
+                    finish_reason: Some(FinishReason::ToolCalls),
+                    response_id: None,
+                    model: None,
+                    usage: rig_core::completion::Usage::default(),
+                },
+                &mut pending,
+            )
+            .expect("terminal"),
+        );
+        (out, pending)
+    }
+
+    /// Text before a tool call and text after it are two message items. What
+    /// the stream's start still holds when the call comes belongs before the
+    /// call: it cannot be the first half of a tag that the next item closes.
+    #[test]
+    fn a_tag_stitched_across_a_tool_call_opens_no_span() {
+        for mode in [InlineThink::Observe, InlineThink::Split] {
+            let (events, _) = drive_across_tool("<thi", "nk> tail", mode);
+            // Under `Split` the stream starts inside the thinking, so both
+            // halves are thinking; under `Observe` both are answer text.
+            // Neither opens a span from halves that never met.
+            let items = shape(&events);
+            match mode {
+                InlineThink::Observe => {
+                    assert_eq!(joined(&events, reasoning_text), "");
+                    assert_eq!(joined(&events, answer_text), "<think> tail");
+                    assert_eq!(items, "MM", "two message items, no reasoning");
+                }
+                InlineThink::Split => {
+                    assert_eq!(joined(&events, reasoning_text), "<think> tail");
+                    assert_eq!(joined(&events, answer_text), "");
+                    assert_eq!(items, "R", "thinking before the call, closed by it");
+                }
+                InlineThink::Off => {}
+            }
+        }
+        // Whitespace held at the call carries nothing and opens nothing.
+        let (events, _) = drive_across_tool("  ", "answer", InlineThink::Observe);
+        assert_eq!(joined(&events, answer_text), "answer");
+        // A real tag after the call, with nothing but whitespace before it, is
+        // still the stream's start.
+        let (events, pending) =
+            drive_across_tool("  ", "<think>x</think> answer", InlineThink::Observe);
+        assert_eq!(joined(&events, reasoning_text), "x");
+        assert_eq!(joined(&events, answer_text), "answer");
+        assert!(pending.explicit_span_closed());
+    }
+    /// The same at the other item boundary: a native reasoning part. Text
+    /// before it and text after it are two message items.
+    #[test]
+    fn a_tag_stitched_across_a_reasoning_item_opens_no_span() {
+        crate::inline_think::reset_for_tests();
+        let mut pending =
+            PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into())
+                .with_inline_think(InlineThink::Observe, Some(test_key()));
+        let mut events = Vec::new();
+        for event in [
+            Item::Event(StreamEvent::Text {
+                part: part_of(0),
+                text: "<thi".to_owned(),
+            }),
+            Item::Event(StreamEvent::Reasoning {
+                part: part_of(1),
+                text: "native".to_owned(),
+            }),
+            Item::Event(StreamEvent::Text {
+                part: part_of(2),
+                text: "nk> tail".to_owned(),
+            }),
+        ] {
+            events.extend(
+                crate::convert_response::rig_event_to_response_events(event, &mut pending)
+                    .expect("events"),
+            );
+        }
+        events.extend(
+            crate::convert_response::handle_stream_terminal(
+                StreamTerminal {
+                    finish_reason: Some(FinishReason::Stop),
+                    response_id: None,
+                    model: None,
+                    usage: rig_core::completion::Usage::default(),
+                },
+                &mut pending,
+            )
+            .expect("terminal"),
+        );
+        assert_eq!(joined(&events, reasoning_text), "native");
+        assert_eq!(joined(&events, answer_text), "<think> tail");
+        assert_eq!(shape(&events), "MRM", "text, reasoning, text: three items");
+        assert!(
+            !pending.explicit_span_closed(),
+            "no span from stitched halves"
+        );
+        assert_eq!(learned_mode(), InlineThink::Observe, "and nothing learned");
+    }
 }

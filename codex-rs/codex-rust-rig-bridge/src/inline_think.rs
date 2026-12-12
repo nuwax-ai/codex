@@ -261,6 +261,11 @@ pub(crate) struct AnswerText {
     /// One buffer: a delta costs an append, never an allocation of its own,
     /// however finely the server chunks the text.
     text: String,
+    /// Where each message item's text begins in `text` (the first begins at
+    /// 0). Answer text is judged per item: two items are two blocks to a
+    /// reader, and a closing tag half of which came before a tool call and
+    /// half after it was never on the page.
+    items: Vec<usize>,
     /// Past [`MAX_RETAINED_BYTES`] nothing is kept — the buffer is released,
     /// not just marked full: a closing tag that far into an answer is no
     /// template's separator, and a huge answer must not be held twice for the
@@ -284,13 +289,38 @@ impl AnswerText {
         self.text.push_str(text);
     }
 
-    /// Whether the text shows a lone closing `</think>` outside code, read as
-    /// the TUI reads it. Cheap when there is no closing tag at all.
+    /// Whether some message item shows a lone closing `</think>` outside
+    /// code, read as the TUI reads it — each item on its own, as each is a
+    /// block of its own. Cheap when there is no closing tag at all.
     pub(crate) fn shows_a_lone_closing_tag(&self) -> bool {
-        !self.overflow && shows_a_lone_closing_tag(&self.text)
+        if self.overflow || self.text.is_empty() {
+            return false;
+        }
+        // An opening tag anywhere says the stream writes the tag itself.
+        if self.text.contains("<think>") {
+            return false;
+        }
+        let begins = std::iter::once(0).chain(self.items.iter().copied());
+        let begins: Vec<usize> = begins.collect();
+        (0..begins.len()).any(|index| {
+            let end = begins.get(index + 1).copied().unwrap_or(self.text.len());
+            shows_a_lone_closing_tag(&self.text[begins[index]..end])
+        })
+    }
+
+    /// A new message item: what it shows is judged on its own.
+    pub(crate) fn start_item(&mut self) {
+        if self.overflow {
+            return;
+        }
+        let at = self.text.len();
+        if self.items.last().copied().unwrap_or(0) != at {
+            self.items.push(at);
+        }
     }
 
     /// Whether anything is kept.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
@@ -672,6 +702,40 @@ mod tests {
         assert!(shows_a_lone_closing_tag(&first));
         text.push_str("\ncloses </think> here\n");
         assert!(shows_a_lone_closing_tag(&text));
+    }
+
+    #[test]
+    fn evidence_is_judged_per_message_item() {
+        // Half a tag before a tool call and half after: never on the page.
+        let mut text = AnswerText::default();
+        text.push("</thi");
+        text.start_item();
+        text.push("nk> tail");
+        assert!(!text.shows_a_lone_closing_tag());
+        // The same bytes in one item, split across deltas, are a tag.
+        let mut same = AnswerText::default();
+        same.push("</thi");
+        same.push("nk> tail");
+        assert!(same.shows_a_lone_closing_tag());
+        // A tag in the second item alone is evidence; an opening tag in
+        // either cancels it.
+        let mut second = AnswerText::default();
+        second.push("first item");
+        second.start_item();
+        second.push("closes </think> here");
+        assert!(second.shows_a_lone_closing_tag());
+        let mut cancelled = AnswerText::default();
+        cancelled.push("<think>x");
+        cancelled.start_item();
+        cancelled.push("closes </think> here");
+        assert!(!cancelled.shows_a_lone_closing_tag());
+        // An item with no text is nothing.
+        let mut empty = AnswerText::default();
+        empty.start_item();
+        empty.start_item();
+        empty.push("a </think> b");
+        assert!(empty.shows_a_lone_closing_tag());
+        assert_eq!(empty.items.len(), 0);
     }
 
     #[test]
