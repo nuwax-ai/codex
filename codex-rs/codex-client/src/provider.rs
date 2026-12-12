@@ -196,6 +196,10 @@ pub struct Provider {
     /// `<think>` tag; the Chat bridge splits the inline thinking out of the
     /// content. See `ModelProviderInfo::thinking_inline`.
     pub thinking_inline: bool,
+    /// Whether `thinking_inline` was declared (`Some` on the config). `false`
+    /// lets the engine ask the deployment whether its template prefills a
+    /// bare `<think>`; `true` means the operator's value is final.
+    pub thinking_inline_declared: bool,
 }
 
 impl Provider {

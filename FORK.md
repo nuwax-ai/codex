@@ -747,12 +747,27 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   不发明目录没有的档位。两条路径同一函数 `effective_tiers`。
 - **`thinking_off: {}` 是显式清除（2026-12-06 复查）**：配置层对该映射整表替换（不按键合并），高层空表
   清除低层映射；两端解析器接受 `{}`，它不构成"关闭机制"所以不与 `reasoning_can_disable=false` 冲突。
-- **内联 `<think>` 拆分（2026-12-11）**：vLLM/SGLang 的 Qwen 模板在 assistant 轮预填裸 `<think>`，且不开
-  reasoning parser 时，思考以普通 content 到达，直到闭合 `</think>` 才结束；此前整段被当作助手消息，
-  宿主在普通消息里看到 thinking。现在 provider 可声明 `thinking_inline = true`（仅 Chat + rig）：桥把首个
-  text delta 到 `</think>` 之间的内容路由为 Reasoning item（`item/reasoning/textDelta`），之后的是答案；
-  跨 delta 的 `</think>` 会被暂存识别。**opt-in**：不声明时预填流保持原样——否则不预填的部署会把第一句话
-  当成思考直到一个永远不会来的 `</think>`；流中显式的 `<think>` 标签无论是否声明都会拆分。
+- **内联 `<think>` 拆分（2026-12-11；12-12 改为自动）**：vLLM/SGLang 的 Qwen 模板在 assistant 轮预填裸
+  `<think>` 且未开 reasoning parser 时，思考以普通 content 到达，直到闭合 `</think>` 才结束；此前整段被当作
+  助手消息，宿主在普通消息里看到 thinking。现在分三层，**用户无需配置**：
+  1. delta 带 `reasoning_content`（服务端开了 reasoning parser）→ rig 原生处理，一直如此。这是根治手段，
+     推荐部署方开启（vLLM/SGLang 的 `--reasoning-parser`）。
+  2. content 里有显式 `<think>` → 无歧义，桥总是拆分。
+  3. 模板预填：流一开始就在思考里，只有事后出现的 `</think>` 能证明。引擎从部署自己的流学习——同一
+     (base_url, model, 思考旋钮) 的**首个流原样透传并观察**；若出现"孤立的 `</think>`"（无开标签、无
+     `reasoning_content`），下一个同键请求起把开头到 `</think>` 的内容作为 Reasoning item
+     （`item/reasoning/textDelta`）实时流出，之后的是答案。拆分后的流若到自然结束都没出现闭合标签，说明
+     判断被部署否定：该键在本进程内不再启用（回到透传），不会来回抖动。学习状态只在进程内，所以每个引擎
+     进程的首个流仍是观察流。
+
+  为什么不问服务端：vLLM/SGLang 能渲染模板（`/tokenize`），但渲染取决于模板看不到的请求旋钮——实测
+  m10092 的 Qwen4，`reasoning_effort: "high"` 的真实请求预填 `<think>`，`/tokenize` 带同一字段却渲染
+  `<think></think>`。为什么不做"缓冲到 `</think>` 再判"：不思考的部署每个回答都要等到结束才显示，且回答里
+  含 `</think>` 会被误拆。
+
+  provider 字段 `thinking_inline`（仅 Chat + rig）保留为**覆盖**：`true` 强制拆分，`false` 关闭且不学习，
+  不填=自动。残余风险：不思考的模型在回答里单独写出一个 `</think>`（如讨论模板）会被当作证据，其后的一个
+  请求可能整段显示为思考，该请求结束即撤销；这种部署可声明 `thinking_inline = false`。
 - **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
   （`TurnContext::reasoning_control_emitted`，重试与工具续步合并）→ `EventMsg::ReasoningControl`
   → app-server `reasoningControl` 通知（`threadId/turnId/requested/effective/reason`）。它是

@@ -444,6 +444,7 @@ mod custom_tool_response_tests {
 mod inline_think {
     use super::*;
     use crate::convert_response::PendingRigMessage;
+    use crate::inline_think::InlineThink;
     use rig_core::completion::request::FinishReason;
     use rig_core::streaming::{Item, Part, PartKind, StreamEvent};
 
@@ -456,9 +457,29 @@ mod inline_think {
     }
 
     fn drive_with(deltas: &[&str], prefilled: bool) -> Vec<ResponseEvent> {
+        drive_mode(
+            deltas,
+            if prefilled {
+                InlineThink::Split
+            } else {
+                InlineThink::Observe
+            },
+        )
+    }
+
+    fn drive_mode(deltas: &[&str], inline: InlineThink) -> Vec<ResponseEvent> {
+        drive_pending(deltas, inline).0
+    }
+
+    /// Drives the stream to its natural end and returns the events and the
+    /// state, so a test can read what the stream was evidence for.
+    fn drive_pending(
+        deltas: &[&str],
+        inline: InlineThink,
+    ) -> (Vec<ResponseEvent>, PendingRigMessage) {
         let mut pending =
             PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into())
-                .with_prefilled_think(prefilled);
+                .with_inline_think(inline, Some("test-key".to_owned()));
         let mut out = Vec::new();
         for text in deltas {
             out.extend(
@@ -484,7 +505,7 @@ mod inline_think {
             )
             .expect("terminal"),
         );
-        out
+        (out, pending)
     }
 
     fn joined<'a>(
@@ -609,5 +630,161 @@ mod inline_think {
         );
         assert_eq!(joined(&out, reasoning_text), "native");
         assert_eq!(joined(&out, answer_text), "answer");
+    }
+
+    /// What the streams a test drove taught the registry under "test-key".
+    fn learned_mode() -> InlineThink {
+        let mode = crate::inline_think::resolve(None, Some("test-key"));
+        crate::inline_think::reset_for_tests();
+        mode
+    }
+
+    #[test]
+    fn a_lone_closing_tag_is_evidence_even_when_split_across_deltas() {
+        crate::inline_think::reset_for_tests();
+        let (_, pending) = drive_pending(
+            &[" thinking more </th", "ink> the answer"],
+            InlineThink::Observe,
+        );
+        assert!(pending.saw_lone_close);
+        assert!(!pending.saw_explicit_open);
+        assert_eq!(learned_mode(), InlineThink::Split);
+    }
+
+    #[test]
+    fn an_explicit_tag_is_not_evidence_about_the_template() {
+        crate::inline_think::reset_for_tests();
+        let (_, pending) = drive_pending(
+            &["<think>reasoned</think> the answer"],
+            InlineThink::Observe,
+        );
+        assert!(pending.saw_explicit_open);
+        assert_eq!(learned_mode(), InlineThink::Observe);
+    }
+
+    #[test]
+    fn native_reasoning_beside_a_closing_tag_is_not_evidence() {
+        let mut pending =
+            PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into())
+                .with_inline_think(InlineThink::Observe, Some("native-key".to_owned()));
+        let native = Item::Event(StreamEvent::Reasoning {
+            part: part_of(1),
+            text: "native".to_owned(),
+        });
+        crate::convert_response::rig_event_to_response_events(native, &mut pending)
+            .expect("events");
+        let text = Item::Event(StreamEvent::Text {
+            part: part_of(0),
+            text: " with a stray </think>".to_owned(),
+        });
+        crate::convert_response::rig_event_to_response_events(text, &mut pending).expect("events");
+        crate::convert_response::handle_stream_terminal(
+            StreamTerminal {
+                finish_reason: Some(FinishReason::Stop),
+                response_id: None,
+                model: None,
+                usage: rig_core::completion::Usage::default(),
+            },
+            &mut pending,
+        )
+        .expect("terminal");
+        assert!(pending.saw_native_reasoning);
+        assert_eq!(
+            crate::inline_think::resolve(None, Some("native-key")),
+            InlineThink::Observe
+        );
+        crate::inline_think::reset_for_tests();
+    }
+
+    #[test]
+    fn a_split_stream_that_never_closes_is_a_miss_and_a_closed_one_is_not() {
+        crate::inline_think::reset_for_tests();
+        let (_, pending) = drive_pending(&[" still thinking"], InlineThink::Split);
+        assert!(pending.inline_emitted && !pending.inline_closed);
+        assert_eq!(
+            crate::inline_think::resolve(None, Some("test-key")),
+            InlineThink::Observe,
+            "a miss drops the key"
+        );
+        crate::inline_think::record("test-key", crate::inline_think::Evidence::LoneClose);
+        assert_eq!(
+            crate::inline_think::resolve(None, Some("test-key")),
+            InlineThink::Observe,
+            "and it is not relearned"
+        );
+        crate::inline_think::reset_for_tests();
+
+        let (_, pending) = drive_pending(&[" thinking</think> answer"], InlineThink::Split);
+        assert!(pending.inline_emitted && pending.inline_closed);
+        assert_eq!(
+            crate::inline_think::resolve(None, Some("test-key")),
+            InlineThink::Observe,
+            "a closed split is no miss"
+        );
+        crate::inline_think::reset_for_tests();
+    }
+
+    #[test]
+    fn a_short_thinking_that_ends_inside_the_first_delta_still_splits() {
+        crate::inline_think::reset_for_tests();
+        let events = drive(&["</think> 38, 84"]);
+        assert_eq!(joined(&events, reasoning_text), "");
+        assert_eq!(joined(&events, answer_text), "38, 84");
+        let (_, pending) = drive_pending(&["</think> 38, 84"], InlineThink::Split);
+        assert!(pending.inline_closed, "not a miss");
+    }
+
+    #[test]
+    fn a_stray_bracket_in_the_thinking_holds_only_a_possible_tag() {
+        // '<' followed by something that is not the tag is streamed on at once;
+        // only a real beginning of `</think>` is held back.
+        let events = drive(&[" compare a <b ", "with 12<", "/think> the answer"]);
+        assert_eq!(joined(&events, reasoning_text), " compare a <b with 12");
+        assert_eq!(joined(&events, answer_text), "the answer");
+    }
+
+    #[test]
+    fn markup_at_the_start_is_the_answer_even_under_split() {
+        // A first delta that is complete, unrelated markup cannot open a span.
+        let events = drive(&["<b>38</b>", " and 84"]);
+        assert_eq!(joined(&events, reasoning_text), "");
+        assert_eq!(joined(&events, answer_text), "<b>38</b> and 84");
+    }
+
+    #[test]
+    fn an_answer_that_shares_its_delta_with_the_closing_tag_is_streamed() {
+        for mode in [InlineThink::Observe, InlineThink::Split] {
+            let events = drive_mode(&["<think>real tag</think> plain answer"], mode);
+            assert_eq!(joined(&events, reasoning_text), "real tag", "{mode:?}");
+            // The whitespace between the tag and the answer is not part of the answer.
+            assert_eq!(joined(&events, answer_text), "plain answer", "{mode:?}");
+            let messages = events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        ResponseEvent::OutputItemDone(ResponseItem::Message { .. })
+                    )
+                })
+                .count();
+            assert_eq!(
+                messages, 1,
+                "{mode:?}: no empty message item before the thinking"
+            );
+        }
+    }
+
+    #[test]
+    fn a_declared_off_stream_records_nothing() {
+        crate::inline_think::reset_for_tests();
+        let (_, pending) = drive_pending(&[" thinking</think> answer"], InlineThink::Off);
+        assert!(
+            !pending.saw_lone_close,
+            "declared off: the stream is not observed"
+        );
+        assert_eq!(
+            crate::inline_think::resolve(None, Some("test-key")),
+            InlineThink::Observe
+        );
     }
 }

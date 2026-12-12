@@ -14,6 +14,7 @@ mod client;
 mod convert_request;
 mod convert_response;
 mod hosted_capture;
+mod inline_think;
 mod hosted_replay;
 mod hosted_replay_budget;
 mod hosted_tools;

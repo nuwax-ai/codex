@@ -201,6 +201,7 @@ async fn a_template_prefilled_think_block_streams_as_reasoning_with_the_declarat
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut provider = super::error_tests::provider(listener.local_addr().unwrap());
     provider.thinking_inline = true;
+    provider.thinking_inline_declared = true;
     let body = "data: {\"choices\":[{\"delta\":{\"content\":\" thinking\"}}]}\n\n\
                 data: {\"choices\":[{\"delta\":{\"content\":\" more </think> the answer\"}}]}\n\n\
                 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
@@ -310,4 +311,172 @@ async fn positive_tiers_keep_the_tier_gate_and_encoding() {
     .await;
     let message = error.expect("undeclared tier refused").to_string();
     assert!(message.contains("`medium`"), "{message}");
+}
+
+/// One Chat round trip against a loopback that answers `body`; returns what
+/// the host would see: (reasoning text, answer text).
+async fn chat_round_trip(
+    listener: &tokio::net::TcpListener,
+    provider: &codex_api::Provider,
+    model: &str,
+    body: &'static str,
+) -> (String, String) {
+    let mut request = support::request(vec![support::user()]);
+    request.model = model.to_owned();
+    let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
+    // The scripted server and the client run on one task, so the helper can
+    // borrow its listener and serve a sequence of requests one after another.
+    let (served, seen) = tokio::join!(support::serve_payload(listener, body), async {
+        let mut stream = stream_via_rig(
+            &request,
+            provider,
+            &auth,
+            http::HeaderMap::new(),
+            RigProtocol::Chat,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("reaches the wire");
+        let mut reasoning = String::new();
+        let mut answer = String::new();
+        while let Some(Ok(event)) = stream.next().await {
+            match event {
+                ResponseEvent::ReasoningContentDelta { delta, .. } => reasoning.push_str(&delta),
+                ResponseEvent::OutputTextDelta(delta) => answer.push_str(&delta),
+                _ => {}
+            }
+        }
+        (reasoning, answer)
+    });
+    drop(served);
+    seen
+}
+
+const PREFILLED_STREAM: &str = "data: {\"choices\":[{\"delta\":{\"content\":\" thinking\"}}]}\n\n\
+     data: {\"choices\":[{\"delta\":{\"content\":\" more </think> the answer\"}}]}\n\n\
+     data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+     data: [DONE]\n\n";
+
+/// Fork (2026-12-12): nothing is declared. The first stream with these thinking
+/// knobs passes through unchanged and is observed: a lone `</think>` is direct
+/// evidence that the deployment prefills the tag, so the next request splits
+/// the thinking from the answer and streams it as reasoning.
+#[tokio::test]
+async fn a_lone_closing_tag_is_learned_and_the_next_request_splits() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    assert!(
+        !provider.thinking_inline_declared,
+        "nothing declared: the streams decide"
+    );
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "learn-model", PREFILLED_STREAM).await;
+    assert_eq!(
+        reasoning, "",
+        "the first stream is passed through as before"
+    );
+    assert_eq!(answer, " thinking more </think> the answer");
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "learn-model", PREFILLED_STREAM).await;
+    assert_eq!(reasoning, " thinking more ");
+    assert_eq!(answer, "the answer");
+}
+
+/// A deployment that contradicts what was learned — a split stream that never
+/// closes the tag — is dropped for the rest of the process: pass-through again,
+/// and a later lone closing tag does not relearn it.
+#[tokio::test]
+async fn a_split_stream_that_never_closes_drops_what_was_learned_for_good() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    chat_round_trip(&listener, &provider, "flip-model", PREFILLED_STREAM).await;
+    let never_closes = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "flip-model", never_closes).await;
+    // The one request that pays for the wrong guess: shown as reasoning.
+    assert_eq!(reasoning, " a plain answer");
+    assert_eq!(answer, "");
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "flip-model", PREFILLED_STREAM).await;
+    assert_eq!(reasoning, "", "dropped: back to pass-through");
+    assert_eq!(answer, " thinking more </think> the answer");
+}
+
+/// A deployment that never shows a lone closing tag is never learned, however
+/// many requests it serves; its streams stay exactly as before.
+#[tokio::test]
+async fn a_plain_deployment_is_never_learned() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let plain = "data: {\"choices\":[{\"delta\":{\"content\":\"<think>real tag</think> plain answer\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    // An explicit tag always splits; it is no evidence about a prefilled template.
+    // The whitespace between the tag and the answer is not part of the answer.
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "plain-model", plain).await;
+    assert_eq!(reasoning, "real tag");
+    assert_eq!(answer, "plain answer");
+    let no_tags = "data: {\"choices\":[{\"delta\":{\"content\":\" no tags here\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "plain-model", no_tags).await;
+    assert_eq!(reasoning, "", "not learned from an explicit tag");
+    assert_eq!(answer, " no tags here");
+}
+
+/// Declared off: the deployment's evidence is ignored, the stream is never split.
+#[tokio::test]
+async fn a_declared_off_provider_does_not_learn() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = provider(listener.local_addr().unwrap());
+    provider.thinking_inline = false;
+    provider.thinking_inline_declared = true;
+    for _ in 0..2 {
+        let (reasoning, answer) =
+            chat_round_trip(&listener, &provider, "off-model", PREFILLED_STREAM).await;
+        assert_eq!(reasoning, "");
+        assert_eq!(answer, " thinking more </think> the answer");
+    }
+}
+
+/// An explicit declaration wins over whatever the deployment would answer: `false`
+/// keeps a prefilled template's inline thinking in the message, with no probe at all.
+#[tokio::test]
+async fn an_explicit_false_overrides_the_template() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = super::error_tests::provider(listener.local_addr().unwrap());
+    provider.thinking_inline = false;
+    provider.thinking_inline_declared = true;
+    let body = "data: {\"choices\":[{\"delta\":{\"content\":\" thinking\"}}]}\n\n\
+                data: {\"choices\":[{\"delta\":{\"content\":\" more </think> the answer\"}}]}\n\n\
+                data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                data: [DONE]\n\n";
+    let server = tokio::spawn(async move { support::serve_payload(&listener, body).await });
+    let mut request = support::request(vec![support::user()]);
+    request.model = "declared-false-model".to_owned();
+    let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
+    let mut stream = stream_via_rig(
+        &request,
+        &provider,
+        &auth,
+        http::HeaderMap::new(),
+        RigProtocol::Chat,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("reaches the wire");
+    let mut reasoning = String::new();
+    let mut answer = String::new();
+    while let Some(Ok(event)) = stream.next().await {
+        match event {
+            ResponseEvent::ReasoningContentDelta { delta, .. } => reasoning.push_str(&delta),
+            ResponseEvent::OutputTextDelta(delta) => answer.push_str(&delta),
+            _ => {}
+        }
+    }
+    server.await.unwrap();
+    assert_eq!(reasoning, "", "declared false: no split");
+    assert_eq!(answer, " thinking more </think> the answer");
 }

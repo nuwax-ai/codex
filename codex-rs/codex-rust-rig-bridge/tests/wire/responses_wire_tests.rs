@@ -257,6 +257,7 @@ async fn responses_wire_reasoning_and_parallel_tool_calls_keep_ids_and_order() {
         reasoning_can_disable: None,
         thinking_effort_style: None,
         thinking_inline: false,
+        thinking_inline_declared: false,
     };
     let auth: codex_api::SharedAuthProvider = std::sync::Arc::new(support::DummyAuth);
     let mut stream = codex_rust_rig_bridge::stream_via_rig(
@@ -376,6 +377,7 @@ async fn responses_wire_tolerates_trailing_done_sentinel() {
         reasoning_can_disable: None,
         thinking_effort_style: None,
         thinking_inline: false,
+        thinking_inline_declared: false,
     };
     let auth: codex_api::SharedAuthProvider = std::sync::Arc::new(support::DummyAuth);
     let mut stream = codex_rust_rig_bridge::stream_via_rig(

@@ -930,6 +930,7 @@ other non-default provider fields are not supported"
                 .as_deref()
                 .and_then(|style| style.parse().ok()),
             thinking_inline: self.thinking_inline.unwrap_or(false),
+            thinking_inline_declared: self.thinking_inline.is_some(),
             // Parsed here, not at deserialization: the field is a string map so
             // `ModelProviderInfo` keeps one schema, and an unknown mechanism
             // fails provider construction (before any request) naming the

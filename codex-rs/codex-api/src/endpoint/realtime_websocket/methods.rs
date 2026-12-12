@@ -2371,6 +2371,7 @@ mod tests {
             reasoning_can_disable: None,
             thinking_effort_style: None,
             thinking_inline: false,
+            thinking_inline_declared: false,
             trailing_tool_result_user_turn: None,
         });
 
@@ -2576,6 +2577,7 @@ mod tests {
             reasoning_can_disable: None,
             thinking_effort_style: None,
             thinking_inline: false,
+            thinking_inline_declared: false,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);
@@ -2911,6 +2913,7 @@ mod tests {
             reasoning_can_disable: None,
             thinking_effort_style: None,
             thinking_inline: false,
+            thinking_inline_declared: false,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);
@@ -3047,6 +3050,7 @@ mod tests {
             reasoning_can_disable: None,
             thinking_effort_style: None,
             thinking_inline: false,
+            thinking_inline_declared: false,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);
@@ -3162,6 +3166,7 @@ mod tests {
             reasoning_can_disable: None,
             thinking_effort_style: None,
             thinking_inline: false,
+            thinking_inline_declared: false,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);
@@ -3263,6 +3268,7 @@ mod tests {
             reasoning_can_disable: None,
             thinking_effort_style: None,
             thinking_inline: false,
+            thinking_inline_declared: false,
             trailing_tool_result_user_turn: None,
         };
         let client = test_client(provider);

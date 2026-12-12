@@ -583,6 +583,7 @@ fn floor_provider(address: std::net::SocketAddr) -> codex_api::Provider {
         reasoning_can_disable: None,
         thinking_effort_style: None,
         thinking_inline: false,
+        thinking_inline_declared: false,
     }
 }
 
