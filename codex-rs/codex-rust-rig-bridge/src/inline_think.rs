@@ -296,16 +296,18 @@ impl AnswerText {
         if self.overflow || self.text.is_empty() {
             return false;
         }
-        // An opening tag anywhere says the stream writes the tag itself.
-        if self.text.contains("<think>") {
-            return false;
-        }
         let begins = std::iter::once(0).chain(self.items.iter().copied());
         let begins: Vec<usize> = begins.collect();
-        (0..begins.len()).any(|index| {
+        let item = |index: usize| {
             let end = begins.get(index + 1).copied().unwrap_or(self.text.len());
-            shows_a_lone_closing_tag(&self.text[begins[index]..end])
-        })
+            &self.text[begins[index]..end]
+        };
+        // An opening tag — a whole one, in one item — says the stream writes
+        // the tag itself. Two halves in two items are not on the page.
+        if (0..begins.len()).any(|index| item(index).contains("<think>")) {
+            return false;
+        }
+        (0..begins.len()).any(|index| shows_a_lone_closing_tag(item(index)))
     }
 
     /// A new message item: what it shows is judged on its own.
@@ -729,6 +731,13 @@ mod tests {
         cancelled.start_item();
         cancelled.push("closes </think> here");
         assert!(!cancelled.shows_a_lone_closing_tag());
+        // Two halves of an OPENING tag in two items are not on the page
+        // either: they cancel nothing.
+        let mut stitched_open = AnswerText::default();
+        stitched_open.push("<thi");
+        stitched_open.start_item();
+        stitched_open.push("nk>a</think>b");
+        assert!(stitched_open.shows_a_lone_closing_tag());
         // An item with no text is nothing.
         let mut empty = AnswerText::default();
         empty.start_item();

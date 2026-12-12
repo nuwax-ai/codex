@@ -29,6 +29,10 @@ pub(crate) struct PendingTools {
     custom: Arc<HashSet<String>>,
     calls: HashMap<String, PendingTool>,
     order: Vec<String>,
+    /// Whether a call of this stream handed the tool layer arguments nothing
+    /// parses (see `complete`). The request that continues the turn can fail
+    /// on them, so the stream is no evidence about its deployment.
+    malformed_arguments: bool,
 }
 
 impl PendingTools {
@@ -37,6 +41,7 @@ impl PendingTools {
             custom,
             calls: HashMap::new(),
             order: Vec::new(),
+            malformed_arguments: false,
         }
     }
 
@@ -92,6 +97,10 @@ impl PendingTools {
                  handing them to the tool layer so the model can retry"
             );
             unparsed_arguments = Some(raw.to_string());
+            // A custom (free-form) tool takes any text: its call is well
+            // formed. A function tool gets bytes its JSON cannot carry, and
+            // the request that continues the turn may fail on them.
+            self.malformed_arguments |= !custom;
         }
         let entry = self.entry(id.clone());
         if entry.done.is_some() {
@@ -189,6 +198,11 @@ impl PendingTools {
             },
         ];
         Ok(())
+    }
+
+    /// Whether some call of this stream carried arguments nothing parses.
+    pub(crate) fn has_malformed_arguments(&self) -> bool {
+        self.malformed_arguments
     }
 
     pub(crate) fn finish(&mut self) -> Result<HashMap<String, Vec<ResponseEvent>>, ApiError> {

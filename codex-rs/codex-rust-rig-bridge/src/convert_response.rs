@@ -224,7 +224,7 @@ impl PendingRigMessage {
     ) -> Result<(), ApiError> {
         if id != INLINE_THINKING_PART_ID {
             self.saw_native_reasoning = true;
-            self.settle_start_before_item(events);
+            self.end_message_item(events);
         }
         if self.closed_reasoning_parts.contains(id) {
             return Err(ApiError::Stream(
@@ -479,6 +479,12 @@ impl PendingRigMessage {
     /// arguments never arrived — is no evidence either way.
     fn inline_evidence(&self) -> Option<(crate::inline_think::Key, Evidence)> {
         let key = self.inline_key.clone()?;
+        // A stream that handed the tool layer arguments nothing can parse is
+        // no evidence either way: the request that continues the turn can
+        // fail on them, and a failed turn must not have taught anything.
+        if self.tools.has_malformed_arguments() {
+            return None;
+        }
         match self.inline {
             InlineThink::Split => {
                 // The deployment contradicted what was learned: the answer
@@ -512,42 +518,66 @@ impl PendingRigMessage {
     }
 
     /// A tool call or a native reasoning part ends the message item. Whatever
-    /// the stream's start still holds came before it, and what follows cannot
-    /// complete it: a held `<thi` is answer text — thinking under `Split` —
-    /// never the first half of a tag that the next item closes. Whitespace
-    /// alone carries nothing: it is dropped, and the start stays undecided.
-    fn settle_start_before_item(&mut self, events: &mut Vec<ResponseEvent>) {
+    /// a rule still holds belongs to the item that ends: nothing may be
+    /// completed by the text of the next one.
+    fn end_message_item(&mut self, events: &mut Vec<ResponseEvent>) {
+        /// What the ending item still holds, by state.
+        enum Held {
+            /// The stream's start is undecided: leading whitespace and maybe
+            /// a beginning of `<think>`.
+            Start(String),
+            /// A possible beginning of `</think>`, held back inside the span.
+            Thinking(String),
+            /// No text: the start is decided and no span is open, or only
+            /// whitespace after a closing tag — dropped here, since it is not
+            /// the next item's separator or indentation.
+            None,
+        }
         let held = match &mut self.inline_state {
             Inline::Undecided { held, ws } => {
                 let held = std::mem::take(held);
                 *ws = 0;
-                held
+                Held::Start(held)
             }
-            _ => return,
+            Inline::Thinking { pending, .. } => Held::Thinking(std::mem::take(pending)),
+            Inline::AfterTag { ws, .. } => {
+                *ws = None;
+                Held::None
+            }
+            Inline::Answer => Held::None,
         };
-        if held.trim().is_empty() {
-            return;
-        }
-        if self.opens_thinking_span() {
-            self.inline_state = Inline::Thinking {
-                pending: String::new(),
-                emitted: false,
-                explicit: false,
-            };
-            self.push_thinking_text(&held, events);
-        } else {
-            // The held text is the message item that ends here: closed at
-            // once, so what follows the call or the reasoning opens its own.
-            self.inline_state = Inline::Answer;
-            finish_reasoning(self, events);
-            self.open_text_item(events);
-            self.push_plain_text(&held, events);
-            finish_text(self, events);
+        match held {
+            // A held `<thi` is answer text — thinking under `Split` — never
+            // the first half of a tag the next item closes. Whitespace alone
+            // carries nothing: it is dropped, and the start stays undecided.
+            Held::Start(held) if !held.trim().is_empty() => {
+                if self.opens_thinking_span() {
+                    self.inline_state = Inline::Thinking {
+                        pending: String::new(),
+                        emitted: false,
+                        explicit: false,
+                    };
+                    self.push_thinking_text(&held, events);
+                } else {
+                    // The held text is the message item that ends here: closed
+                    // at once, so what follows the call or the reasoning opens
+                    // its own.
+                    self.inline_state = Inline::Answer;
+                    finish_reasoning(self, events);
+                    self.open_text_item(events);
+                    self.push_plain_text(&held, events);
+                    finish_text(self, events);
+                }
+            }
+            // It was thinking text after all. The span stays open: only a tag
+            // of a later item closes it.
+            Held::Thinking(pending) => self.push_thinking_text(&pending, events),
+            Held::Start(_) | Held::None => {}
         }
     }
 
     fn tool_position(&mut self, id: &str, events: &mut Vec<ResponseEvent>) {
-        self.settle_start_before_item(events);
+        self.end_message_item(events);
         if !self.open_reasoning_parts.is_empty()
             && let Some(reasoning_id) = &self.reasoning_item_id
             && !self.deferred_reasoning.contains_key(reasoning_id)

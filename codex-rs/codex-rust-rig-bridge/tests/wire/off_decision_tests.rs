@@ -791,3 +791,112 @@ async fn a_tag_stitched_across_a_tool_call_is_no_evidence() {
     );
     assert_eq!(answer, " a plain answer");
 }
+
+fn call_with(arguments: &str) -> serde_json::Value {
+    serde_json::json!({"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"lookup","arguments":arguments}}]})
+}
+
+async fn text_reasoning_answer(
+    listener: &tokio::net::TcpListener,
+    provider: &codex_api::Provider,
+    model: &str,
+    frames: Vec<serde_json::Value>,
+) -> (String, String, bool) {
+    let events = tooled_round_trip(listener, provider, model, frames).await;
+    let failed = events.iter().any(|event| event.is_err());
+    let mut reasoning = String::new();
+    let mut answer = String::new();
+    for event in events.into_iter().flatten() {
+        match event {
+            ResponseEvent::ReasoningContentDelta { delta, .. } => reasoning.push_str(&delta),
+            ResponseEvent::OutputTextDelta(delta) => answer.push_str(&delta),
+            _ => {}
+        }
+    }
+    (reasoning, answer, failed)
+}
+
+const PLAIN_SSE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
+     data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+     data: [DONE]\n\n";
+
+/// A stream whose tool call carried arguments nothing can parse completes at
+/// the bridge — the tool layer answers the model — but the request that
+/// continues the turn fails on them. It is no evidence.
+#[tokio::test]
+async fn a_stream_whose_tool_arguments_nothing_parses_is_no_evidence() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let frames = vec![
+        chunk(
+            serde_json::json!({"content":"thinking </think> answer"}),
+            None,
+        ),
+        chunk(call_with("{"), None),
+        chunk(serde_json::json!({}), Some("stop")),
+    ];
+    let (reasoning, answer, failed) =
+        text_reasoning_answer(&listener, &provider, "unparsable-model", frames).await;
+    assert!(!failed, "the stream itself completes");
+    assert_eq!(reasoning, "");
+    assert_eq!(answer, "thinking </think> answer");
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "unparsable-model", PLAIN_SSE).await;
+    assert_eq!(
+        reasoning, "",
+        "nothing learned from a stream the turn cannot continue"
+    );
+    assert_eq!(answer, " a plain answer");
+}
+
+/// Half a closing tag before a tool call and half after it: the span stays
+/// open, and nothing of the later item's text is swallowed as a tag.
+#[tokio::test]
+async fn a_half_closing_tag_inside_the_span_is_not_stitched_across_a_tool_call() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let frames = vec![
+        chunk(serde_json::json!({"content":"<think>plan </thi"}), None),
+        chunk(call_with("{}"), None),
+        chunk(serde_json::json!({"content":"nk> ordinary"}), None),
+        chunk(serde_json::json!({}), Some("stop")),
+    ];
+    let (reasoning, answer, failed) =
+        text_reasoning_answer(&listener, &provider, "half-close-model", frames).await;
+    assert!(!failed);
+    assert_eq!(
+        reasoning, "plan </think> ordinary",
+        "all of it is thinking: the span never closed"
+    );
+    assert_eq!(answer, "");
+}
+
+/// Half an opening tag on each side of a tool call is not an opening tag: it
+/// cancels nothing, and the lone closing tag of the second item is evidence.
+#[tokio::test]
+async fn an_opening_tag_stitched_across_items_cancels_nothing() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let frames = vec![
+        chunk(serde_json::json!({"content":"<thi"}), None),
+        chunk(call_with("{}"), None),
+        chunk(serde_json::json!({"content":"nk>a</think>b"}), None),
+        chunk(serde_json::json!({}), Some("stop")),
+    ];
+    let (reasoning, answer, failed) =
+        text_reasoning_answer(&listener, &provider, "half-open-model", frames).await;
+    assert!(!failed);
+    assert_eq!(reasoning, "");
+    assert_eq!(answer, "<think>a</think>b", "shown as it came");
+    let prefilled = "data: {\"choices\":[{\"delta\":{\"content\":\" thinking\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{\"content\":\" more </think> the answer\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "half-open-model", prefilled).await;
+    assert_eq!(
+        reasoning, " thinking more ",
+        "learned from the second item's own closing tag"
+    );
+    assert_eq!(answer, "the answer");
+}
