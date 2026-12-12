@@ -282,6 +282,7 @@ provider 常用字段：
 **在 TUI 里看到思考**：Chat 线上拆出来的思考（模板预填 `<think>` 的自动拆分、开头的显式 `<think>`）与服务端的
 `reasoning_content` 走同一条路，属于 reasoning 的**原始内容**。交互式 TUI 默认只显示 reasoning 摘要，原始内容要在
 config.toml 顶层设 `show_raw_agent_reasoning = true` 才显示；不设时看到的是干净的答案，思考没有丢，只是不展示。
+一个例外：`--oss` 启动且没有显式配置该键时，默认显示原始思考。
 ACP 客户端不受此开关影响（思考走 `agent_thought_chunk`）；`codex exec --json` 只输出带摘要的 reasoning。
 
 其他常用顶层键：`model_auto_compact_ratio` / `model_auto_compact_token_limit`（见 §4）、

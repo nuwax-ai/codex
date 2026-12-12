@@ -269,6 +269,12 @@ pub(crate) struct TagScan {
     /// The backtick run that opened the inline code still open, 0 if none.
     /// Inline code may span lines; a blank line ends it.
     code_run: usize,
+    /// The previous non-blank line was paragraph text: an indented line that
+    /// follows continues it instead of opening a code block.
+    in_paragraph: bool,
+    /// Inside an indented code block: it runs through blank lines and
+    /// further indented lines, and ends at the first other line.
+    in_indented_code: bool,
     /// `<think>` anywhere in the text, code or not.
     saw_open: bool,
     /// `</think>` outside code.
@@ -326,13 +332,25 @@ impl TagScan {
         if line.contains("<think>") {
             self.saw_open = true;
         }
+        // Indentation in columns; a tab counts as four.
+        let mut indent = 0usize;
+        for c in line.chars() {
+            match c {
+                ' ' => indent += 1,
+                '\t' => indent += 4,
+                _ => break,
+            }
+        }
         let marker = line.trim_start();
         let run = marker
             .bytes()
             .take_while(|byte| *byte == b'`' || *byte == b'~')
             .count();
-        if let Some(&first) = marker.as_bytes().first()
+        // A fence opens with at most three columns of indentation; further in,
+        // the same characters are the content of an indented code block.
+        if indent < 4
             && run >= 3
+            && let Some(&first) = marker.as_bytes().first()
         {
             if !self.in_fence {
                 self.in_fence = true;
@@ -345,16 +363,34 @@ impl TagScan {
                 self.in_fence = false;
             }
             self.code_run = 0;
+            self.in_paragraph = false;
+            self.in_indented_code = false;
             return;
         }
         if self.in_fence {
             return;
         }
         if marker.is_empty() {
-            // A blank line ends the paragraph, and with it any open inline code.
+            // A blank line ends the paragraph, and with it any open inline
+            // code. It does not end an indented code block.
+            self.code_run = 0;
+            self.in_paragraph = false;
+            return;
+        }
+        if self.in_indented_code {
+            if indent >= 4 {
+                return;
+            }
+            self.in_indented_code = false;
+        }
+        // Four columns of indentation open a code block — unless they continue
+        // a paragraph, which they cannot interrupt.
+        if indent >= 4 && !self.in_paragraph {
+            self.in_indented_code = true;
             self.code_run = 0;
             return;
         }
+        self.in_paragraph = true;
         // Inline code: a backtick run opens it, and only a run of exactly the
         // same length closes it — any other run is content, as in Markdown.
         let bytes = line.as_bytes();
@@ -616,6 +652,35 @@ mod tests {
         // Outside the span, as Markdown reads it, a tag is evidence.
         assert!(scan(&["`a `` b` x </think> more\n"]).saw_close);
         assert!(scan(&["``a ` b`` x </think> more\n"]).saw_close);
+    }
+
+    #[test]
+    fn an_indented_code_block_is_code_too() {
+        // A blank line, then four columns: Markdown reads a code block.
+        assert!(!scan(&["\n", "    </think>\n", "\nanswer"]).saw_close);
+        // It runs through blank lines and further indented lines…
+        assert!(
+            !scan(&[
+                "text\n",
+                "\n",
+                "    x = 1\n",
+                "\n",
+                "    </think>\n",
+                "\nanswer"
+            ])
+            .saw_close
+        );
+        // …and at the very start of the text, and with a tab.
+        assert!(!scan(&["    </think>\n"]).saw_close);
+        assert!(!scan(&["\t</think>\n"]).saw_close);
+        // A fence indented by four columns is that block's content, not a fence.
+        assert!(!scan(&["\n", "    ```\n", "    </think>\n", "    ```\n"]).saw_close);
+        // Four columns cannot interrupt a paragraph: the line is its text.
+        assert!(scan(&["text\n", "    still text </think>\n", "\nanswer"]).saw_close);
+        // A tag on an ordinary line after such a block is evidence.
+        assert!(scan(&["think\n", "\n", "    code\n", "</think>\n", "\nanswer"]).saw_close);
+        // As is one inside a properly fenced block's wake: the fence closed.
+        assert!(scan(&["```\nx\n```\n", "</think>\n"]).saw_close);
     }
 
     #[test]

@@ -650,3 +650,26 @@ async fn a_tag_shown_inside_inline_code_does_not_poison_the_next_round() {
     );
     assert_eq!(answer, " a plain answer");
 }
+
+/// A closing tag inside an indented code block — a blank line, then four
+/// columns — is code, not evidence: the next round's ordinary answer stays whole.
+#[tokio::test]
+async fn a_tag_in_an_indented_code_block_does_not_poison_the_next_round() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let shown = "data: {\"choices\":[{\"delta\":{\"content\":\"Example:\\n\\n    </think>\\n\\nthat closes it\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "indent-model", shown).await;
+    assert_eq!(reasoning, "");
+    assert_eq!(answer, "Example:\n\n    </think>\n\nthat closes it");
+    let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "indent-model", plain).await;
+    assert_eq!(
+        reasoning, "",
+        "nothing was learned from a tag inside an indented code block"
+    );
+    assert_eq!(answer, " a plain answer");
+}
