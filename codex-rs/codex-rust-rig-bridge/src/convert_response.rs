@@ -782,7 +782,9 @@ fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<Response
     // only concerns rig's own parts.
     let mut inline_events = Vec::new();
     match &mut pending.inline_state {
-        // A held stream start that never resolved was answer text.
+        // A held stream start that never resolved was answer text. Whitespace
+        // alone does not settle the start: a paused attempt may end with
+        // nothing else, and the tag can still open the next one.
         Inline::Undecided { held, .. } => {
             let held = std::mem::take(held);
             if !held.is_empty() {
@@ -790,7 +792,14 @@ fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<Response
                 pending.open_text_item(&mut inline_events);
                 pending.push_plain_text(&held, &mut inline_events);
             }
-            pending.inline_state = Inline::Answer;
+            pending.inline_state = if held.trim().is_empty() {
+                Inline::Undecided {
+                    held: String::new(),
+                    ws: 0,
+                }
+            } else {
+                Inline::Answer
+            };
         }
         // A span still open closes here: any held partial tag was ordinary
         // thinking text after all. It has no native block to confirm it.

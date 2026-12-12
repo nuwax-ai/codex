@@ -1038,7 +1038,7 @@ mod inline_think {
     /// splitting each stream into two, and for one byte per delta.
     #[test]
     fn the_same_bytes_read_the_same_however_they_are_chunked() {
-        let streams: [(&str, InlineThink); 14] = [
+        let streams: [(&str, InlineThink); 20] = [
             (" thinking more </think> the answer", InlineThink::Split),
             ("<think>reasoned</think> the answer", InlineThink::Observe),
             (
@@ -1068,6 +1068,18 @@ mod inline_think {
             ),
             ("<thi", InlineThink::Observe),
             ("   ", InlineThink::Observe),
+            (
+                " think\n\n    code\n</think>\n\n    indented answer",
+                InlineThink::Split,
+            ),
+            (
+                " think\n\n```\ncode\n```\n</think>\n\n    answer",
+                InlineThink::Split,
+            ),
+            ("</think>", InlineThink::Split),
+            ("<think></think>", InlineThink::Observe),
+            ("\t<think>x</think>\t answer", InlineThink::Observe),
+            (" x</th", InlineThink::Split),
         ];
         for (bytes, mode) in streams {
             let expected = outcome(&[bytes], mode);
@@ -1088,5 +1100,61 @@ mod inline_think {
                 "{mode:?} {bytes:?} one byte per delta"
             );
         }
+    }
+    /// A paused attempt is flushed without a terminal and the turn continues
+    /// in another attempt: what the flush settled must not decide the start
+    /// of what follows.
+    #[test]
+    fn a_pause_on_whitespace_does_not_settle_the_stream_start() {
+        crate::inline_think::reset_for_tests();
+        let mut pending =
+            PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into())
+                .with_inline_think(InlineThink::Observe, Some(test_key()));
+        let text = |delta: &str| {
+            Item::Event(StreamEvent::Text {
+                part: part_of(0),
+                text: delta.to_owned(),
+            })
+        };
+        let mut events = Vec::new();
+        crate::convert_response::rig_event_to_response_events(text("  "), &mut pending)
+            .expect("events");
+        events.extend(
+            crate::convert_response::paused_final_events(
+                StreamTerminal {
+                    finish_reason: None,
+                    response_id: None,
+                    model: None,
+                    usage: rig_core::completion::Usage::default(),
+                },
+                &mut pending,
+            )
+            .expect("paused flush"),
+        );
+        assert_eq!(
+            joined(&events, answer_text),
+            "  ",
+            "the pause flushes the whitespace"
+        );
+        events.extend(
+            crate::convert_response::rig_event_to_response_events(
+                text("<think>x</think> answer"),
+                &mut pending,
+            )
+            .expect("events"),
+        );
+        crate::convert_response::handle_stream_terminal(
+            StreamTerminal {
+                finish_reason: Some(FinishReason::Stop),
+                response_id: None,
+                model: None,
+                usage: rig_core::completion::Usage::default(),
+            },
+            &mut pending,
+        )
+        .expect("terminal");
+        assert_eq!(joined(&events, reasoning_text), "x");
+        assert_eq!(joined(&events, answer_text), "  answer");
+        assert!(pending.explicit_span_closed());
     }
 }
