@@ -752,10 +752,12 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   助手消息，宿主在普通消息里看到 thinking。现在分三层，**用户无需配置**：
   1. delta 带 `reasoning_content`（服务端开了 reasoning parser）→ rig 原生处理，一直如此。这是根治手段，
      推荐部署方开启（vLLM/SGLang 的 `--reasoning-parser`）。
-  2. content 里有显式 `<think>` → 无歧义，桥总是拆分。
+  2. content **开头**有显式 `<think>`（前面只能有空白）→ 无歧义，桥拆分，且每个流只拆一次。流中途出现的
+     `<think>` 是回答在引用这个标签（写 chat 模板是本工具的常见任务），保持为消息原文，否则回答的后半段会
+     被当成思考。
   3. 模板预填：流一开始就在思考里，只有事后出现的 `</think>` 能证明。引擎从部署自己的流学习——同一
      (base_url, model, 思考旋钮) 的**首个流原样透传并观察**；若出现"孤立的 `</think>`"（无开标签、无
-     `reasoning_content`），下一个同键请求起把开头到 `</think>` 的内容作为 Reasoning item
+     `reasoning_content`；形如 `` `</think>` `` 的行内代码不算），下一个同键请求起把开头到 `</think>` 的内容作为 Reasoning item
      （`item/reasoning/textDelta`）实时流出，之后的是答案。拆分后的流若到自然结束都没出现闭合标签，说明
      判断被部署否定：该键在本进程内不再启用（回到透传），不会来回抖动。学习状态只在进程内，所以每个引擎
      进程的首个流仍是观察流。
@@ -765,9 +767,10 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   `<think></think>`。为什么不做"缓冲到 `</think>` 再判"：不思考的部署每个回答都要等到结束才显示，且回答里
   含 `</think>` 会被误拆。
 
-  provider 字段 `thinking_inline`（仅 Chat + rig）保留为**覆盖**：`true` 强制拆分，`false` 关闭且不学习，
-  不填=自动。残余风险：不思考的模型在回答里单独写出一个 `</think>`（如讨论模板）会被当作证据，其后的一个
-  请求可能整段显示为思考，该请求结束即撤销；这种部署可声明 `thinking_inline = false`。
+  provider 字段 `thinking_inline`（仅 Chat + rig）保留为**覆盖**：`true` 强制从首个流起拆分；`false` 是总开关，
+  预填拆分、显式标签拆分、学习全部关闭，回到 12-11 之前的行为；不填=自动。残余风险：不思考的模型在回答里
+  单独写出一个裸 `</think>`（非行内代码）会被当作证据，其后的一个请求可能整段显示为思考，该请求结束即撤销
+  并作废该键；这种部署可声明 `thinking_inline = false`。
 - **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
   （`TurnContext::reasoning_control_emitted`，重试与工具续步合并）→ `EventMsg::ReasoningControl`
   → app-server `reasoningControl` 通知（`threadId/turnId/requested/effective/reason`）。它是

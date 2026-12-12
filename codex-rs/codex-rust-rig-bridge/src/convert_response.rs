@@ -59,12 +59,19 @@ pub(crate) struct PendingRigMessage {
     /// `Split`: the closing tag was found, and some thinking was emitted.
     inline_closed: bool,
     inline_emitted: bool,
+    /// A thinking span already opened in this stream (explicit or prefilled).
+    span_opened: bool,
+    /// Non-whitespace answer text was emitted: a `<think>` from here on is
+    /// the answer quoting the tag, not the start of a thinking span.
+    answer_started: bool,
     /// `Observe`: a native reasoning part, an explicit opening tag, or a lone
     /// closing tag was seen; `scan_carry` holds a possible split tag's start.
     saw_native_reasoning: bool,
     saw_explicit_open: bool,
     saw_lone_close: bool,
     scan_carry: String,
+    /// The character before `scan_carry`, for the inline-code check.
+    scan_prev: Option<char>,
     /// Holds text that might be the start of a `</think>` tag split across deltas.
     inline_pending_tag: String,
     reasoning: crate::reasoning::ReasoningState,
@@ -123,6 +130,9 @@ impl PendingRigMessage {
             inline_key: None,
             inline_closed: false,
             inline_emitted: false,
+            span_opened: false,
+            answer_started: false,
+            scan_prev: None,
             saw_native_reasoning: false,
             saw_explicit_open: false,
             saw_lone_close: false,
@@ -224,10 +234,22 @@ impl PendingRigMessage {
         if self.opens_thinking_span(text) {
             return false;
         }
+        if !self.explicit_tag_opens_span() {
+            return true;
+        }
         match text.find("<think>") {
-            Some(pos) => !text[..pos].is_empty(),
+            Some(pos) => !text[..pos].trim().is_empty(),
             None => true,
         }
+    }
+
+    /// Whether an explicit `<think>` still opens a thinking span in this
+    /// stream: only before any answer text and only once. A tag later in the
+    /// stream is the answer quoting it — a coding agent is asked to write chat
+    /// templates — and splitting there would move the rest of the answer into
+    /// the thinking. Declared off disables the explicit split as well.
+    fn explicit_tag_opens_span(&self) -> bool {
+        self.inline != InlineThink::Off && !self.span_opened && !self.answer_started
     }
 
     /// Routes a content delta under the inline-`<think>` rule (see the field).
@@ -240,15 +262,17 @@ impl PendingRigMessage {
     /// simply did not think.
     fn push_inline_text(&mut self, text: &str, events: &mut Vec<ResponseEvent>) {
         let mut rest = text;
-        // An explicit opening tag is unambiguous and always opens a span,
-        // wherever it appears (before it, the text is the answer).
-        if !self.inline_thinking {
+        // An explicit opening tag is unambiguous only where thinking starts:
+        // the very beginning of the stream, before any answer text (see
+        // `explicit_tag_opens_span`). Only whitespace can precede it.
+        if !self.inline_thinking && self.explicit_tag_opens_span() {
             if let Some(pos) = rest.find("<think>") {
                 let (before, after) = rest.split_at(pos);
                 self.push_plain_text(before, events);
                 rest = &after["<think>".len()..];
                 self.inline_thinking_decided = true;
                 self.inline_thinking = true;
+                self.span_opened = true;
                 self.saw_explicit_open = true;
             }
         }
@@ -263,6 +287,7 @@ impl PendingRigMessage {
                 // otherwise be shown as thinking until a `</think>` that
                 // never comes.
                 self.inline_thinking = true;
+                self.span_opened = true;
             } else {
                 self.inline_thinking_decided = true;
             }
@@ -350,14 +375,20 @@ impl PendingRigMessage {
         if buffer.contains("<think>") {
             self.saw_explicit_open = true;
         }
-        if buffer.contains("</think>") {
-            self.saw_lone_close = true;
+        if let Some(pos) = buffer.find("</think>") {
+            // `` `</think>` `` is the answer showing the tag, not a template
+            // closing one; the same text without the backticks is evidence.
+            let before = buffer[..pos].chars().next_back().or(self.scan_prev);
+            let after = buffer[pos + "</think>".len()..].chars().next();
+            if before != Some('`') && after != Some('`') {
+                self.saw_lone_close = true;
+            }
         }
-        self.scan_carry = match buffer.rfind('<') {
-            // A tag is at most 8 bytes; a longer ASCII tail cannot be one.
-            Some(pos) if buffer.len() - pos < 8 => buffer[pos..].to_owned(),
-            _ => String::new(),
-        };
+        // Hold back only the beginning of a possible tag; remember what
+        // precedes it for the check above.
+        let hold = pending_tag_start(&buffer).unwrap_or(buffer.len());
+        self.scan_prev = buffer[..hold].chars().next_back().or(self.scan_prev);
+        self.scan_carry = buffer[hold..].to_owned();
     }
 
     /// Fork (2026-12-12): reports what the finished stream showed about the
@@ -386,6 +417,9 @@ impl PendingRigMessage {
     fn push_plain_text(&mut self, text: &str, events: &mut Vec<ResponseEvent>) {
         if text.is_empty() {
             return;
+        }
+        if !text.trim().is_empty() {
+            self.answer_started = true;
         }
         self.scan_for_tags(text);
         self.open_text_item(events);

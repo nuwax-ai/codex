@@ -4,8 +4,9 @@
 //!
 //! * `reasoning_content` on the deltas — the deployment runs a reasoning
 //!   parser. rig surfaces it natively; nothing else is needed.
-//! * an explicit `<think>` in the content — unambiguous; the stream converter
-//!   always splits it.
+//! * an explicit `<think>` at the very start of the content — unambiguous;
+//!   the stream converter splits it (a tag later in the stream is the answer
+//!   quoting it and stays message text).
 //! * a template that prefills the opening tag — the content STARTS inside the
 //!   thinking and only a closing `</think>` reveals it, in hindsight. Nothing
 //!   on the wire says so in advance.
@@ -62,6 +63,12 @@ enum Learned {
 
 static LEARNED: LazyLock<Mutex<HashMap<String, Learned>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Keys learned but never contradicted accumulate for the life of the
+/// process. Real deployments produce a handful; a param that differs per
+/// request would make every request a new key, so the table is reset rather
+/// than allowed to grow without bound (a dropped key is simply relearned).
+const MAX_LEARNED_KEYS: usize = 256;
 
 /// Outbound params that are not thinking knobs: dropped from the evidence key
 /// so a tool list or a cache key does not make every request look different.
@@ -124,6 +131,10 @@ pub(crate) fn record(key: &str, evidence: Evidence) {
     match evidence {
         Evidence::LoneClose => {
             if learned.get(key).is_none() {
+                if learned.len() >= MAX_LEARNED_KEYS {
+                    // Keep what was contradicted: it must not be relearned.
+                    learned.retain(|_, state| *state == Learned::Contradicted);
+                }
                 tracing::info!(
                     key,
                     "inline <think> observed on the deployment's stream; later requests with the same thinking settings split it from the answer (provider thinking_inline overrides)"
@@ -132,7 +143,10 @@ pub(crate) fn record(key: &str, evidence: Evidence) {
             learned.entry(key.to_owned()).or_insert(Learned::Yes);
         }
         Evidence::SplitMissed => {
-            if learned.insert(key.to_owned(), Learned::Contradicted) == Some(Learned::Yes) {
+            // Only what was learned can be contradicted: a declared provider's
+            // stream leaves no trace that could outlive the declaration.
+            if learned.get(key) == Some(&Learned::Yes) {
+                learned.insert(key.to_owned(), Learned::Contradicted);
                 tracing::warn!(
                     key,
                     "a stream that was split as inline <think> never closed the tag; the setting is dropped for this process (declare thinking_inline on the provider to pin it)"
@@ -208,6 +222,20 @@ mod tests {
             resolve(None, Some(&first)),
             InlineThink::Observe,
             "contradicted keys are not relearned"
+        );
+    }
+
+    #[test]
+    fn only_a_learned_key_can_be_contradicted() {
+        reset_for_tests();
+        // A declared provider's split stream that never closes leaves no trace.
+        record("declared-key", Evidence::SplitMissed);
+        assert_eq!(resolve(None, Some("declared-key")), InlineThink::Observe);
+        record("declared-key", Evidence::LoneClose);
+        assert_eq!(
+            resolve(None, Some("declared-key")),
+            InlineThink::Split,
+            "nothing was poisoned"
         );
     }
 

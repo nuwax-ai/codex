@@ -561,13 +561,25 @@ mod inline_think {
     }
 
     #[test]
-    fn an_explicit_open_tag_also_splits() {
-        // Deltas: the answer before the tag, the tag + thinking + closing tag, the rest.
-        // The declaration is off here: text before an explicit tag is never thinking.
-        let events = drive_with(&["before ", "<think>reasoned</think>", "after"], false);
-        // Text before an explicit opening tag is the answer; the tag itself opens the span.
+    fn an_explicit_tag_splits_only_where_thinking_starts() {
+        // At the very start of the stream (whitespace may precede it).
+        let events = drive_with(&[" <think>reasoned</think>", "after"], false);
         assert_eq!(joined(&events, reasoning_text), "reasoned");
-        assert_eq!(joined(&events, answer_text), "before after");
+        assert_eq!(joined(&events, answer_text), " after");
+
+        // Once answer text began, a `<think>` is the answer quoting the tag —
+        // a coding agent is asked to write chat templates — and stays literal.
+        let events = drive_with(&["before ", "<think>reasoned</think>", "after"], false);
+        assert_eq!(joined(&events, reasoning_text), "");
+        assert_eq!(
+            joined(&events, answer_text),
+            "before <think>reasoned</think>after"
+        );
+
+        // One span per stream: a second block stays literal too.
+        let events = drive_with(&["<think>first</think>x", "<think>second</think>y"], false);
+        assert_eq!(joined(&events, reasoning_text), "first");
+        assert_eq!(joined(&events, answer_text), "x<think>second</think>y");
     }
 
     #[test]
@@ -699,6 +711,11 @@ mod inline_think {
     #[test]
     fn a_split_stream_that_never_closes_is_a_miss_and_a_closed_one_is_not() {
         crate::inline_think::reset_for_tests();
+        crate::inline_think::record("test-key", crate::inline_think::Evidence::LoneClose);
+        assert_eq!(
+            crate::inline_think::resolve(None, Some("test-key")),
+            InlineThink::Split
+        );
         let (_, pending) = drive_pending(&[" still thinking"], InlineThink::Split);
         assert!(pending.inline_emitted && !pending.inline_closed);
         assert_eq!(
@@ -775,16 +792,38 @@ mod inline_think {
     }
 
     #[test]
-    fn a_declared_off_stream_records_nothing() {
+    fn a_declared_off_provider_is_back_to_the_behaviour_before_the_split() {
         crate::inline_think::reset_for_tests();
-        let (_, pending) = drive_pending(&[" thinking</think> answer"], InlineThink::Off);
-        assert!(
-            !pending.saw_lone_close,
-            "declared off: the stream is not observed"
-        );
+        // Neither the prefilled span nor an explicit tag is split, and nothing is observed.
+        for deltas in [
+            &[" thinking</think> answer"][..],
+            &["<think>reasoned</think> answer"][..],
+        ] {
+            let (events, pending) = drive_pending(deltas, InlineThink::Off);
+            assert_eq!(joined(&events, reasoning_text), "");
+            assert_eq!(joined(&events, answer_text), deltas[0]);
+            assert!(
+                !pending.saw_lone_close && !pending.saw_explicit_open,
+                "not observed"
+            );
+        }
         assert_eq!(
             crate::inline_think::resolve(None, Some("test-key")),
             InlineThink::Observe
         );
+    }
+
+    #[test]
+    fn a_closing_tag_shown_as_inline_code_is_not_evidence() {
+        crate::inline_think::reset_for_tests();
+        // `` `</think>` `` in an answer is the answer showing the tag.
+        let (_, pending) = drive_pending(&["add `</think>` here"], InlineThink::Observe);
+        assert!(!pending.saw_lone_close);
+        assert_eq!(learned_mode(), InlineThink::Observe);
+        // A tag the template closed is not set as code, even with a backtick earlier on the line.
+        let (_, pending) =
+            drive_pending(&["use `x` then\n</think>\n\nanswer"], InlineThink::Observe);
+        assert!(pending.saw_lone_close);
+        assert_eq!(learned_mode(), InlineThink::Split);
     }
 }

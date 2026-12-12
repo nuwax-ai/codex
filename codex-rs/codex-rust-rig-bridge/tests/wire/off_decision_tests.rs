@@ -426,7 +426,8 @@ async fn a_plain_deployment_is_never_learned() {
     assert_eq!(answer, " no tags here");
 }
 
-/// Declared off: the deployment's evidence is ignored, the stream is never split.
+/// Declared off: the deployment's evidence is ignored and nothing is split —
+/// not the prefilled span, not an explicit tag. The behaviour before the split.
 #[tokio::test]
 async fn a_declared_off_provider_does_not_learn() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -438,6 +439,33 @@ async fn a_declared_off_provider_does_not_learn() {
             chat_round_trip(&listener, &provider, "off-model", PREFILLED_STREAM).await;
         assert_eq!(reasoning, "");
         assert_eq!(answer, " thinking more </think> the answer");
+    }
+    let explicit = "data: {\"choices\":[{\"delta\":{\"content\":\"<think>real tag</think> plain answer\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "off-model", explicit).await;
+    assert_eq!(reasoning, "");
+    assert_eq!(answer, "<think>real tag</think> plain answer");
+}
+
+/// A `<think>` the model writes mid-answer (it is asked about the tag) is not
+/// a thinking span: the rest of the answer stays in the message.
+#[tokio::test]
+async fn a_tag_the_answer_quotes_mid_stream_stays_in_the_message() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let quoted = "data: {\"choices\":[{\"delta\":{\"content\":\"A chat template opens with \"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{\"content\":\"<think> and closes with </think>.\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    for _ in 0..2 {
+        let (reasoning, answer) =
+            chat_round_trip(&listener, &provider, "quoted-model", quoted).await;
+        assert_eq!(reasoning, "");
+        assert_eq!(
+            answer,
+            "A chat template opens with <think> and closes with </think>."
+        );
     }
 }
 
