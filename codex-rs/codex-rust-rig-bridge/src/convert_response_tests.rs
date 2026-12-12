@@ -677,8 +677,7 @@ mod inline_think {
             &[" thinking more </th", "ink> the answer"],
             InlineThink::Observe,
         );
-        assert!(pending.scan.saw_close());
-        assert!(!pending.scan.saw_open());
+        assert!(pending.answer_text.shows_a_lone_closing_tag());
         assert_eq!(learned_mode(), InlineThink::Split);
     }
 
@@ -691,7 +690,7 @@ mod inline_think {
         );
         assert!(pending.saw_explicit_open, "the routing opened the span");
         assert!(
-            !pending.scan.saw_open(),
+            !pending.answer_text.shows_a_lone_closing_tag(),
             "the tag never reached the answer text"
         );
         assert_eq!(learned_mode(), InlineThink::Observe);
@@ -766,7 +765,7 @@ mod inline_think {
         )
         .expect("terminal");
         assert!(pending.saw_native_reasoning);
-        assert!(pending.scan.saw_close());
+        assert!(pending.answer_text.shows_a_lone_closing_tag());
         assert_eq!(
             crate::inline_think::resolve(None, Some(&test_key())),
             InlineThink::Observe
@@ -819,7 +818,7 @@ mod inline_think {
             assert_eq!(joined(&events, reasoning_text), "");
             assert_eq!(joined(&events, answer_text), deltas[0]);
             assert!(
-                !pending.scan.saw_close() && !pending.saw_explicit_open,
+                !pending.answer_text.shows_a_lone_closing_tag() && !pending.saw_explicit_open,
                 "not observed"
             );
         }
@@ -834,19 +833,19 @@ mod inline_think {
         crate::inline_think::reset_for_tests();
         // Inline code, with the closing backtick in a later delta.
         let (_, pending) = drive_pending(&["run `x </think>", "` then stop"], InlineThink::Observe);
-        assert!(!pending.scan.saw_close());
+        assert!(!pending.answer_text.shows_a_lone_closing_tag());
         assert_eq!(learned_mode(), InlineThink::Observe);
         // A fenced block whose opening fence came in an earlier delta.
         let (_, pending) = drive_pending(
             &["example:\n```\n", "</think>\n", "```\ndone"],
             InlineThink::Observe,
         );
-        assert!(!pending.scan.saw_close());
+        assert!(!pending.answer_text.shows_a_lone_closing_tag());
         assert_eq!(learned_mode(), InlineThink::Observe);
         // A tag the template closed, with a backtick earlier on the line.
         let (_, pending) =
             drive_pending(&["use `x` then\n</think>\n\nanswer"], InlineThink::Observe);
-        assert!(pending.scan.saw_close());
+        assert!(pending.answer_text.shows_a_lone_closing_tag());
         assert_eq!(learned_mode(), InlineThink::Split);
     }
     #[test]

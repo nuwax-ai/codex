@@ -673,3 +673,31 @@ async fn a_tag_in_an_indented_code_block_does_not_poison_the_next_round() {
     );
     assert_eq!(answer, " a plain answer");
 }
+
+/// A closing tag indented right after a heading or a thematic break is code —
+/// those are single-line blocks, which no paragraph continues — and so is no
+/// evidence: the next round's ordinary answer stays whole.
+#[tokio::test]
+async fn a_tag_indented_after_a_heading_or_a_rule_does_not_poison_the_next_round() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let stop = r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
+    for (model, shown) in [
+        ("heading-model", "# Title\n    </think>\n\nthat closes it"),
+        ("rule-model", "---\n    </think>\n\nthat closes it"),
+    ] {
+        let chunk = serde_json::json!({"choices": [{"delta": {"content": shown}}]});
+        let body: &'static str =
+            format!("data: {chunk}\n\ndata: {stop}\n\ndata: [DONE]\n\n").leak();
+        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, body).await;
+        assert_eq!(reasoning, "", "{model}");
+        assert_eq!(answer, shown, "{model}");
+
+        let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+             data: [DONE]\n\n";
+        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, plain).await;
+        assert_eq!(reasoning, "", "{model}: nothing was learned from code");
+        assert_eq!(answer, " a plain answer", "{model}");
+    }
+}

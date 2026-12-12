@@ -33,7 +33,10 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::Range;
 use std::sync::{LazyLock, Mutex};
+
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 /// How the leading inline span of a Chat stream is treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,179 +247,83 @@ pub(crate) fn record(key: &Key, evidence: Evidence) {
     }
 }
 
-/// Watches passed-through answer text for the two tags, in the code context a
-/// Markdown reader would give them. Lines are scanned once complete, so the
-/// state of fences and inline code carries across deltas and across lines, and
-/// each byte is looked at a bounded number of times; call [`Self::finish`]
-/// before reading the flags.
+/// The answer text of a passed-through stream, kept to find out — once the
+/// stream ends — whether it showed a lone closing `</think>` outside code.
+///
+/// "Code" is whatever Markdown treats as code: fenced, indented or inline,
+/// inside lists, after headings, across lines. Deciding that by hand, rule by
+/// rule, leaked (a tag after a heading; a fence of another length; inline code
+/// spanning a line): so the decision is left to the parser the TUI renders
+/// with, with the TUI's options. What the user sees as code is not evidence,
+/// and what the user sees as text is.
 #[derive(Default)]
-pub(crate) struct TagScan {
-    /// Text that is not scanned yet, from `line_start` on. The scanned part
-    /// in front of it is dropped once it outweighs what is left, and a
-    /// newline is only ever looked for in the bytes that are new, so the
-    /// work stays linear in the length of the text.
-    tail: String,
-    line_start: usize,
-    /// How far though `tail` a newline has been looked for and not found.
-    /// Only bytes past it are searched again, so a line that never ends
-    /// (minified output, base64) is not rescanned with every delta.
-    searched: usize,
-    in_fence: bool,
-    fence_char: u8,
-    /// How many marker characters opened the fence: a closing fence has the
-    /// same character and at least this length.
-    fence_len: usize,
-    /// The backtick run that opened the inline code still open, 0 if none.
-    /// Inline code may span lines; a blank line ends it.
-    code_run: usize,
-    /// The previous non-blank line was paragraph text: an indented line that
-    /// follows continues it instead of opening a code block.
-    in_paragraph: bool,
-    /// Inside an indented code block: it runs through blank lines and
-    /// further indented lines, and ends at the first other line.
-    in_indented_code: bool,
-    /// `<think>` anywhere in the text, code or not.
-    saw_open: bool,
-    /// `</think>` outside code.
-    saw_close: bool,
+pub(crate) struct AnswerText {
+    chunks: Vec<String>,
+    bytes: usize,
+    /// Past [`MAX_RETAINED_BYTES`] nothing is kept: a closing tag that far
+    /// into an answer is no template's separator, and a huge answer must not
+    /// be held twice for the length of the stream.
+    overflow: bool,
 }
 
-impl TagScan {
+/// Real thinking closes its tag early; this leaves room for far more.
+const MAX_RETAINED_BYTES: usize = 256 * 1024;
+
+impl AnswerText {
     pub(crate) fn push(&mut self, text: &str) {
-        self.tail.push_str(text);
-        loop {
-            let from = self.line_start.max(self.searched);
-            match self.tail[from..].find('\n') {
-                Some(offset) => {
-                    let end = from + offset;
-                    let line: String = self.tail[self.line_start..=end].to_owned();
-                    self.line_start = end + 1;
-                    self.searched = self.line_start;
-                    self.line(&line);
-                }
-                None => {
-                    self.searched = self.tail.len();
-                    break;
-                }
-            }
-        }
-        if self.line_start > 4096 && self.line_start * 2 > self.tail.len() {
-            self.tail.drain(..self.line_start);
-            self.searched -= self.line_start;
-            self.line_start = 0;
-        }
-    }
-
-    /// `<think>` anywhere in the text, code or not.
-    pub(crate) fn saw_open(&self) -> bool {
-        self.saw_open
-    }
-
-    /// `</think>` outside code.
-    pub(crate) fn saw_close(&self) -> bool {
-        self.saw_close
-    }
-
-    /// Scans the last, unfinished line.
-    pub(crate) fn finish(&mut self) {
-        if self.line_start < self.tail.len() {
-            let line = self.tail[self.line_start..].to_owned();
-            self.tail.clear();
-            self.line_start = 0;
-            self.searched = 0;
-            self.line(&line);
-        }
-    }
-
-    fn line(&mut self, line: &str) {
-        if line.contains("<think>") {
-            self.saw_open = true;
-        }
-        // Indentation in columns; a tab counts as four.
-        let mut indent = 0usize;
-        for c in line.chars() {
-            match c {
-                ' ' => indent += 1,
-                '\t' => indent += 4,
-                _ => break,
-            }
-        }
-        let marker = line.trim_start();
-        let run = marker
-            .bytes()
-            .take_while(|byte| *byte == b'`' || *byte == b'~')
-            .count();
-        // A fence opens with at most three columns of indentation; further in,
-        // the same characters are the content of an indented code block.
-        if indent < 4
-            && run >= 3
-            && let Some(&first) = marker.as_bytes().first()
-        {
-            if !self.in_fence {
-                self.in_fence = true;
-                self.fence_char = first;
-                self.fence_len = run;
-            } else if first == self.fence_char
-                && run >= self.fence_len
-                && marker[run..].trim().is_empty()
-            {
-                self.in_fence = false;
-            }
-            self.code_run = 0;
-            self.in_paragraph = false;
-            self.in_indented_code = false;
+        if self.overflow {
             return;
         }
-        if self.in_fence {
+        self.bytes += text.len();
+        if self.bytes > MAX_RETAINED_BYTES {
+            self.chunks.clear();
+            self.overflow = true;
             return;
         }
-        if marker.is_empty() {
-            // A blank line ends the paragraph, and with it any open inline
-            // code. It does not end an indented code block.
-            self.code_run = 0;
-            self.in_paragraph = false;
-            return;
-        }
-        if self.in_indented_code {
-            if indent >= 4 {
-                return;
-            }
-            self.in_indented_code = false;
-        }
-        // Four columns of indentation open a code block — unless they continue
-        // a paragraph, which they cannot interrupt.
-        if indent >= 4 && !self.in_paragraph {
-            self.in_indented_code = true;
-            self.code_run = 0;
-            return;
-        }
-        self.in_paragraph = true;
-        // Inline code: a backtick run opens it, and only a run of exactly the
-        // same length closes it — any other run is content, as in Markdown.
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        let mut code_run = self.code_run;
-        while i < bytes.len() {
-            if bytes[i] == b'`' {
-                let mut length = 0;
-                while bytes.get(i + length) == Some(&b'`') {
-                    length += 1;
-                }
-                if code_run == 0 {
-                    code_run = length;
-                } else if length == code_run {
-                    code_run = 0;
-                }
-                i += length;
-                continue;
-            }
-            if code_run == 0 && line[i..].starts_with("</think>") {
-                self.saw_close = true;
-            }
-            i += line[i..].chars().next().map_or(1, char::len_utf8);
-        }
-        self.code_run = code_run;
+        self.chunks.push(text.to_owned());
     }
+
+    /// Whether the text shows a lone closing `</think>` outside code, read as
+    /// the TUI reads it. Cheap when there is no closing tag at all.
+    pub(crate) fn shows_a_lone_closing_tag(&self) -> bool {
+        if self.overflow || self.chunks.is_empty() {
+            return false;
+        }
+        shows_a_lone_closing_tag(&self.chunks.concat())
+    }
+}
+
+fn shows_a_lone_closing_tag(text: &str) -> bool {
+    // An opening tag anywhere — in code or not — says this is a stream that
+    // writes the tag itself, not one a template closed.
+    if !text.contains("</think>") || text.contains("<think>") {
+        return false;
+    }
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    let mut code_blocks: Vec<Range<usize>> = Vec::new();
+    let mut open_block: Option<usize> = None;
+    let mut code_spans: Vec<Range<usize>> = Vec::new();
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => open_block = Some(range.start),
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some(start) = open_block.take() {
+                    code_blocks.push(start..range.end);
+                }
+            }
+            Event::Code(_) => code_spans.push(range),
+            _ => {}
+        }
+    }
+    // A block left open by the end of the text runs to the end.
+    if let Some(start) = open_block {
+        code_blocks.push(start..text.len());
+    }
+    text.match_indices("</think>").any(|(at, _)| {
+        let in_code =
+            |spans: &[Range<usize>]| spans.iter().any(|span| span.start <= at && at < span.end);
+        !in_code(&code_blocks) && !in_code(&code_spans)
+    })
 }
 
 #[cfg(test)]
@@ -604,106 +511,117 @@ mod tests {
         assert_eq!(resolve(None, None), InlineThink::Observe);
     }
 
-    fn scan(chunks: &[&str]) -> TagScan {
-        let mut scan = TagScan::default();
+    /// Whether the text a test feeds in chunks shows a lone closing tag.
+    fn shows(chunks: &[&str]) -> bool {
+        let mut text = AnswerText::default();
         for chunk in chunks {
-            scan.push(chunk);
+            text.push(chunk);
         }
-        scan.finish();
-        scan
+        text.shows_a_lone_closing_tag()
     }
 
     #[test]
     fn a_closing_tag_the_answer_shows_as_code_is_not_evidence() {
         // Inline code, with the closing backtick in a later delta.
-        let s = scan(&["run `x </think>", "` then stop"]);
-        assert!(!s.saw_close);
-        // A fenced block, opened in an earlier delta.
-        let s = scan(&["example:\n```\n", "</think>\n", "```\ndone"]);
-        assert!(!s.saw_close);
+        assert!(!shows(&["run `x </think>", "` then stop"]));
+        // A fenced block, opened in an earlier delta and closed by its own marker.
+        assert!(!shows(&["example:\n```\n", "</think>\n", "```\ndone"]));
         // Backticks elsewhere on the line do not hide a real one.
-        let s = scan(&["use `x` then\n</think>\n\nanswer"]);
-        assert!(s.saw_close);
+        assert!(shows(&["use `x` then\n</think>\n\nanswer"]));
     }
 
     #[test]
-    fn inline_code_may_span_lines_and_a_fence_closes_only_with_its_own_marker() {
-        // Inline code that continues on the next line still hides the tag.
-        assert!(!scan(&["see `x\n</think>", "` done"]).saw_close);
-        // A stray backtick stops hiding at the end of its paragraph.
-        assert!(scan(&["a ` stray\n", "\n</think>\n\nanswer"]).saw_close);
-        // A four-backtick fence is not closed by three backticks.
-        assert!(!scan(&["````\n```\n</think>\n````\n"]).saw_close);
-        // Nor by its marker followed by text.
-        assert!(!scan(&["```\n```x\n</think>\n```\n"]).saw_close);
-        // Its own, long enough marker closes it, and a tag after it counts.
-        assert!(scan(&["````\n```\n````\n</think>\n"]).saw_close);
-        // A tilde fence is not closed by backticks.
-        assert!(!scan(&["~~~\n```\n</think>\n~~~\n"]).saw_close);
+    fn inline_code_reads_as_markdown_does() {
+        // Inline code may span lines.
+        assert!(!shows(&["see `x\n</think>", "` done"]));
+        // Only a run of exactly the opener's length closes it.
+        assert!(!shows(&["`a `` b </think> c` more"]));
+        assert!(!shows(&["``a ` b </think> c`` more"]));
+        // Outside the span the tag is evidence.
+        assert!(shows(&["`a `` b` x </think> more"]));
     }
 
     #[test]
-    fn a_backtick_run_of_another_length_is_content_not_the_end_of_inline_code() {
-        // Markdown: only a run of exactly the opener's length closes a code
-        // span. The shorter/longer run inside is content, and so is the tag.
-        assert!(!scan(&["`a `` b </think> c` more\n"]).saw_close);
-        assert!(!scan(&["`a ``` b </think> c` more\n"]).saw_close);
-        assert!(!scan(&["``a ` b </think> c`` more\n"]).saw_close);
-        // Outside the span, as Markdown reads it, a tag is evidence.
-        assert!(scan(&["`a `` b` x </think> more\n"]).saw_close);
-        assert!(scan(&["``a ` b`` x </think> more\n"]).saw_close);
+    fn fenced_blocks_read_as_markdown_does() {
+        // A four-backtick fence is not closed by three, nor by its marker
+        // followed by text, and a tilde fence is not closed by backticks.
+        assert!(!shows(&["````\n```\n</think>\n````\n"]));
+        assert!(!shows(&["```\n```x\n</think>\n```\n"]));
+        assert!(!shows(&["~~~\n```\n</think>\n~~~\n"]));
+        // Its own marker closes it, and a tag after it counts.
+        assert!(shows(&["````\n```\n````\n</think>\n"]));
+        // A block never closed runs to the end of the text.
+        assert!(!shows(&["```\ncode\n</think>\n"]));
+        // A fence inside a list item is a fence.
+        assert!(!shows(&["- example:\n\n  ```\n  </think>\n  ```\n"]));
     }
 
     #[test]
-    fn an_indented_code_block_is_code_too() {
-        // A blank line, then four columns: Markdown reads a code block.
-        assert!(!scan(&["\n", "    </think>\n", "\nanswer"]).saw_close);
-        // It runs through blank lines and further indented lines…
-        assert!(
-            !scan(&[
-                "text\n",
-                "\n",
-                "    x = 1\n",
-                "\n",
-                "    </think>\n",
-                "\nanswer"
-            ])
-            .saw_close
-        );
-        // …and at the very start of the text, and with a tab.
-        assert!(!scan(&["    </think>\n"]).saw_close);
-        assert!(!scan(&["\t</think>\n"]).saw_close);
-        // A fence indented by four columns is that block's content, not a fence.
-        assert!(!scan(&["\n", "    ```\n", "    </think>\n", "    ```\n"]).saw_close);
+    fn indented_code_reads_as_markdown_does() {
+        // A blank line, then four columns — or a tab; at the start of the text;
+        // across blank lines; after a list item.
+        assert!(!shows(&["\n", "    </think>\n", "\nanswer"]));
+        assert!(!shows(&["    </think>\n"]));
+        assert!(!shows(&["\t</think>\n"]));
+        assert!(!shows(&[
+            "text\n",
+            "\n",
+            "    x = 1\n",
+            "\n",
+            "    </think>\n",
+            "\nanswer"
+        ]));
+        // In a list item the columns count from its content: two more make
+        // four, so the tag there is a paragraph of the item, i.e. text.
+        assert!(!shows(&["- item\n\n      </think>\n"]));
+        assert!(shows(&["- item\n\n    </think>\n"]));
+        // After a heading or a thematic break: single-line blocks, which a
+        // paragraph does not continue.
+        assert!(!shows(&["# Title\n", "    </think>\n"]));
+        assert!(!shows(&["Title\n=====\n", "    </think>\n"]));
+        assert!(!shows(&["---\n", "    </think>\n"]));
+        assert!(!shows(&["***\n", "    </think>\n"]));
+        assert!(!shows(&["> quote\n\n", "    </think>\n"]));
         // Four columns cannot interrupt a paragraph: the line is its text.
-        assert!(scan(&["text\n", "    still text </think>\n", "\nanswer"]).saw_close);
+        assert!(shows(&["text\n", "    still text </think>\n", "\nanswer"]));
         // A tag on an ordinary line after such a block is evidence.
-        assert!(scan(&["think\n", "\n", "    code\n", "</think>\n", "\nanswer"]).saw_close);
-        // As is one inside a properly fenced block's wake: the fence closed.
-        assert!(scan(&["```\nx\n```\n", "</think>\n"]).saw_close);
+        assert!(shows(&[
+            "think\n",
+            "\n",
+            "    code\n",
+            "</think>\n",
+            "\nanswer"
+        ]));
     }
 
     #[test]
-    fn long_text_arriving_in_small_pieces_is_scanned_correctly() {
-        // One very long line, sixteen bytes at a time.
-        let mut s = TagScan::default();
-        let filler = "x".repeat(200_000);
+    fn an_opening_tag_anywhere_cancels_the_evidence() {
+        assert!(!shows(&[
+            "```\n<think>x</think>\n```\n",
+            "closes with </think> here"
+        ]));
+        assert!(!shows(&["a <think> b\n</think>\n"]));
+    }
+
+    #[test]
+    fn an_answer_too_long_to_hold_is_no_evidence() {
+        let mut text = AnswerText::default();
+        let filler = "x".repeat(MAX_RETAINED_BYTES);
+        text.push(&filler);
+        assert!(!text.shows_a_lone_closing_tag());
+        text.push("\n</think>\n");
+        assert!(
+            !text.shows_a_lone_closing_tag(),
+            "nothing is kept past the bound"
+        );
+        assert!(text.chunks.is_empty(), "and what was kept is released");
+        // Long text within the bound is read like any other.
+        let filler = "x".repeat(MAX_RETAINED_BYTES - 1024);
+        let mut text = AnswerText::default();
         for chunk in filler.as_bytes().chunks(16) {
-            s.push(std::str::from_utf8(chunk).expect("ascii"));
+            text.push(std::str::from_utf8(chunk).expect("ascii"));
         }
-        s.push(" then </think> answer");
-        s.finish();
-        assert!(s.saw_close);
-        // Many short lines.
-        let mut s = TagScan::default();
-        for n in 0..20_000 {
-            s.push(if n % 7 == 0 { "```\n" } else { "line\n" });
-        }
-        s.push("</think>\n");
-        s.finish();
-        // 20000 / 7 fences: an odd count leaves the last one open or closed;
-        // what matters is that the scanner kept up: decide by the fence parity.
-        let fences = (0..20_000).filter(|n| n % 7 == 0).count();
-        assert_eq!(s.saw_close, fences % 2 == 0);
+        text.push("\n</think>\nanswer");
+        assert!(text.shows_a_lone_closing_tag());
     }
 }

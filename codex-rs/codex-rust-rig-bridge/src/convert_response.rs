@@ -82,10 +82,10 @@ pub(crate) struct PendingRigMessage {
     trim_after_tag: bool,
     after_tag_ws: String,
     after_tag_ws_only: bool,
-    /// `Observe`: a native reasoning part arrived, and `scan` watches the
-    /// passed-through text for the tags in code context.
+    /// `Observe`: a native reasoning part arrived, and `answer_text` keeps
+    /// the passed-through text for the code-aware evidence check.
     saw_native_reasoning: bool,
-    scan: crate::inline_think::TagScan,
+    answer_text: crate::inline_think::AnswerText,
     /// Holds text that might be the start of a `</think>` tag split across deltas.
     inline_pending_tag: String,
     reasoning: crate::reasoning::ReasoningState,
@@ -177,7 +177,7 @@ impl PendingRigMessage {
             after_tag_ws: String::new(),
             after_tag_ws_only: false,
             saw_native_reasoning: false,
-            scan: crate::inline_think::TagScan::default(),
+            answer_text: crate::inline_think::AnswerText::default(),
             inline_pending_tag: String::new(),
             text_item_id: None,
             reasoning: Default::default(),
@@ -470,13 +470,11 @@ impl PendingRigMessage {
                 }
             }
             InlineThink::Observe => {
-                self.scan.finish();
                 // A tag the routing consumed at the stream's start is as much
-                // an opening tag as one the scanner finds in answer text.
-                if self.scan.saw_close()
-                    && !self.scan.saw_open()
-                    && !self.saw_explicit_open
+                // an opening tag as one in the answer text.
+                if !self.saw_explicit_open
                     && !self.saw_native_reasoning
+                    && self.answer_text.shows_a_lone_closing_tag()
                 {
                     crate::inline_think::record(&key, Evidence::LoneClose);
                 }
@@ -490,7 +488,7 @@ impl PendingRigMessage {
             return;
         }
         if self.inline == InlineThink::Observe {
-            self.scan.push(text);
+            self.answer_text.push(text);
         }
         if !text.trim().is_empty() {
             self.answer_started = true;
