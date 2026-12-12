@@ -986,3 +986,50 @@ async fn a_span_straddling_a_tool_call_is_two_well_ordered_reasoning_items() {
         ],
     );
 }
+
+/// After the route learned a prefilled template, a reply that is nothing but
+/// a partial closing tag shows an empty answer: the stream's end flushes the
+/// held text to reasoning. That contradicts what was learned, so the key is
+/// dropped — and the next ordinary answer stays whole, not one turn later.
+#[tokio::test]
+async fn a_reply_of_only_a_partial_tag_drops_the_learned_key_at_its_end() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    for (model, body) in [
+        (
+            "partial-model",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"</thi\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+             data: [DONE]\n\n",
+        ),
+        (
+            "partial-model-two-deltas",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"content\":\"/thi\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+             data: [DONE]\n\n",
+        ),
+    ] {
+        // Learn the prefilled route first (a dropped key is never relearned,
+        // so each shape gets a route of its own).
+        chat_round_trip(&listener, &provider, model, PREFILLED_STREAM).await;
+        let (_, answer) = chat_round_trip(&listener, &provider, model, PREFILLED_STREAM).await;
+        assert_eq!(answer, "the answer", "{model}: learned, the route splits");
+
+        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, body).await;
+        assert_eq!(
+            reasoning, "</thi",
+            "{model}: the whole reply went to reasoning"
+        );
+        assert_eq!(answer, "", "{model}: and the answer is empty");
+        let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+             data: [DONE]\n\n";
+        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, plain).await;
+        assert_eq!(
+            reasoning, "",
+            "{model}: the key was dropped at the end of that reply"
+        );
+        assert_eq!(answer, " a plain answer");
+    }
+}

@@ -1609,4 +1609,30 @@ mod inline_think {
         );
         crate::inline_think::reset_for_tests();
     }
+    /// A split stream that is nothing but a partial closing tag: the stream's
+    /// end flushes the held text to reasoning, so the answer is empty. That
+    /// contradicts what was learned and must drop the key — the evidence has
+    /// to be read after the end-of-stream flush, not before it.
+    #[test]
+    fn a_split_stream_of_only_a_partial_tag_drops_the_key_at_its_end() {
+        for deltas in [&["</thi"][..], &["<"][..], &["<", "/thi"][..]] {
+            crate::inline_think::reset_for_tests();
+            record(crate::inline_think::Evidence::LoneClose);
+            assert_eq!(
+                crate::inline_think::resolve(None, Some(&test_key())),
+                InlineThink::Split,
+                "learned"
+            );
+            let (events, _) = drive_pending(deltas, InlineThink::Split);
+            assert_eq!(joined(&events, answer_text), "", "{deltas:?}: nothing but reasoning came out");
+            assert!(joined(&events, reasoning_text).starts_with('<'), "{deltas:?}");
+            assert_eq!(
+                crate::inline_think::resolve(None, Some(&test_key())),
+                InlineThink::Observe,
+                "{deltas:?}: the deployment contradicted what was learned"
+            );
+        }
+        crate::inline_think::reset_for_tests();
+    }
+
 }

@@ -856,10 +856,13 @@ pub(crate) fn handle_stream_terminal(
         }
         None => None,
     };
-    // What the stream showed is evidence only once the stream is complete:
-    // held until every check below has passed.
-    let evidence = pending.inline_evidence();
     let mut events = finish_pending_output(pending)?;
+    // What the stream showed is evidence only once the stream is complete —
+    // and only as it stands after the end-of-stream flush: a split stream
+    // that was nothing but a partial closing tag has its held text flushed
+    // to reasoning here, and that empty answer is what contradicts what was
+    // learned. Every check has passed by now, so nothing below can fail.
+    let evidence = pending.inline_evidence();
     if let Some(model) = terminal.model {
         events.push(ResponseEvent::ServerModel(model));
     }
