@@ -302,6 +302,14 @@ fn shows_a_lone_closing_tag(text: &str) -> bool {
     if !text.contains("</think>") || text.contains("<think>") {
         return false;
     }
+    let (code_blocks, code_spans) = code_ranges(text);
+    lone_close_outside(text, &code_blocks, &code_spans)
+}
+
+/// Where the code is in `text`, as the TUI's parser reads it: the code blocks
+/// and the inline code. Each list comes in document order, and its ranges do
+/// not overlap — code nests no code.
+fn code_ranges(text: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
     let mut code_blocks: Vec<Range<usize>> = Vec::new();
     let mut open_block: Option<usize> = None;
@@ -322,9 +330,20 @@ fn shows_a_lone_closing_tag(text: &str) -> bool {
     if let Some(start) = open_block {
         code_blocks.push(start..text.len());
     }
-    // The occurrences come in increasing order, and so do the ranges, which
-    // do not overlap within a list: one walk looks at each of them once,
-    // however dense the tags and the code.
+    (code_blocks, code_spans)
+}
+
+/// Whether `text` shows a `</think>` outside every code range.
+///
+/// The occurrences come in increasing order, and so do the ranges (see
+/// `code_ranges`): one walk looks at each of them once, however dense the
+/// tags and the code. Checking every occurrence against every range instead
+/// grows with their product, right before the stream's terminal goes out.
+fn lone_close_outside(
+    text: &str,
+    code_blocks: &[Range<usize>],
+    code_spans: &[Range<usize>],
+) -> bool {
     let (mut block, mut span) = (0usize, 0usize);
     text.match_indices("</think>").any(|(at, _)| {
         while code_blocks.get(block).is_some_and(|range| range.end <= at) {
@@ -336,7 +355,7 @@ fn shows_a_lone_closing_tag(text: &str) -> bool {
         let inside = |ranges: &[Range<usize>], next: usize| {
             ranges.get(next).is_some_and(|range| range.start <= at)
         };
-        !inside(&code_blocks, block) && !inside(&code_spans, span)
+        !inside(code_blocks, block) && !inside(code_spans, span)
     })
 }
 
@@ -667,5 +686,54 @@ mod tests {
             "grown as one buffer, not one allocation per delta: {}",
             text.text.capacity()
         );
+    }
+
+    /// A small deterministic generator: the corpus is the same every run.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+    }
+
+    /// The one-pass scan must read exactly like the definition — "a closing
+    /// tag that is in no code range" — on whatever the parser makes of any
+    /// text. Random documents built from backticks, fences, indentation,
+    /// newlines and tags; the same ones every run.
+    #[test]
+    fn the_one_pass_scan_agrees_with_the_straightforward_definition() {
+        let tokens = [
+            "`", "``", "```", "~~~~", " ", "    ", "\t", "\n", "\n\n", "x ", "</think>", "<think>",
+            "<", "~", "> ", "- ", "```x\n", "\r\n",
+        ];
+        let mut rng = Lcg(0x5eed_1234_5678);
+        for _ in 0..600 {
+            let mut text = String::new();
+            for _ in 0..(rng.next() % 40) + 1 {
+                text.push_str(tokens[(rng.next() % tokens.len() as u64) as usize]);
+            }
+            let (blocks, spans) = code_ranges(&text);
+            // The order and the lack of overlap are what the one pass relies on.
+            for ranges in [&blocks, &spans] {
+                for pair in ranges.windows(2) {
+                    assert!(pair[0].end <= pair[1].start, "{text:?}: {ranges:?}");
+                }
+            }
+            let straightforward = text.match_indices("</think>").any(|(at, _)| {
+                let out = |ranges: &[Range<usize>]| {
+                    !ranges
+                        .iter()
+                        .any(|range| range.start <= at && at < range.end)
+                };
+                out(&blocks) && out(&spans)
+            });
+            let expected = !text.contains("<think>") && straightforward;
+            assert_eq!(shows_a_lone_closing_tag(&text), expected, "{text:?}");
+        }
     }
 }

@@ -761,7 +761,8 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
      约 66 ms）。
   3. 模板预填：流一开始就在思考里，只有事后出现的 `</think>` 能证明。引擎从部署自己的流学习——同一
      (base_url, model, 思考旋钮) 的**首个流原样透传并观察**；若出现"孤立的 `</think>`"（全篇无开标签、无
-     `reasoning_content`，且按 TUI 渲染所用的同一个 Markdown 解析器 pulldown-cmark、同样的选项来读，它不在
+     `reasoning_content`，且按 TUI 渲染所用的同一个 Markdown 解析器 pulldown-cmark、同样的扩展选项
+     （STRIKETHROUGH、TABLES；TUI 另有一个不改变代码范围的 TASKLISTS 开关）来读，它不在
      代码里——围栏、缩进、行内代码都算代码，包括列表项内、标题和分隔线之后、跨行的行内代码；用户看到是代码
      的就不是证据。手工按规则识别代码曾反复漏掉构造，所以交给解析器。观察模式的回答文本最多保留 256 KiB，
      超出即丢弃并停止观察；它存在一个连续缓冲里，每个 delta 只追加、不单独分配。证据判定里闭标签与代码区间
