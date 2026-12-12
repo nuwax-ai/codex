@@ -258,11 +258,13 @@ pub(crate) fn record(key: &Key, evidence: Evidence) {
 /// and what the user sees as text is.
 #[derive(Default)]
 pub(crate) struct AnswerText {
-    chunks: Vec<String>,
-    bytes: usize,
-    /// Past [`MAX_RETAINED_BYTES`] nothing is kept: a closing tag that far
-    /// into an answer is no template's separator, and a huge answer must not
-    /// be held twice for the length of the stream.
+    /// One buffer: a delta costs an append, never an allocation of its own,
+    /// however finely the server chunks the text.
+    text: String,
+    /// Past [`MAX_RETAINED_BYTES`] nothing is kept — the buffer is released,
+    /// not just marked full: a closing tag that far into an answer is no
+    /// template's separator, and a huge answer must not be held twice for the
+    /// length of the stream.
     overflow: bool,
 }
 
@@ -274,22 +276,23 @@ impl AnswerText {
         if self.overflow {
             return;
         }
-        self.bytes += text.len();
-        if self.bytes > MAX_RETAINED_BYTES {
-            self.chunks.clear();
+        if self.text.len() + text.len() > MAX_RETAINED_BYTES {
+            self.text = String::new();
             self.overflow = true;
             return;
         }
-        self.chunks.push(text.to_owned());
+        self.text.push_str(text);
     }
 
     /// Whether the text shows a lone closing `</think>` outside code, read as
     /// the TUI reads it. Cheap when there is no closing tag at all.
     pub(crate) fn shows_a_lone_closing_tag(&self) -> bool {
-        if self.overflow || self.chunks.is_empty() {
-            return false;
-        }
-        shows_a_lone_closing_tag(&self.chunks.concat())
+        !self.overflow && shows_a_lone_closing_tag(&self.text)
+    }
+
+    /// Whether anything is kept.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.text.is_empty()
     }
 }
 
@@ -319,10 +322,21 @@ fn shows_a_lone_closing_tag(text: &str) -> bool {
     if let Some(start) = open_block {
         code_blocks.push(start..text.len());
     }
+    // The occurrences come in increasing order, and so do the ranges, which
+    // do not overlap within a list: one walk looks at each of them once,
+    // however dense the tags and the code.
+    let (mut block, mut span) = (0usize, 0usize);
     text.match_indices("</think>").any(|(at, _)| {
-        let in_code =
-            |spans: &[Range<usize>]| spans.iter().any(|span| span.start <= at && at < span.end);
-        !in_code(&code_blocks) && !in_code(&code_spans)
+        while code_blocks.get(block).is_some_and(|range| range.end <= at) {
+            block += 1;
+        }
+        while code_spans.get(span).is_some_and(|range| range.end <= at) {
+            span += 1;
+        }
+        let inside = |ranges: &[Range<usize>], next: usize| {
+            ranges.get(next).is_some_and(|range| range.start <= at)
+        };
+        !inside(&code_blocks, block) && !inside(&code_spans, span)
     })
 }
 
@@ -614,7 +628,7 @@ mod tests {
             !text.shows_a_lone_closing_tag(),
             "nothing is kept past the bound"
         );
-        assert!(text.chunks.is_empty(), "and what was kept is released");
+        assert!(text.is_empty(), "and what was kept is released");
         // Long text within the bound is read like any other.
         let filler = "x".repeat(MAX_RETAINED_BYTES - 1024);
         let mut text = AnswerText::default();
@@ -623,5 +637,35 @@ mod tests {
         }
         text.push("\n</think>\nanswer");
         assert!(text.shows_a_lone_closing_tag());
+    }
+
+    #[test]
+    fn dense_tags_are_read_in_one_pass_whether_in_code_or_not() {
+        // Thousands of tags, each in a code span of its own: not evidence.
+        let mut text = String::new();
+        for _ in 0..4_000 {
+            text.push_str("`</think>` and ```a </think> b``` and\n\n    </think>\n\n");
+        }
+        assert!(!shows_a_lone_closing_tag(&text));
+        // One tag outside code, before or after all of them, is evidence.
+        let mut first = String::from("closes </think> here\n");
+        first.push_str(&text);
+        assert!(shows_a_lone_closing_tag(&first));
+        text.push_str("\ncloses </think> here\n");
+        assert!(shows_a_lone_closing_tag(&text));
+    }
+
+    #[test]
+    fn the_observed_text_is_one_buffer_whatever_the_deltas() {
+        let mut text = AnswerText::default();
+        for _ in 0..MAX_RETAINED_BYTES {
+            text.push("x");
+        }
+        assert_eq!(text.text.len(), MAX_RETAINED_BYTES);
+        assert!(
+            text.text.capacity() <= 2 * MAX_RETAINED_BYTES,
+            "grown as one buffer, not one allocation per delta: {}",
+            text.text.capacity()
+        );
     }
 }
