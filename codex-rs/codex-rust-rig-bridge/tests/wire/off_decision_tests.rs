@@ -900,3 +900,89 @@ async fn an_opening_tag_stitched_across_items_cancels_nothing() {
     );
     assert_eq!(answer, "the answer");
 }
+
+/// A thinking span interrupted by a tool call ends its reasoning item at the
+/// call and continues in a new one. Core treats a delta that arrives for an
+/// item after its `Done` as a protocol fault, so the order matters.
+#[tokio::test]
+async fn a_span_straddling_a_tool_call_is_two_well_ordered_reasoning_items() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let frames = vec![
+        chunk(serde_json::json!({"content":"<think>plan </thi"}), None),
+        chunk(call_with("{}"), None),
+        chunk(
+            serde_json::json!({"content":"nk> still</think> the answer"}),
+            None,
+        ),
+        chunk(serde_json::json!({}), Some("stop")),
+    ];
+    let events = tooled_round_trip(&listener, &provider, "straddle-model", frames).await;
+    let mut trace: Vec<String> = Vec::new();
+    let mut open_reasoning = 0usize;
+    let mut open_message = 0usize;
+    for event in events {
+        let event = event.expect("the stream completes");
+        match &event {
+            ResponseEvent::OutputItemAdded(item) => {
+                match item {
+                    codex_protocol::models::ResponseItem::Reasoning { .. } => open_reasoning += 1,
+                    codex_protocol::models::ResponseItem::Message { .. } => open_message += 1,
+                    _ => {}
+                }
+                trace.push("added".to_owned());
+            }
+            ResponseEvent::OutputItemDone(item) => {
+                match item {
+                    codex_protocol::models::ResponseItem::Reasoning { .. } => {
+                        assert!(
+                            open_reasoning > 0,
+                            "a reasoning Done with no reasoning item open"
+                        );
+                        open_reasoning -= 1;
+                    }
+                    codex_protocol::models::ResponseItem::Message { .. } => {
+                        assert!(open_message > 0, "a message Done with no message item open");
+                        open_message -= 1;
+                    }
+                    _ => {}
+                }
+                trace.push("done".to_owned());
+            }
+            ResponseEvent::ReasoningContentDelta { delta, .. } => {
+                assert!(
+                    open_reasoning > 0,
+                    "a reasoning delta after its item's Done: {trace:?}"
+                );
+                trace.push(format!("think:{delta:?}"));
+            }
+            ResponseEvent::OutputTextDelta(delta) => {
+                assert!(
+                    open_message > 0,
+                    "a text delta after its item's Done: {trace:?}"
+                );
+                trace.push(format!("text:{delta:?}"));
+            }
+            ResponseEvent::ToolCallInputDelta { .. } => trace.push("call".to_owned()),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        trace,
+        [
+            "added",
+            "think:\"plan \"",
+            "think:\"</thi\"",
+            "done",
+            "added",
+            "call",
+            "done",
+            "added",
+            "think:\"nk> still\"",
+            "done",
+            "added",
+            "text:\"the answer\"",
+            "done",
+        ],
+    );
+}

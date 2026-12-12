@@ -61,6 +61,10 @@ pub(crate) struct PendingRigMessage {
     /// the passed-through text for the code-aware evidence check.
     saw_native_reasoning: bool,
     answer_text: crate::inline_think::AnswerText,
+    /// The inline span's latest reasoning item, and which of its items is
+    /// open (see `inline_part_id`).
+    inline_item: u32,
+    inline_open: Option<u32>,
     reasoning: crate::reasoning::ReasoningState,
     reasoning_item_id: Option<String>,
     source: String,
@@ -73,8 +77,18 @@ pub(crate) struct PendingRigMessage {
     suffix: Vec<DeferredOutput>,
 }
 
-/// The reasoning part id for a template-prefilled inline `<think>` span.
-const INLINE_THINKING_PART_ID: &str = "inline-think";
+/// The reasoning part id of an inline `<think>` span's item number `item`.
+/// A span interrupted by a tool call or a native reasoning part continues in
+/// a new item: an item ends where the message item it belongs to ends, and
+/// nothing may arrive for it after its `Done`.
+fn inline_part_id(item: u32) -> String {
+    format!("inline-think-{item}")
+}
+
+/// Whether `id` names an item of an inline `<think>` span.
+fn is_inline_part(id: &str) -> bool {
+    id.starts_with("inline-think")
+}
 
 /// What the stream's start turned out to be (see `resolve_stream_start`).
 enum Start<'a> {
@@ -162,6 +176,8 @@ impl PendingRigMessage {
             inline_state: Inline::Answer,
             saw_native_reasoning: false,
             answer_text: crate::inline_think::AnswerText::default(),
+            inline_item: 0,
+            inline_open: None,
             text_item_id: None,
             reasoning: Default::default(),
             reasoning_item_id: None,
@@ -222,9 +238,9 @@ impl PendingRigMessage {
         id: &str,
         events: &mut Vec<ResponseEvent>,
     ) -> Result<(), ApiError> {
-        if id != INLINE_THINKING_PART_ID {
+        if !is_inline_part(id) {
             self.saw_native_reasoning = true;
-            self.end_message_item(events);
+            self.end_message_item(events, false);
         }
         if self.closed_reasoning_parts.contains(id) {
             return Err(ApiError::Stream(
@@ -418,26 +434,37 @@ impl PendingRigMessage {
         if let Inline::Thinking { emitted, .. } = &mut self.inline_state {
             *emitted = true;
         }
-        let id = INLINE_THINKING_PART_ID.to_string();
-        if !self.active_reasoning_parts.contains(&id) {
-            finish_text(self, events);
-            self.reasoning_added(&id, events).ok();
-            self.open_reasoning_parts.insert(id.clone());
-        }
-        let index = self.reasoning.delta(id, text);
+        // The span's item that is open, or a new one: the last was closed
+        // where its message item ended.
+        let item = match self.inline_open {
+            Some(item) => item,
+            None => {
+                self.inline_item += 1;
+                let item = self.inline_item;
+                let id = inline_part_id(item);
+                finish_text(self, events);
+                self.reasoning_added(&id, events).ok();
+                self.open_reasoning_parts.insert(id);
+                self.inline_open = Some(item);
+                item
+            }
+        };
+        let index = self.reasoning.delta(inline_part_id(item), text);
         events.push(ResponseEvent::ReasoningContentDelta {
             delta: text.to_owned(),
             content_index: index as i64,
         });
     }
 
-    /// Ends an inline thinking span: the reasoning item is closed with the
-    /// text accumulated so far (no native block to complete it).
+    /// Closes the inline span's open reasoning item with the text accumulated
+    /// so far (no native block to complete it). The span itself may go on.
     fn finish_inline_thinking(&mut self, events: &mut Vec<ResponseEvent>) {
-        let id = INLINE_THINKING_PART_ID.to_string();
+        let Some(item) = self.inline_open.take() else {
+            return;
+        };
         // Close the part without a native block: `finish_reasoning` builds
         // the item from the text the deltas accumulated.
-        if self.open_reasoning_parts.remove(&id) {
+        if self.open_reasoning_parts.remove(&inline_part_id(item)) {
             finish_reasoning(self, events);
         }
     }
@@ -517,10 +544,12 @@ impl PendingRigMessage {
         events.push(ResponseEvent::OutputTextDelta(text.to_owned()));
     }
 
-    /// A tool call or a native reasoning part ends the message item. Whatever
-    /// a rule still holds belongs to the item that ends: nothing may be
-    /// completed by the text of the next one.
-    fn end_message_item(&mut self, events: &mut Vec<ResponseEvent>) {
+    /// A tool call or a native reasoning part ends the message item — and so
+    /// does the end of the stream. Whatever a rule still holds belongs to the
+    /// item that ends: nothing may be completed by the text of the next one.
+    /// At the stream's end whitespace alone is left in place: it is the whole
+    /// answer when nothing else ever came, and the caller shows it.
+    fn end_message_item(&mut self, events: &mut Vec<ResponseEvent>, at_stream_end: bool) {
         /// What the ending item still holds, by state.
         enum Held {
             /// The stream's start is undecided: leading whitespace and maybe
@@ -534,6 +563,7 @@ impl PendingRigMessage {
             None,
         }
         let held = match &mut self.inline_state {
+            Inline::Undecided { held, .. } if at_stream_end && held.trim().is_empty() => Held::None,
             Inline::Undecided { held, ws } => {
                 let held = std::mem::take(held);
                 *ws = 0;
@@ -546,10 +576,11 @@ impl PendingRigMessage {
             }
             Inline::Answer => Held::None,
         };
+        // Text held at the boundary goes out before the call or the reasoning
+        // it precedes — as answer text, or as thinking under `Split` — and
+        // never as the first half of a tag the next item closes. Whitespace
+        // alone carries nothing: it is dropped, and the start stays undecided.
         match held {
-            // A held `<thi` is answer text — thinking under `Split` — never
-            // the first half of a tag the next item closes. Whitespace alone
-            // carries nothing: it is dropped, and the start stays undecided.
             Held::Start(held) if !held.trim().is_empty() => {
                 if self.opens_thinking_span() {
                     self.inline_state = Inline::Thinking {
@@ -559,25 +590,28 @@ impl PendingRigMessage {
                     };
                     self.push_thinking_text(&held, events);
                 } else {
-                    // The held text is the message item that ends here: closed
-                    // at once, so what follows the call or the reasoning opens
-                    // its own.
                     self.inline_state = Inline::Answer;
                     finish_reasoning(self, events);
                     self.open_text_item(events);
                     self.push_plain_text(&held, events);
+                    // The held text is the message item that ends here: closed
+                    // at once, so what follows the call or the reasoning opens
+                    // its own.
                     finish_text(self, events);
                 }
             }
-            // It was thinking text after all. The span stays open: only a tag
-            // of a later item closes it.
+            // It was thinking text after all.
             Held::Thinking(pending) => self.push_thinking_text(&pending, events),
             Held::Start(_) | Held::None => {}
         }
+        // A thinking item ends here as every item does at a boundary; the
+        // span stays open, and thinking that follows continues in a new item.
+        // Nothing may arrive for it after its `Done`.
+        self.finish_inline_thinking(events);
     }
 
     fn tool_position(&mut self, id: &str, events: &mut Vec<ResponseEvent>) {
-        self.end_message_item(events);
+        self.end_message_item(events, false);
         if !self.open_reasoning_parts.is_empty()
             && let Some(reasoning_id) = &self.reasoning_item_id
             && !self.deferred_reasoning.contains_key(reasoning_id)
@@ -853,10 +887,14 @@ fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<Response
     // settled with the stream — before the unconfirmed-reasoning guard, which
     // only concerns rig's own parts.
     let mut inline_events = Vec::new();
+    // Settled as at any item boundary: a half tag held inside the span was
+    // thinking text, whitespace after a closing tag is dropped, and a held
+    // stream start is answer text — thinking under `Split`.
+    pending.end_message_item(&mut inline_events, true);
     match &mut pending.inline_state {
-        // A held stream start that never resolved was answer text. Whitespace
-        // alone does not settle the start: a paused attempt may end with
-        // nothing else, and the tag can still open the next one.
+        // Only whitespace ever came: it is the answer, shown as it arrived.
+        // It does not settle the start: a paused attempt may end with nothing
+        // else, and the tag can still open the next one.
         Inline::Undecided { held, .. } => {
             let held = std::mem::take(held);
             if !held.is_empty() {
@@ -864,36 +902,14 @@ fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<Response
                 pending.open_text_item(&mut inline_events);
                 pending.push_plain_text(&held, &mut inline_events);
             }
-            pending.inline_state = if held.trim().is_empty() {
-                Inline::Undecided {
-                    held: String::new(),
-                    ws: 0,
-                }
-            } else {
-                Inline::Answer
+            pending.inline_state = Inline::Undecided {
+                held: String::new(),
+                ws: 0,
             };
         }
-        // A span still open closes here: any held partial tag was ordinary
-        // thinking text after all. It has no native block to confirm it.
-        Inline::Thinking { pending: tail, .. } => {
-            let held = std::mem::take(tail);
-            if !held.is_empty() {
-                let id = INLINE_THINKING_PART_ID.to_string();
-                if !pending.active_reasoning_parts.contains(&id) {
-                    pending.reasoning_added(&id, &mut inline_events).ok();
-                    pending.open_reasoning_parts.insert(id.clone());
-                }
-                let index = pending.reasoning.delta(id, &held);
-                inline_events.push(ResponseEvent::ReasoningContentDelta {
-                    delta: held,
-                    content_index: index as i64,
-                });
-            }
-            pending.finish_inline_thinking(&mut inline_events);
-        }
-        // Nothing but whitespace followed the closing tag: there is no answer.
-        Inline::AfterTag { ws, .. } => *ws = None,
-        Inline::Answer => {}
+        // A span still open closes here. It has no native block to confirm it.
+        Inline::Thinking { .. } => pending.finish_inline_thinking(&mut inline_events),
+        Inline::AfterTag { .. } | Inline::Answer => {}
     }
     if !pending.open_reasoning_parts.is_empty() {
         return Err(ApiError::Stream(

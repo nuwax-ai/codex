@@ -505,6 +505,7 @@ mod inline_think {
             )
             .expect("terminal"),
         );
+        assert_well_ordered(&out);
         (out, pending)
     }
 
@@ -1011,6 +1012,43 @@ mod inline_think {
             .collect()
     }
 
+    /// Every delta arrives for an item that is open: nothing may follow an
+    /// item's `Done`. (Core treats a delta without its item as a protocol
+    /// fault.)
+    fn assert_well_ordered(events: &[ResponseEvent]) {
+        let (mut reasoning, mut message) = (0usize, 0usize);
+        for event in events {
+            match event {
+                ResponseEvent::OutputItemAdded(ResponseItem::Reasoning { .. }) => reasoning += 1,
+                ResponseEvent::OutputItemAdded(ResponseItem::Message { role, .. })
+                    if role == "assistant" =>
+                {
+                    message += 1
+                }
+                ResponseEvent::OutputItemDone(ResponseItem::Reasoning { .. }) => {
+                    assert!(
+                        reasoning > 0,
+                        "a reasoning Done with no reasoning item open"
+                    );
+                    reasoning -= 1;
+                }
+                ResponseEvent::OutputItemDone(ResponseItem::Message { role, .. })
+                    if role == "assistant" =>
+                {
+                    assert!(message > 0, "a message Done with no message item open");
+                    message -= 1;
+                }
+                ResponseEvent::ReasoningContentDelta { .. } => {
+                    assert!(reasoning > 0, "a reasoning delta after its item's Done")
+                }
+                ResponseEvent::OutputTextDelta(_) => {
+                    assert!(message > 0, "a text delta after its item's Done")
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Everything a test compares about one run of a stream.
     #[derive(Debug, PartialEq, Eq)]
     struct Outcome {
@@ -1023,6 +1061,7 @@ mod inline_think {
 
     fn outcome(deltas: &[&str], mode: InlineThink) -> Outcome {
         let (events, pending) = drive_pending(deltas, mode);
+        assert_well_ordered(&events);
         Outcome {
             reasoning: joined(&events, reasoning_text),
             answer: joined(&events, answer_text),
@@ -1036,9 +1075,33 @@ mod inline_think {
     /// same — the same reasoning, the same answer, the same items, the same
     /// evidence — however the server chunks them. Checked for every way of
     /// splitting each stream into two, and for one byte per delta.
+    /// The stream's end is an item boundary like any other: what a rule still
+    /// holds is settled there the same way.
+    #[test]
+    fn the_stream_end_settles_held_text_like_an_item_boundary() {
+        // A held beginning of `<think>` that nothing completed was answer
+        // text under `Observe`…
+        let events = drive_mode(&["<thi"], InlineThink::Observe);
+        assert_eq!(joined(&events, reasoning_text), "");
+        assert_eq!(joined(&events, answer_text), "<thi");
+        // …and thinking under `Split`, where the stream starts inside it.
+        let events = drive_mode(&["<thi"], InlineThink::Split);
+        assert_eq!(joined(&events, reasoning_text), "<thi");
+        assert_eq!(joined(&events, answer_text), "");
+        let events = drive_mode(&["  <", "thi"], InlineThink::Split);
+        assert_eq!(joined(&events, reasoning_text), "  <thi");
+        assert_eq!(joined(&events, answer_text), "");
+        // Whitespace alone is the whole answer when nothing else ever came.
+        for mode in [InlineThink::Observe, InlineThink::Split] {
+            let events = drive_mode(&["  ", " "], mode);
+            assert_eq!(joined(&events, reasoning_text), "", "{mode:?}");
+            assert_eq!(joined(&events, answer_text), "   ", "{mode:?}");
+        }
+    }
+
     #[test]
     fn the_same_bytes_read_the_same_however_they_are_chunked() {
-        let streams: [(&str, InlineThink); 20] = [
+        let streams: [(&str, InlineThink); 23] = [
             (" thinking more </think> the answer", InlineThink::Split),
             ("<think>reasoned</think> the answer", InlineThink::Observe),
             (
@@ -1068,6 +1131,9 @@ mod inline_think {
             ),
             ("<thi", InlineThink::Observe),
             ("   ", InlineThink::Observe),
+            ("<thi", InlineThink::Split),
+            ("<", InlineThink::Split),
+            ("  <thi", InlineThink::Split),
             (
                 " think\n\n    code\n</think>\n\n    indented answer",
                 InlineThink::Split,
@@ -1281,6 +1347,7 @@ mod inline_think {
             )
             .expect("terminal"),
         );
+        assert_well_ordered(&out);
         (out, pending)
     }
 
@@ -1304,7 +1371,7 @@ mod inline_think {
                 InlineThink::Split => {
                     assert_eq!(joined(&events, reasoning_text), "<think> tail");
                     assert_eq!(joined(&events, answer_text), "");
-                    assert_eq!(items, "R", "thinking before the call, closed by it");
+                    assert_eq!(items, "RR", "a reasoning item on each side of the call");
                 }
                 InlineThink::Off => {}
             }
@@ -1410,6 +1477,7 @@ mod inline_think {
             )
             .expect("terminal"),
         );
+        assert_well_ordered(&out);
         (out, pending)
     }
 
@@ -1432,6 +1500,26 @@ mod inline_think {
         // The native part's text arrives between the two halves.
         let between = format!("plan </thi{}nk> ordinary", "native");
         check(&events, &pending, &between);
+    }
+
+    /// A span that straddles a tool call closes its reasoning item at the
+    /// call and continues in a new one; nothing arrives for an item after its
+    /// `Done`.
+    #[test]
+    fn a_span_straddling_a_tool_call_is_two_reasoning_items() {
+        let (events, pending) = drive_across_tool(
+            "<think>ahead ",
+            "behind</think> the answer",
+            InlineThink::Observe,
+        );
+        assert_eq!(joined(&events, reasoning_text), "ahead behind");
+        assert_eq!(joined(&events, answer_text), "the answer");
+        assert_eq!(
+            shape(&events),
+            "RRM",
+            "reasoning, reasoning, answer: a call between (not in the shape)"
+        );
+        assert!(pending.explicit_span_closed());
     }
 
     /// Whitespace held after a closing tag is the answer's separator or
