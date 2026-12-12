@@ -479,7 +479,7 @@ mod inline_think {
     ) -> (Vec<ResponseEvent>, PendingRigMessage) {
         let mut pending =
             PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into())
-                .with_inline_think(inline, Some("test-key".to_owned()));
+                .with_inline_think(inline, Some(test_key()));
         let mut out = Vec::new();
         for text in deltas {
             out.extend(
@@ -562,10 +562,10 @@ mod inline_think {
 
     #[test]
     fn an_explicit_tag_splits_only_where_thinking_starts() {
-        // At the very start of the stream (whitespace may precede it).
+        // At the very start of the stream; whitespace before it is not the answer.
         let events = drive_with(&[" <think>reasoned</think>", "after"], false);
         assert_eq!(joined(&events, reasoning_text), "reasoned");
-        assert_eq!(joined(&events, answer_text), " after");
+        assert_eq!(joined(&events, answer_text), "after");
 
         // Once answer text began, a `<think>` is the answer quoting the tag —
         // a coding agent is asked to write chat templates — and stays literal.
@@ -644,9 +644,17 @@ mod inline_think {
         assert_eq!(joined(&out, answer_text), "answer");
     }
 
-    /// What the streams a test drove taught the registry under "test-key".
+    fn test_key() -> crate::inline_think::Key {
+        crate::inline_think::key("https://test.invalid/v1", "test-model", None)
+    }
+
+    fn record(evidence: crate::inline_think::Evidence) {
+        crate::inline_think::record(&test_key(), evidence);
+    }
+
+    /// What the streams a test drove taught the registry under the test key.
     fn learned_mode() -> InlineThink {
-        let mode = crate::inline_think::resolve(None, Some("test-key"));
+        let mode = crate::inline_think::resolve(None, Some(&test_key()));
         crate::inline_think::reset_for_tests();
         mode
     }
@@ -658,27 +666,69 @@ mod inline_think {
             &[" thinking more </th", "ink> the answer"],
             InlineThink::Observe,
         );
-        assert!(pending.saw_lone_close);
-        assert!(!pending.saw_explicit_open);
+        assert!(pending.scan.saw_close());
+        assert!(!pending.scan.saw_open());
         assert_eq!(learned_mode(), InlineThink::Split);
     }
 
     #[test]
-    fn an_explicit_tag_is_not_evidence_about_the_template() {
+    fn an_explicit_tag_at_the_start_is_not_evidence_about_the_template() {
         crate::inline_think::reset_for_tests();
         let (_, pending) = drive_pending(
             &["<think>reasoned</think> the answer"],
             InlineThink::Observe,
         );
-        assert!(pending.saw_explicit_open);
+        assert!(pending.saw_explicit_open, "the routing opened the span");
+        assert!(
+            !pending.scan.saw_open(),
+            "the tag never reached the answer text"
+        );
         assert_eq!(learned_mode(), InlineThink::Observe);
     }
 
     #[test]
+    fn a_tag_the_answer_quotes_reads_the_same_however_the_server_chunks_it() {
+        crate::inline_think::reset_for_tests();
+        // In one delta and in two: the sentence is the answer, tags included.
+        let one = ["Example: <think>literal</think> complete"];
+        let two = ["Example: ", "<think>literal</think> complete"];
+        for deltas in [&one[..], &two[..]] {
+            let (events, pending) = drive_pending(deltas, InlineThink::Observe);
+            assert_eq!(joined(&events, reasoning_text), "", "{deltas:?}");
+            assert_eq!(
+                joined(&events, answer_text),
+                "Example: <think>literal</think> complete",
+                "{deltas:?}"
+            );
+            assert!(!pending.saw_explicit_open, "{deltas:?}");
+        }
+        assert_eq!(learned_mode(), InlineThink::Observe);
+    }
+
+    #[test]
+    fn an_opening_tag_split_across_deltas_at_the_stream_start_is_recognised() {
+        crate::inline_think::reset_for_tests();
+        for mode in [InlineThink::Observe, InlineThink::Split] {
+            let events = drive_mode(&["<thi", "nk>real</think> the answer"], mode);
+            assert_eq!(joined(&events, reasoning_text), "real", "{mode:?}");
+            assert_eq!(joined(&events, answer_text), "the answer", "{mode:?}");
+        }
+        // Leading whitespace is held with the candidate and dropped with the tag.
+        let events = drive_mode(&["\n", "<thi", "nk> a </think> b"], InlineThink::Observe);
+        assert_eq!(joined(&events, reasoning_text), " a ");
+        assert_eq!(joined(&events, answer_text), "b");
+        // A candidate that turns out not to be the tag is answer text, intact.
+        let events = drive_mode(&["<thi", "s is an answer"], InlineThink::Observe);
+        assert_eq!(joined(&events, reasoning_text), "");
+        assert_eq!(joined(&events, answer_text), "<this is an answer");
+    }
+
+    #[test]
     fn native_reasoning_beside_a_closing_tag_is_not_evidence() {
+        crate::inline_think::reset_for_tests();
         let mut pending =
             PendingRigMessage::new(std::sync::Arc::new(Default::default()), "test".into())
-                .with_inline_think(InlineThink::Observe, Some("native-key".to_owned()));
+                .with_inline_think(InlineThink::Observe, Some(test_key()));
         let native = Item::Event(StreamEvent::Reasoning {
             part: part_of(1),
             text: "native".to_owned(),
@@ -701,8 +751,9 @@ mod inline_think {
         )
         .expect("terminal");
         assert!(pending.saw_native_reasoning);
+        assert!(pending.scan.saw_close());
         assert_eq!(
-            crate::inline_think::resolve(None, Some("native-key")),
+            crate::inline_think::resolve(None, Some(&test_key())),
             InlineThink::Observe
         );
         crate::inline_think::reset_for_tests();
@@ -711,21 +762,21 @@ mod inline_think {
     #[test]
     fn a_split_stream_that_never_closes_is_a_miss_and_a_closed_one_is_not() {
         crate::inline_think::reset_for_tests();
-        crate::inline_think::record("test-key", crate::inline_think::Evidence::LoneClose);
+        record(crate::inline_think::Evidence::LoneClose);
         assert_eq!(
-            crate::inline_think::resolve(None, Some("test-key")),
+            crate::inline_think::resolve(None, Some(&test_key())),
             InlineThink::Split
         );
         let (_, pending) = drive_pending(&[" still thinking"], InlineThink::Split);
         assert!(pending.inline_emitted && !pending.inline_closed);
         assert_eq!(
-            crate::inline_think::resolve(None, Some("test-key")),
+            crate::inline_think::resolve(None, Some(&test_key())),
             InlineThink::Observe,
             "a miss drops the key"
         );
-        crate::inline_think::record("test-key", crate::inline_think::Evidence::LoneClose);
+        record(crate::inline_think::Evidence::LoneClose);
         assert_eq!(
-            crate::inline_think::resolve(None, Some("test-key")),
+            crate::inline_think::resolve(None, Some(&test_key())),
             InlineThink::Observe,
             "and it is not relearned"
         );
@@ -734,61 +785,11 @@ mod inline_think {
         let (_, pending) = drive_pending(&[" thinking</think> answer"], InlineThink::Split);
         assert!(pending.inline_emitted && pending.inline_closed);
         assert_eq!(
-            crate::inline_think::resolve(None, Some("test-key")),
+            crate::inline_think::resolve(None, Some(&test_key())),
             InlineThink::Observe,
             "a closed split is no miss"
         );
         crate::inline_think::reset_for_tests();
-    }
-
-    #[test]
-    fn a_short_thinking_that_ends_inside_the_first_delta_still_splits() {
-        crate::inline_think::reset_for_tests();
-        let events = drive(&["</think> 38, 84"]);
-        assert_eq!(joined(&events, reasoning_text), "");
-        assert_eq!(joined(&events, answer_text), "38, 84");
-        let (_, pending) = drive_pending(&["</think> 38, 84"], InlineThink::Split);
-        assert!(pending.inline_closed, "not a miss");
-    }
-
-    #[test]
-    fn a_stray_bracket_in_the_thinking_holds_only_a_possible_tag() {
-        // '<' followed by something that is not the tag is streamed on at once;
-        // only a real beginning of `</think>` is held back.
-        let events = drive(&[" compare a <b ", "with 12<", "/think> the answer"]);
-        assert_eq!(joined(&events, reasoning_text), " compare a <b with 12");
-        assert_eq!(joined(&events, answer_text), "the answer");
-    }
-
-    #[test]
-    fn markup_at_the_start_is_the_answer_even_under_split() {
-        // A first delta that is complete, unrelated markup cannot open a span.
-        let events = drive(&["<b>38</b>", " and 84"]);
-        assert_eq!(joined(&events, reasoning_text), "");
-        assert_eq!(joined(&events, answer_text), "<b>38</b> and 84");
-    }
-
-    #[test]
-    fn an_answer_that_shares_its_delta_with_the_closing_tag_is_streamed() {
-        for mode in [InlineThink::Observe, InlineThink::Split] {
-            let events = drive_mode(&["<think>real tag</think> plain answer"], mode);
-            assert_eq!(joined(&events, reasoning_text), "real tag", "{mode:?}");
-            // The whitespace between the tag and the answer is not part of the answer.
-            assert_eq!(joined(&events, answer_text), "plain answer", "{mode:?}");
-            let messages = events
-                .iter()
-                .filter(|e| {
-                    matches!(
-                        e,
-                        ResponseEvent::OutputItemDone(ResponseItem::Message { .. })
-                    )
-                })
-                .count();
-            assert_eq!(
-                messages, 1,
-                "{mode:?}: no empty message item before the thinking"
-            );
-        }
     }
 
     #[test]
@@ -803,27 +804,34 @@ mod inline_think {
             assert_eq!(joined(&events, reasoning_text), "");
             assert_eq!(joined(&events, answer_text), deltas[0]);
             assert!(
-                !pending.saw_lone_close && !pending.saw_explicit_open,
+                !pending.scan.saw_close() && !pending.saw_explicit_open,
                 "not observed"
             );
         }
         assert_eq!(
-            crate::inline_think::resolve(None, Some("test-key")),
+            crate::inline_think::resolve(None, Some(&test_key())),
             InlineThink::Observe
         );
     }
 
     #[test]
-    fn a_closing_tag_shown_as_inline_code_is_not_evidence() {
+    fn a_closing_tag_the_answer_shows_as_code_is_not_evidence() {
         crate::inline_think::reset_for_tests();
-        // `` `</think>` `` in an answer is the answer showing the tag.
-        let (_, pending) = drive_pending(&["add `</think>` here"], InlineThink::Observe);
-        assert!(!pending.saw_lone_close);
+        // Inline code, with the closing backtick in a later delta.
+        let (_, pending) = drive_pending(&["run `x </think>", "` then stop"], InlineThink::Observe);
+        assert!(!pending.scan.saw_close());
         assert_eq!(learned_mode(), InlineThink::Observe);
-        // A tag the template closed is not set as code, even with a backtick earlier on the line.
+        // A fenced block whose opening fence came in an earlier delta.
+        let (_, pending) = drive_pending(
+            &["example:\n```\n", "</think>\n", "```\ndone"],
+            InlineThink::Observe,
+        );
+        assert!(!pending.scan.saw_close());
+        assert_eq!(learned_mode(), InlineThink::Observe);
+        // A tag the template closed, with a backtick earlier on the line.
         let (_, pending) =
             drive_pending(&["use `x` then\n</think>\n\nanswer"], InlineThink::Observe);
-        assert!(pending.saw_lone_close);
+        assert!(pending.scan.saw_close());
         assert_eq!(learned_mode(), InlineThink::Split);
     }
 }

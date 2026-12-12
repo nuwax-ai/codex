@@ -32,7 +32,7 @@ pub(crate) struct PumpContext {
     /// Fork (2026-12-11/12): how the Chat converter treats a prefilled opening
     /// `<think>`, and what the stream is evidence for when it ends.
     pub(crate) inline: crate::inline_think::InlineThink,
-    pub(crate) inline_key: Option<String>,
+    pub(crate) inline_key: Option<crate::inline_think::Key>,
     pub(crate) protocol: RigProtocol,
     pub(crate) idle_timeout: Duration,
     pub(crate) pause_depth: u32,

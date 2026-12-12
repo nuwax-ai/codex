@@ -508,3 +508,97 @@ async fn an_explicit_false_overrides_the_template() {
     assert_eq!(reasoning, "", "declared false: no split");
     assert_eq!(answer, " thinking more </think> the answer");
 }
+
+/// How the server chunks the text changes nothing: a tag the answer quotes
+/// stays in the message in one delta or in two, and a real opening tag split
+/// across deltas at the stream's start is still recognised.
+#[tokio::test]
+async fn the_start_rule_does_not_depend_on_how_the_server_chunks_the_text() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = provider(listener.local_addr().unwrap());
+    let quoted = "data: {\"choices\":[{\"delta\":{\"content\":\"Example: <think>literal</think> complete\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "chunk-model", quoted).await;
+    assert_eq!(reasoning, "");
+    assert_eq!(answer, "Example: <think>literal</think> complete");
+
+    let split_open = "data: {\"choices\":[{\"delta\":{\"content\":\"\\n<thi\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{\"content\":\"nk>real</think> the answer\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "chunk-model", split_open).await;
+    assert_eq!(reasoning, "real");
+    assert_eq!(answer, "the answer");
+}
+
+/// The tag rules describe OpenAI-compatible chat content. On the Anthropic
+/// wire a literal `<think>` at the start of the text is the message, untouched.
+#[tokio::test]
+async fn another_wire_never_splits_tags() {
+    let payload = support::ANTHROPIC_SSE.replace(
+        "\"text\":\"ok\"",
+        "\"text\":\"<think>literal</think> complete\"",
+    );
+    assert!(
+        payload.contains("<think>literal"),
+        "the fixture text was replaced"
+    );
+    let (address, server) = support::sequence_server(vec![payload]).await;
+    let provider = provider(address);
+    let request = support::request(vec![support::user()]);
+    let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
+    let mut stream = stream_via_rig(
+        &request,
+        &provider,
+        &auth,
+        http::HeaderMap::new(),
+        RigProtocol::Anthropic,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("reaches the wire");
+    let mut reasoning = String::new();
+    let mut answer = String::new();
+    while let Some(Ok(event)) = stream.next().await {
+        match event {
+            ResponseEvent::ReasoningContentDelta { delta, .. } => reasoning.push_str(&delta),
+            ResponseEvent::OutputTextDelta(delta) => answer.push_str(&delta),
+            _ => {}
+        }
+    }
+    server.await.unwrap();
+    assert_eq!(reasoning, "");
+    assert_eq!(answer, "<think>literal</think> complete");
+}
+
+/// A declared provider's stream is evidence for nobody: it must not be able
+/// to contradict what the automatic mode learned for the same deployment.
+#[tokio::test]
+async fn a_declared_request_leaves_what_the_automatic_mode_learned_alone() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let automatic = provider(listener.local_addr().unwrap());
+    chat_round_trip(&listener, &automatic, "shared-model", PREFILLED_STREAM).await;
+    let (_, answer) =
+        chat_round_trip(&listener, &automatic, "shared-model", PREFILLED_STREAM).await;
+    assert_eq!(answer, "the answer", "learned: the automatic mode splits");
+
+    // The same deployment with the declaration on; its stream never closes.
+    let mut declared = provider(listener.local_addr().unwrap());
+    declared.thinking_inline = true;
+    declared.thinking_inline_declared = true;
+    let never_closes = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let (reasoning, _) = chat_round_trip(&listener, &declared, "shared-model", never_closes).await;
+    assert_eq!(reasoning, " a plain answer", "the declaration still splits");
+
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &automatic, "shared-model", PREFILLED_STREAM).await;
+    assert_eq!(
+        reasoning, " thinking more ",
+        "what the automatic mode learned is untouched"
+    );
+    assert_eq!(answer, "the answer");
+}

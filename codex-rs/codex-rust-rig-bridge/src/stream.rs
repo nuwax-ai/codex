@@ -437,19 +437,26 @@ fn stream_via_rig_attempt(
         // so the content starts inside the thinking. The provider's declaration
         // wins; otherwise the deployment's own earlier streams decide (the
         // first stream with these thinking knobs passes through unchanged).
-        let inline_key = (protocol == RigProtocol::Chat).then(|| {
-            crate::inline_think::key(
-                &api_provider.base_url,
-                &request.model,
-                completion_request.additional_params.as_ref(),
+        let inline_key = (protocol == RigProtocol::Chat && !api_provider.thinking_inline_declared)
+            .then(|| {
+                crate::inline_think::key(
+                    &api_provider.base_url,
+                    &request.model,
+                    completion_request.additional_params.as_ref(),
+                )
+            });
+        let inline = if protocol == RigProtocol::Chat {
+            crate::inline_think::resolve(
+                api_provider
+                    .thinking_inline_declared
+                    .then_some(api_provider.thinking_inline),
+                inline_key.as_ref(),
             )
-        });
-        let inline = crate::inline_think::resolve(
-            api_provider
-                .thinking_inline_declared
-                .then_some(api_provider.thinking_inline),
-            inline_key.as_deref(),
-        );
+        } else {
+            // The tag rules describe OpenAI-compatible chat content. Another
+            // wire keeps its own native reasoning events untouched.
+            crate::inline_think::InlineThink::Off
+        };
         // Reconcile late results only with calls actually projected on this
         // attempt, including raw pause messages; never arbitrary stored IDs.
         let replayed_search_calls = http

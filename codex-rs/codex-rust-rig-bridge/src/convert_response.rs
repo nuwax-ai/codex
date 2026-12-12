@@ -1,4 +1,6 @@
 //! Rig stream events to the Codex item lifecycle.
+use std::borrow::Cow;
+
 use crate::inline_think::{Evidence, InlineThink};
 use codex_api::ApiError;
 use codex_api::ResponseEvent;
@@ -52,26 +54,26 @@ pub(crate) struct PendingRigMessage {
     /// `<think>` tag (see `crate::inline_think`). `Split` enables the
     /// prefilled rule — declared on the provider, or learned from the
     /// deployment's own streams; `Observe` passes the stream through and
-    /// records what it showed. An explicit `<think>` splits in both.
+    /// records what it showed. An explicit tag at the very start of the
+    /// stream opens a span in both.
     inline: InlineThink,
-    /// What this stream is evidence for: deployment + model + thinking knobs.
-    inline_key: Option<String>,
+    /// What this stream is evidence for (deployment + model + thinking knobs).
+    inline_key: Option<crate::inline_think::Key>,
     /// `Split`: the closing tag was found, and some thinking was emitted.
     inline_closed: bool,
     inline_emitted: bool,
     /// A thinking span already opened in this stream (explicit or prefilled).
     span_opened: bool,
-    /// Non-whitespace answer text was emitted: a `<think>` from here on is
-    /// the answer quoting the tag, not the start of a thinking span.
+    /// Non-whitespace answer text was emitted: the stream's start is decided.
     answer_started: bool,
-    /// `Observe`: a native reasoning part, an explicit opening tag, or a lone
-    /// closing tag was seen; `scan_carry` holds a possible split tag's start.
-    saw_native_reasoning: bool,
+    /// The routing saw an explicit tag open the span (not the scanner).
     saw_explicit_open: bool,
-    saw_lone_close: bool,
-    scan_carry: String,
-    /// The character before `scan_carry`, for the inline-code check.
-    scan_prev: Option<char>,
+    /// Stream start: a possible beginning of `<think>` split across deltas.
+    start_hold: String,
+    /// `Observe`: a native reasoning part arrived, and `scan` watches the
+    /// passed-through text for the tags in code context.
+    saw_native_reasoning: bool,
+    scan: crate::inline_think::TagScan,
     /// Holds text that might be the start of a `</think>` tag split across deltas.
     inline_pending_tag: String,
     reasoning: crate::reasoning::ReasoningState,
@@ -88,6 +90,16 @@ pub(crate) struct PendingRigMessage {
 
 /// The reasoning part id for a template-prefilled inline `<think>` span.
 const INLINE_THINKING_PART_ID: &str = "inline-think";
+
+/// What the stream's start turned out to be (see `resolve_stream_start`).
+enum Start<'a> {
+    /// A possible beginning of `<think>`: wait for the next delta.
+    Held,
+    /// The stream opens with an explicit tag; the text after it.
+    Span(String),
+    /// Text to route: the answer, or thinking under `Split`.
+    Plain(std::borrow::Cow<'a, str>),
+}
 
 /// Where a `</think>` that is split across deltas begins in `buffer`: the
 /// latest `<` whose remainder is a beginning of the tag, or none.
@@ -132,11 +144,10 @@ impl PendingRigMessage {
             inline_emitted: false,
             span_opened: false,
             answer_started: false,
-            scan_prev: None,
-            saw_native_reasoning: false,
             saw_explicit_open: false,
-            saw_lone_close: false,
-            scan_carry: String::new(),
+            start_hold: String::new(),
+            saw_native_reasoning: false,
+            scan: crate::inline_think::TagScan::default(),
             inline_pending_tag: String::new(),
             text_item_id: None,
             reasoning: Default::default(),
@@ -153,7 +164,11 @@ impl PendingRigMessage {
     }
     /// Sets how the leading inline span is treated and what the stream is
     /// evidence for (see `crate::inline_think`). Chat only.
-    pub(crate) fn with_inline_think(mut self, inline: InlineThink, key: Option<String>) -> Self {
+    pub(crate) fn with_inline_think(
+        mut self,
+        inline: InlineThink,
+        key: Option<crate::inline_think::Key>,
+    ) -> Self {
         self.inline = inline;
         self.inline_key = key;
         self
@@ -227,78 +242,83 @@ impl PendingRigMessage {
         !text.starts_with('<') || text.contains("</think>") || pending_tag_start(text).is_some()
     }
 
-    /// Whether a stream's first text delta begins the message, as opposed to
-    /// a thinking span (an explicit tag at its start opens one too; the
-    /// routing opens the message itself when answer text arrives).
-    fn first_text_starts_the_message(&self, text: &str) -> bool {
-        if self.opens_thinking_span(text) {
-            return false;
+    /// Resolves the stream's start, where an explicit `<think>` is
+    /// unambiguous: the first non-whitespace characters of the WHOLE stream,
+    /// and nothing else.
+    ///
+    /// Deciding per delta would make the result depend on how the server
+    /// chunks the text: `Example: <think>x</think>` arriving as one delta
+    /// must read exactly like `Example: ` and then the tag. So the start is
+    /// resolved against everything held so far, and a possible beginning of
+    /// the tag (`<thi`) is held until a later delta completes or rules it
+    /// out. Leading whitespace is held with it, within a bound.
+    fn resolve_stream_start<'a>(&mut self, text: &'a str) -> Start<'a> {
+        if self.inline == InlineThink::Off || self.span_opened || self.answer_started {
+            return Start::Plain(Cow::Borrowed(text));
         }
-        if !self.explicit_tag_opens_span() {
-            return true;
+        let mut buffer = std::mem::take(&mut self.start_hold);
+        buffer.push_str(text);
+        let rest = buffer.trim_start();
+        if rest.starts_with("<think>") {
+            return Start::Span(rest["<think>".len()..].to_owned());
         }
-        match text.find("<think>") {
-            Some(pos) => !text[..pos].trim().is_empty(),
-            None => true,
+        let candidate = "<think>".starts_with(rest) && rest.len() < "<think>".len();
+        if candidate && (!rest.is_empty() || buffer.len() <= 64) {
+            self.start_hold = buffer;
+            return Start::Held;
         }
-    }
-
-    /// Whether an explicit `<think>` still opens a thinking span in this
-    /// stream: only before any answer text and only once. A tag later in the
-    /// stream is the answer quoting it — a coding agent is asked to write chat
-    /// templates — and splitting there would move the rest of the answer into
-    /// the thinking. Declared off disables the explicit split as well.
-    fn explicit_tag_opens_span(&self) -> bool {
-        self.inline != InlineThink::Off && !self.span_opened && !self.answer_started
+        self.start_hold.clear();
+        Start::Plain(Cow::Owned(buffer))
     }
 
     /// Routes a content delta under the inline-`<think>` rule (see the field).
     ///
-    /// A delta that begins with `<think>` (or the very first delta of a stream
-    /// whose template prefilled the opening tag) opens the thinking span. The
-    /// span closes at `</think>`; text before it is thinking, text after it is
-    /// the answer. A tag split across deltas is held back until it resolves.
-    /// A stream with no `</think>` at all is left as plain text: the model
-    /// simply did not think.
+    /// A stream that opens with `<think>`, or — under `Split` — one whose
+    /// template prefilled it, starts a thinking span. The span closes at
+    /// `</think>`; text before it is thinking, text after it is the answer.
+    /// A tag split across deltas is held back until it resolves.
     fn push_inline_text(&mut self, text: &str, events: &mut Vec<ResponseEvent>) {
-        let mut rest = text;
-        // An explicit opening tag is unambiguous only where thinking starts:
-        // the very beginning of the stream, before any answer text (see
-        // `explicit_tag_opens_span`). Only whitespace can precede it.
-        if !self.inline_thinking && self.explicit_tag_opens_span() {
-            if let Some(pos) = rest.find("<think>") {
-                let (before, after) = rest.split_at(pos);
-                self.push_plain_text(before, events);
-                rest = &after["<think>".len()..];
-                self.inline_thinking_decided = true;
+        let owned;
+        let text: &str = match self.resolve_stream_start(text) {
+            Start::Held => return,
+            Start::Span(after) => {
                 self.inline_thinking = true;
+                self.inline_thinking_decided = true;
                 self.span_opened = true;
                 self.saw_explicit_open = true;
+                owned = after;
+                &owned
             }
-        }
-        if !self.inline_thinking && !self.inline_thinking_decided {
-            if self.opens_thinking_span(rest) {
-                // Template-prefilled opening tag (vLLM/SGLang Qwen templates
-                // whose chat template ends the assistant turn with a bare
-                // `<think>`): the stream's first text IS thinking until a
-                // closing tag says otherwise. Only when declared on the
-                // provider or learned from this deployment's streams: for a
-                // deployment that does not prefill, the first sentence would
-                // otherwise be shown as thinking until a `</think>` that
-                // never comes.
-                self.inline_thinking = true;
-                self.span_opened = true;
-            } else {
-                self.inline_thinking_decided = true;
+            Start::Plain(buffer) => {
+                if !self.inline_thinking && !self.inline_thinking_decided {
+                    // Only when declared on the provider or learned from this
+                    // deployment's streams: for a deployment that does not
+                    // prefill, the first sentence would otherwise be shown as
+                    // thinking until a `</think>` that never comes.
+                    if self.opens_thinking_span(&buffer) {
+                        self.inline_thinking = true;
+                        self.span_opened = true;
+                    } else {
+                        self.inline_thinking_decided = true;
+                    }
+                }
+                owned = buffer.into_owned();
+                &owned
             }
-        }
+        };
         if !self.inline_thinking {
-            self.push_plain_text(rest, events);
+            // Answer text: the same prefix every Text event had before the
+            // fork — close a native reasoning item whose End has arrived
+            // (Chat keeps it open until then), then the message, which opens
+            // lazily so a held or thinking start opens none.
+            finish_reasoning(self, events);
+            self.open_text_item(events);
+            self.push_plain_text(text, events);
             return;
         }
         // Thinking span: look for the closing tag, holding back a possible partial tag.
         let mut buffer = std::mem::take(&mut self.inline_pending_tag);
-        buffer.push_str(rest);
+        buffer.push_str(text);
         if let Some(pos) = buffer.find("</think>") {
             let (thinking, after) = buffer.split_at(pos);
             self.inline_thinking_decided = true;
@@ -307,6 +327,7 @@ impl PendingRigMessage {
             self.inline_pending_tag.clear();
             self.push_thinking_text(thinking, events);
             self.finish_inline_thinking(events);
+            // The whitespace between the tag and the answer is not part of the answer.
             let after = after["</think>".len()..].trim_start();
             self.push_plain_text(after, events);
             return;
@@ -364,50 +385,30 @@ impl PendingRigMessage {
         }));
     }
 
-    /// `Observe`: watches the passed-through text for the two tags, holding
-    /// back a tag's possible start so one split across deltas is still seen.
-    fn scan_for_tags(&mut self, text: &str) {
-        if self.inline != InlineThink::Observe {
-            return;
-        }
-        let mut buffer = std::mem::take(&mut self.scan_carry);
-        buffer.push_str(text);
-        if buffer.contains("<think>") {
-            self.saw_explicit_open = true;
-        }
-        if let Some(pos) = buffer.find("</think>") {
-            // `` `</think>` `` is the answer showing the tag, not a template
-            // closing one; the same text without the backticks is evidence.
-            let before = buffer[..pos].chars().next_back().or(self.scan_prev);
-            let after = buffer[pos + "</think>".len()..].chars().next();
-            if before != Some('`') && after != Some('`') {
-                self.saw_lone_close = true;
-            }
-        }
-        // Hold back only the beginning of a possible tag; remember what
-        // precedes it for the check above.
-        let hold = pending_tag_start(&buffer).unwrap_or(buffer.len());
-        self.scan_prev = buffer[..hold].chars().next_back().or(self.scan_prev);
-        self.scan_carry = buffer[hold..].to_owned();
-    }
-
     /// Fork (2026-12-12): reports what the finished stream showed about the
     /// deployment's opening `<think>` (see `crate::inline_think`). Called once
     /// a stream reaches its natural end; a truncated or failed one is no
     /// evidence either way.
-    fn report_inline_evidence(&self) {
-        let Some(key) = self.inline_key.as_deref() else {
+    fn report_inline_evidence(&mut self) {
+        let Some(key) = self.inline_key.clone() else {
             return;
         };
         match self.inline {
             InlineThink::Split => {
                 if self.inline_emitted && !self.inline_closed {
-                    crate::inline_think::record(key, Evidence::SplitMissed);
+                    crate::inline_think::record(&key, Evidence::SplitMissed);
                 }
             }
             InlineThink::Observe => {
-                if self.saw_lone_close && !self.saw_explicit_open && !self.saw_native_reasoning {
-                    crate::inline_think::record(key, Evidence::LoneClose);
+                self.scan.finish();
+                // A tag the routing consumed at the stream's start is as much
+                // an opening tag as one the scanner finds in answer text.
+                if self.scan.saw_close()
+                    && !self.scan.saw_open()
+                    && !self.saw_explicit_open
+                    && !self.saw_native_reasoning
+                {
+                    crate::inline_think::record(&key, Evidence::LoneClose);
                 }
             }
             InlineThink::Off => {}
@@ -418,10 +419,12 @@ impl PendingRigMessage {
         if text.is_empty() {
             return;
         }
+        if self.inline == InlineThink::Observe {
+            self.scan.push(text);
+        }
         if !text.trim().is_empty() {
             self.answer_started = true;
         }
-        self.scan_for_tags(text);
         self.open_text_item(events);
         self.text_buffer.push_str(text);
         events.push(ResponseEvent::OutputTextDelta(text.to_owned()));
@@ -464,25 +467,11 @@ pub(crate) fn rig_event_to_response_events(
     let mut events = Vec::new();
     match event {
         Item::Event(StreamEvent::Text { text, .. }) => {
-            // Fork (2026-12-11): a text delta may be answer text or — under
-            // the inline-`<think>` rule — thinking. The routing opens the item
-            // it needs (and closes the other) lazily, so the previous
-            // "close reasoning, open message" prefix only applies when the
-            // delta turns out to be answer text.
-            if !pending.inline_thinking
-                && pending.text_item_id.is_none()
-                && pending.text_buffer.is_empty()
-            {
-                // Possibly the start of a thinking span: decide without
-                // opening the message yet (the routing opens what it needs).
-                if pending.first_text_starts_the_message(&text) {
-                    finish_reasoning(pending, &mut events);
-                    pending.open_text_item(&mut events);
-                }
-            } else if !pending.inline_thinking && pending.text_item_id.is_none() {
-                finish_reasoning(pending, &mut events);
-                pending.open_text_item(&mut events);
-            }
+            // Fork (2026-12-11/12): a text delta may be answer text or
+            // thinking (an explicit tag at the stream's start, or a prefilled
+            // template), and the stream's first characters may have to wait
+            // for the next delta. The routing decides and opens the item it
+            // needs; answer text closes a ready native reasoning item first.
             pending.push_inline_text(&text, &mut events);
         }
         Item::Event(StreamEvent::Reasoning { part, text }) => {
@@ -713,6 +702,13 @@ fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<Response
     // has no native block to confirm it, so it is closed here, before the
     // unconfirmed-reasoning guard that only concerns rig's own parts.
     let mut inline_events = Vec::new();
+    // A held beginning of `<think>` that never resolved was answer text.
+    if !pending.start_hold.is_empty() {
+        let held = std::mem::take(&mut pending.start_hold);
+        finish_reasoning(pending, &mut inline_events);
+        pending.open_text_item(&mut inline_events);
+        pending.push_plain_text(&held, &mut inline_events);
+    }
     if pending.inline_thinking {
         let held = std::mem::take(&mut pending.inline_pending_tag);
         if !held.is_empty() {
