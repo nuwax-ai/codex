@@ -984,4 +984,94 @@ mod inline_think {
             format!("{}code", " ".repeat(4_004))
         );
     }
+    /// The items a stream opened, in order: `R` reasoning, `M` message.
+    fn shape(events: &[ResponseEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                ResponseEvent::OutputItemAdded(ResponseItem::Reasoning { .. }) => Some('R'),
+                ResponseEvent::OutputItemAdded(ResponseItem::Message { .. }) => Some('M'),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Everything a test compares about one run of a stream.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Outcome {
+        reasoning: String,
+        answer: String,
+        items: String,
+        explicit_open: bool,
+        lone_close: bool,
+    }
+
+    fn outcome(deltas: &[&str], mode: InlineThink) -> Outcome {
+        let (events, pending) = drive_pending(deltas, mode);
+        Outcome {
+            reasoning: joined(&events, reasoning_text),
+            answer: joined(&events, answer_text),
+            items: shape(&events),
+            explicit_open: pending.saw_explicit_open,
+            lone_close: pending.answer_text.shows_a_lone_closing_tag(),
+        }
+    }
+
+    /// The property behind every rule in this module: the same bytes read the
+    /// same — the same reasoning, the same answer, the same items, the same
+    /// evidence — however the server chunks them. Checked for every way of
+    /// splitting each stream into two, and for one byte per delta.
+    #[test]
+    fn the_same_bytes_read_the_same_however_they_are_chunked() {
+        let streams: [(&str, InlineThink); 14] = [
+            (" thinking more </think> the answer", InlineThink::Split),
+            ("<think>reasoned</think> the answer", InlineThink::Observe),
+            (
+                " \n<think>reasoned</think>\n\n    indented answer",
+                InlineThink::Observe,
+            ),
+            (
+                "Example: <think>literal</think> complete",
+                InlineThink::Observe,
+            ),
+            ("</think> the answer", InlineThink::Split),
+            ("<b>reason</b></think>answer", InlineThink::Split),
+            (
+                " thinking</think>\n\n    code\n    more",
+                InlineThink::Split,
+            ),
+            (" thinking</think>\n    \n", InlineThink::Split),
+            (" still thinking, never closed", InlineThink::Split),
+            (
+                " plain answer with a stray < and a `tick",
+                InlineThink::Observe,
+            ),
+            ("<think>a</think>x<think>b</think>y", InlineThink::Observe),
+            (
+                "thinking <tag attr=\"1\"> text </think> answer",
+                InlineThink::Split,
+            ),
+            ("<thi", InlineThink::Observe),
+            ("   ", InlineThink::Observe),
+        ];
+        for (bytes, mode) in streams {
+            let expected = outcome(&[bytes], mode);
+            for cut in 1..bytes.len() {
+                if !bytes.is_char_boundary(cut) {
+                    continue;
+                }
+                let got = outcome(&[&bytes[..cut], &bytes[cut..]], mode);
+                assert_eq!(got, expected, "{mode:?} {bytes:?} cut at {cut}");
+            }
+            let single: Vec<&str> = bytes
+                .char_indices()
+                .map(|(at, c)| &bytes[at..at + c.len_utf8()])
+                .collect();
+            assert_eq!(
+                outcome(&single, mode),
+                expected,
+                "{mode:?} {bytes:?} one byte per delta"
+            );
+        }
+    }
 }
