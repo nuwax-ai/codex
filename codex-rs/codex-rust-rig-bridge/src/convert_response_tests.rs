@@ -591,11 +591,22 @@ mod inline_think {
     }
 
     #[test]
-    fn a_plain_answer_stream_is_untouched_even_when_the_declaration_is_on() {
-        // A first delta that is not plain text (starts with '<' but not the tag) is a normal answer.
-        let events = drive(&["<b>38</b>", " and 84"]);
-        assert_eq!(joined(&events, reasoning_text), "");
-        assert_eq!(joined(&events, answer_text), "<b>38</b> and 84");
+    fn under_split_the_head_reads_the_same_however_the_server_chunks_it() {
+        // Everything up to the first closing tag is thinking, markup
+        // included, and the split does not depend on the deltas: the same
+        // bytes in one delta or in three give the same reasoning and answer.
+        let one = ["<b>reason</b></think>answer"];
+        let three = ["<b>", "reason</b></think>ans", "wer"];
+        let whole = ["<b>", "reason</b>", "</think>", "answer"];
+        for deltas in [&one[..], &three[..], &whole[..]] {
+            let events = drive(deltas);
+            assert_eq!(
+                joined(&events, reasoning_text),
+                "<b>reason</b>",
+                "{deltas:?}"
+            );
+            assert_eq!(joined(&events, answer_text), "answer", "{deltas:?}");
+        }
     }
 
     #[test]
@@ -833,5 +844,57 @@ mod inline_think {
             drive_pending(&["use `x` then\n</think>\n\nanswer"], InlineThink::Observe);
         assert!(pending.scan.saw_close());
         assert_eq!(learned_mode(), InlineThink::Split);
+    }
+    #[test]
+    fn a_short_thinking_that_ends_inside_the_first_delta_still_splits() {
+        crate::inline_think::reset_for_tests();
+        let events = drive(&["</think> 38, 84"]);
+        assert_eq!(joined(&events, reasoning_text), "");
+        assert_eq!(joined(&events, answer_text), "38, 84");
+        let (_, pending) = drive_pending(&["</think> 38, 84"], InlineThink::Split);
+        assert!(pending.inline_closed, "not a miss");
+    }
+
+    #[test]
+    fn a_stray_bracket_in_the_thinking_holds_only_a_possible_tag() {
+        // '<' followed by something that is not the tag is streamed on at once;
+        // only a real beginning of `</think>` is held back.
+        let events = drive(&[" compare a <b ", "with 12<", "/think> the answer"]);
+        assert_eq!(joined(&events, reasoning_text), " compare a <b with 12");
+        assert_eq!(joined(&events, answer_text), "the answer");
+    }
+
+    #[test]
+    fn the_answer_keeps_its_layout_after_the_tag_however_the_server_chunks_it() {
+        // An indented code block right after the tag: the separator newline
+        // goes, the indentation stays, in one delta or in three.
+        let same = [" thinking</think>\n    code"];
+        let split = [" thinking</think>", "\n", "    code"];
+        for deltas in [&same[..], &split[..]] {
+            let events = drive(deltas);
+            assert_eq!(joined(&events, reasoning_text), " thinking", "{deltas:?}");
+            assert_eq!(joined(&events, answer_text), "    code", "{deltas:?}");
+        }
+        // The template's blank line after the tag is not part of the answer.
+        let one = [" thinking</think>\n\nanswer"];
+        let two = [" thinking</think>\n", "\nanswer"];
+        for deltas in [&one[..], &two[..]] {
+            let events = drive(deltas);
+            assert_eq!(joined(&events, answer_text), "answer", "{deltas:?}");
+        }
+        // Spacing on the tag's own line is a separator too.
+        let events = drive(&[" thinking</think> answer"]);
+        assert_eq!(joined(&events, answer_text), "answer");
+        // Indentation after that blank line is the answer's.
+        let events = drive(&[" thinking</think>\n\n    indented"]);
+        assert_eq!(joined(&events, answer_text), "    indented");
+        // Whitespace and nothing else after the tag is no answer, however it arrives.
+        let one = [" thinking</think>\n\n"];
+        let two = [" thinking</think>", "\n", "\n"];
+        for deltas in [&one[..], &two[..]] {
+            let events = drive(deltas);
+            assert_eq!(joined(&events, reasoning_text), " thinking", "{deltas:?}");
+            assert_eq!(joined(&events, answer_text), "", "{deltas:?}");
+        }
     }
 }

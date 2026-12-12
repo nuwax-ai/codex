@@ -602,3 +602,28 @@ async fn a_declared_request_leaves_what_the_automatic_mode_learned_alone() {
     );
     assert_eq!(answer, "the answer");
 }
+
+/// Under the declaration the split reads the bytes, not the deltas: the same
+/// text in one delta and in three gives the same reasoning and answer, and
+/// the answer keeps its indentation after the tag.
+#[tokio::test]
+async fn under_a_declaration_the_split_does_not_depend_on_chunking_either() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = provider(listener.local_addr().unwrap());
+    provider.thinking_inline = true;
+    provider.thinking_inline_declared = true;
+    let one = "data: {\"choices\":[{\"delta\":{\"content\":\"<b>reason</b></think>\\n    code\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    let three = "data: {\"choices\":[{\"delta\":{\"content\":\"<b>\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{\"content\":\"reason</b></think>\\n\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{\"content\":\"    code\"}}]}\n\n\
+         data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+         data: [DONE]\n\n";
+    for body in [one, three] {
+        let (reasoning, answer) =
+            chat_round_trip(&listener, &provider, "chunk-declared-model", body).await;
+        assert_eq!(reasoning, "<b>reason</b>");
+        assert_eq!(answer, "    code");
+    }
+}

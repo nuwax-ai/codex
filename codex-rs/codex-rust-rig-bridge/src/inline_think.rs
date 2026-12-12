@@ -92,8 +92,9 @@ const NOT_THINKING_PARAMS: [&str; 8] = [
 /// sent with the request. Two requests with one key render the same template.
 ///
 /// `id` is the table key and holds the base URL as configured — which may
-/// carry credentials in a query parameter — so it is never printed. `route`,
-/// `model` and `knobs` are what may be logged.
+/// carry credentials in a query parameter or a path segment — so it is never
+/// printed. `route`, `model` and `knobs` are what may be logged: the scheme
+/// and host, a digest of the whole URL, and the knobs' names.
 #[derive(Clone)]
 pub(crate) struct Key {
     id: String,
@@ -102,6 +103,15 @@ pub(crate) struct Key {
     /// The names of the thinking knobs, never their values.
     knobs: String,
 }
+
+/// Per-process salt for the route digest, so a log line cannot be used to
+/// test candidate paths offline. Unknown to whoever reads the log.
+static ROUTE_SALT: LazyLock<u64> = LazyLock::new(|| {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64)
+        ^ u64::from(std::process::id())
+});
 
 impl fmt::Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -113,19 +123,32 @@ impl fmt::Debug for Key {
     }
 }
 
-/// The loggable part of a base URL: scheme, host and path. Userinfo, query
-/// and fragment are dropped — a base URL may carry `?api_key=…`.
-fn redacted_route(base_url: &str) -> String {
+/// The loggable identity of a base URL: scheme, host and a salted digest of
+/// the whole URL. The path is dropped like the userinfo, query and fragment —
+/// a credential may sit in a path segment too — and the digest keeps two
+/// routes on one host apart in the logs. The digest is for correlation, not
+/// for anything else: it cannot be undone to the URL.
+fn route_label(base_url: &str) -> String {
     let without_tail = base_url.split(['?', '#']).next().unwrap_or("");
     let (scheme, rest) = without_tail.split_once("://").unwrap_or(("", without_tail));
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (authority, _) = rest.split_once('/').unwrap_or((rest, ""));
     let authority = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in ROUTE_SALT
+        .to_le_bytes()
+        .iter()
+        .copied()
+        .chain(base_url.bytes())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
     if scheme.is_empty() {
-        format!("{authority}/{path}")
+        format!("{authority}/{hash:016x}")
     } else {
-        format!("{scheme}://{authority}/{path}")
+        format!("{scheme}://{authority}/{hash:016x}")
     }
 }
 
@@ -149,7 +172,7 @@ pub(crate) fn key(
             "{base_url}\u{1}{model}\u{1}{}",
             serde_json::to_string(&knobs).unwrap_or_default()
         ),
-        route: redacted_route(base_url),
+        route: route_label(base_url),
         model: model.to_owned(),
         knobs: names.join(", "),
     }
@@ -223,14 +246,20 @@ pub(crate) fn record(key: &Key, evidence: Evidence) {
 
 /// Watches passed-through answer text for the two tags, in the code context a
 /// Markdown reader would give them. Lines are scanned once complete, so the
-/// state of fences and inline code carries across deltas; call [`Self::finish`]
-/// before reading the flags.
+/// state of fences and inline code carries across deltas and across lines; call
+/// [`Self::finish`] before reading the flags.
 #[derive(Default)]
 pub(crate) struct TagScan {
     /// The line that has not ended yet.
     tail: String,
     in_fence: bool,
     fence_char: u8,
+    /// How many marker characters opened the fence: a closing fence has the
+    /// same character and at least this length.
+    fence_len: usize,
+    /// The backtick run that opened the inline code still open, 0 if none.
+    /// Inline code may span lines; a blank line ends it.
+    code_run: usize,
     /// `<think>` anywhere in the text, code or not.
     saw_open: bool,
     /// `</think>` outside code.
@@ -280,18 +309,28 @@ impl TagScan {
             if !self.in_fence {
                 self.in_fence = true;
                 self.fence_char = first;
-            } else if first == self.fence_char {
+                self.fence_len = run;
+            } else if first == self.fence_char
+                && run >= self.fence_len
+                && marker[run..].trim().is_empty()
+            {
                 self.in_fence = false;
             }
+            self.code_run = 0;
             return;
         }
         if self.in_fence {
             return;
         }
+        if marker.is_empty() {
+            // A blank line ends the paragraph, and with it any open inline code.
+            self.code_run = 0;
+            return;
+        }
         // Inline code: a backtick run opens it, a run at least as long closes.
         let bytes = line.as_bytes();
         let mut i = 0;
-        let mut code_run = 0usize;
+        let mut code_run = self.code_run;
         while i < bytes.len() {
             if bytes[i] == b'`' {
                 let mut length = 0;
@@ -311,6 +350,7 @@ impl TagScan {
             }
             i += line[i..].chars().next().map_or(1, char::len_utf8);
         }
+        self.code_run = code_run;
     }
 }
 
@@ -377,26 +417,41 @@ mod tests {
             base.id,
             key("https://gw.example/v1", "m", Some(&unknown)).id
         );
-        // Logged: the route and the knob NAMES, never a value.
-        assert_eq!(base.route, "https://gw.example/v1");
+        // Logged: scheme, host, a digest of the route, and the knob NAMES — never a path or a value.
+        assert!(
+            base.route.starts_with("https://gw.example/"),
+            "{}",
+            base.route
+        );
+        assert_eq!(base.route.len(), "https://gw.example/".len() + 16);
         assert_eq!(base.knobs, "chat_template_kwargs, reasoning_effort");
     }
 
     #[test]
     fn nothing_loggable_carries_credentials() {
-        let k = key(
+        for url in [
             "https://user:TOPSECRET@gw.example/v1?api_key=TOPSECRET#TOPSECRET",
-            "m",
-            Some(&json!({"chat_template_kwargs": {"key": "TOPSECRET"}})),
-        );
-        assert_eq!(k.route, "https://gw.example/v1");
-        assert_eq!(k.knobs, "chat_template_kwargs");
-        let printed = format!("{k:?}");
-        assert!(!printed.contains("TOPSECRET"), "{printed}");
-        assert!(
-            k.id.contains("TOPSECRET"),
-            "the table key itself keeps the full route"
-        );
+            "https://gw.example/TOPSECRET/v1",
+        ] {
+            let k = key(
+                url,
+                "m",
+                Some(&json!({"chat_template_kwargs": {"key": "TOPSECRET"}})),
+            );
+            assert!(k.route.starts_with("https://gw.example/"), "{}", k.route);
+            assert!(!k.route.contains("TOPSECRET"), "{}", k.route);
+            assert!(!format!("{k:?}").contains("TOPSECRET"), "{k:?}");
+            assert!(
+                k.id.contains("TOPSECRET"),
+                "the table key itself keeps the full route"
+            );
+        }
+        // Two routes on one host stay apart in the logs, and one route keeps one label.
+        let a = key("https://gw.example/one/v1", "m", None);
+        let b = key("https://gw.example/two/v1", "m", None);
+        let a2 = key("https://gw.example/one/v1", "m", None);
+        assert_ne!(a.route, b.route);
+        assert_eq!(a.route, a2.route);
     }
 
     #[test]
@@ -507,14 +562,18 @@ mod tests {
     }
 
     #[test]
-    fn a_real_closing_tag_split_across_deltas_is_evidence() {
-        assert!(scan(&["reasoning </thi", "nk>\n\nanswer"]).saw_close);
-        assert!(!scan(&["reasoning </thi", "nkthing here"]).saw_close);
-    }
-
-    #[test]
-    fn an_opening_tag_anywhere_even_in_code_cancels_the_evidence() {
-        let s = scan(&["```\n<think>x</think>\n```\n", "closes with </think> here"]);
-        assert!(s.saw_open && s.saw_close);
+    fn inline_code_may_span_lines_and_a_fence_closes_only_with_its_own_marker() {
+        // Inline code that continues on the next line still hides the tag.
+        assert!(!scan(&["see `x\n</think>", "` done"]).saw_close);
+        // A stray backtick stops hiding at the end of its paragraph.
+        assert!(scan(&["a ` stray\n", "\n</think>\n\nanswer"]).saw_close);
+        // A four-backtick fence is not closed by three backticks.
+        assert!(!scan(&["````\n```\n</think>\n````\n"]).saw_close);
+        // Nor by its marker followed by text.
+        assert!(!scan(&["```\n```x\n</think>\n```\n"]).saw_close);
+        // Its own, long enough marker closes it, and a tag after it counts.
+        assert!(scan(&["````\n```\n````\n</think>\n"]).saw_close);
+        // A tilde fence is not closed by backticks.
+        assert!(!scan(&["~~~\n```\n</think>\n~~~\n"]).saw_close);
     }
 }
