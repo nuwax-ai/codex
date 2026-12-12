@@ -781,6 +781,8 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   `<think></think>`。为什么不做"缓冲到 `</think>` 再判"：不思考的部署每个回答都要等到结束才显示，且回答里
   含 `</think>` 会被误拆。
 
+  拆出来的思考是 reasoning 的**原始内容**（与 `reasoning_content` 相同的事件）：交互式 TUI 默认只显示摘要，
+  要看到它需 `show_raw_agent_reasoning = true`；ACP 适配器把它映射成 thought chunk，不受该开关影响。
   provider 字段 `thinking_inline`（仅 Chat + rig）保留为**覆盖**：`true` 强制从首个流起拆分；`false` 是总开关，
   预填拆分、显式标签拆分、学习全部关闭，回到 12-11 之前的行为；不填=自动。残余风险：不思考的模型在回答里
   单独写出一个裸 `</think>`（非行内代码）会被当作证据，其后的一个请求可能整段显示为思考，该请求结束即撤销

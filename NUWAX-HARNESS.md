@@ -279,6 +279,11 @@ provider 常用字段：
 | `api_key` | **方式一（默认）**：直接保存的 API key（TUI 向导默认方式，输入框隐藏、配置文件 0600）。与 `env_key`/`experimental_bearer_token`/`auth`/`aws` 互斥，冲突启动即报错；错误、日志与 `config/read` 层视图均不回显该值 |
 | `models` | 可选；该 provider 服务的模型 slug 列表。声明后 `/model` 恰好列出这些模型（不再显示与本 provider 无关的内置 GPT 种子）；每个 slug 的窗口/档位元数据仍从内置厂商目录按 slug 解析，未知 slug 用占位元数据（272k 窗口）并告警。空列表、空串、重复 slug（不分大小写）启动即报错。`-m`/`NUWAX_MODEL` 选声明外的模型不受限制 |
 
+**在 TUI 里看到思考**：Chat 线上拆出来的思考（模板预填 `<think>` 的自动拆分、开头的显式 `<think>`）与服务端的
+`reasoning_content` 走同一条路，属于 reasoning 的**原始内容**。交互式 TUI 默认只显示 reasoning 摘要，原始内容要在
+config.toml 顶层设 `show_raw_agent_reasoning = true` 才显示；不设时看到的是干净的答案，思考没有丢，只是不展示。
+ACP 客户端不受此开关影响（思考走 `agent_thought_chunk`）；`codex exec --json` 只输出带摘要的 reasoning。
+
 其他常用顶层键：`model_auto_compact_ratio` / `model_auto_compact_token_limit`（见 §4）、
 `[tools] tool_search = false`（MCP 工具全量直出，见 FORK.md §7.1）。
 

@@ -732,6 +732,10 @@ mod inline_think {
         let events = drive_mode(&["<thi", "s is an answer"], InlineThink::Observe);
         assert_eq!(joined(&events, reasoning_text), "");
         assert_eq!(joined(&events, answer_text), "<this is an answer");
+        // So is markup that opens the answer, however finely it is split.
+        let events = drive_mode(&["<", "div>hel", "lo"], InlineThink::Observe);
+        assert_eq!(joined(&events, reasoning_text), "");
+        assert_eq!(joined(&events, answer_text), "<div>hello");
     }
 
     #[test]
