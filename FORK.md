@@ -2105,6 +2105,22 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
 
 ## 8. 版本与发布
 
+**`v0.18.87` → `cf030d5a43` 已发布（2026-12-13，Gitea 发布链，run 426）**：思考控制整套 + Chat 线内联
+`<think>` 自动拆分 + rig 0.47.2。6 个平台构建、verify artifacts、npm publish 全部成功；回查 npm
+`latest = 0.18.87`，隔离安装后 `--version` 为 `0.18.87`；经 ACP 驱动在 Qwen4 @ m10092 上用发布版引擎复跑
+（首个响应原样，之后自动拆分）。配套适配器 `@nuwax-ai/nuwax-harness-acp-ts@1.2.73`（`d9aa9e07`）锁定本版本。
+两条发版记录：
+- **`v0.18.86` → `0f786d74c9` 已取消、从未发布 npm，tag 保留不改写**：Linux 三个构建在 vendor 预检失败——三台
+  `linux-host` 的 vendor 目录停在 rig-core 0.47.0，没有跟进 `=0.47.2`（见
+  [`scripts/gitea-ci/README.md`](scripts/gitea-ci/README.md)"vendor 目录有三份"）。按文档在开发机上
+  `vendor-deps.sh` 重做、`sync-vendor.sh --check` 验证后换入三台（旧目录保留为 `ci-vendor.old-rig-0.47.0`）。
+  重跑前 codex 又发现一处收尾边界的证据问题（只返回半个闭标签的回复不作废学习键），修复后改发 0.18.87。
+  取消时 run 421 的 darwin-arm64 已完成并上传了 `v0.18.86` 的归档到 S3/OSS——没有对应的 npm 版本，无人会
+  下载；要清理可删 `nuwax-codex/v0.18.86/`。取消 run 不会杀 runner 上的编译进程：本次在两台 Linux runner 上
+  各清掉一个 `ppid=1` 的 `cargo build`（mac-mini 上没有残留）。
+- tag 只在 Gitea 与本地；没有推到 GitHub（会触发 GitHub 的 release 链，与 Gitea 重复发布/OSS 覆盖）。
+  `v0.18.85` 及更早的 tag 两个远端都有——是否补推由你决定。
+
 正式版本 `v0.18.14` → `f82730975` 已发布（2026-10-23）：
 [Release39792664843](https://github.com/nuwax-ai/codex/actions/runs/39792664843) attempt1、10/10 jobs success，
 GitHub七个平台归档公开、OSS7/7、npm `nuwax-codex@0.18.14` / latest 已实际查询与隔离安装。
