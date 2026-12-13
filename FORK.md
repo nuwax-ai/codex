@@ -2105,6 +2105,13 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
 
 ## 8. 版本与发布
 
+**`v0.18.88` → `f0a81ea88f` 已发布（2026-12-13，Gitea 发布链，run 434）**：修复 Windows unelevated 沙箱在
+SSH/会话 0 下 PowerShell 以 `0xC0000142` 退出（见下面第 6 条与 §10）。6 个平台构建、verify artifacts、npm
+publish 全部成功；回查 npm `latest = 0.18.88`，隔离安装后 `--version` 为 `0.18.88`。**用正式制品复跑了验收**
+（Windows 11 与 Windows 10 均经 SSH/会话 0，npm 安装后取缓存的官方二进制）：沙箱内 PowerShell 输出
+`SHELL_START_OK`、whoami 正常、cmd 正常，只读限制在 PowerShell 与 cmd 下都生效（读得到、写被拒、目标文件未
+生成）。macOS 上经 ACP 的真机三回合不变。适配器仍是 1.2.73（锁定 0.18.87）。tag 只推了 Gitea。
+
 **`v0.18.87` → `cf030d5a43` 已发布（2026-12-13，Gitea 发布链，run 426）**：思考控制整套 + Chat 线内联
 `<think>` 自动拆分 + rig 0.47.2。6 个平台构建、verify artifacts、npm publish 全部成功；回查 npm
 `latest = 0.18.87`，隔离安装后 `--version` 为 `0.18.87`；经 ACP 驱动在 Qwen4 @ m10092 上用发布版引擎复跑
@@ -2154,7 +2161,7 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
        PowerShell 成功，SSH 下 `0xC0000142`；0.18.85 完全相同，不是 0.18.87 引入的。
      - 受控实验（引擎同款受限令牌 + 同款私有桌面 DACL，只变 `lpDesktop`）：SSH 下 `Winsta0\X` →
        `0xC0000142`；`<真实窗口站>\X`、只写桌面名、NULL 都成功；交互会话下四种都成功。
-     **已修复（2026-12-13，尚未发版，见 §10）**：`startup_name` 改为用调用进程实际所在的窗口站名拼
+     **已修复并发版（v0.18.88，见 §10）**：`startup_name` 改为用调用进程实际所在的窗口站名拼
      （`GetProcessWindowStation` + `UOI_NAME`），读不到时退回原来的 `WinSta0`；只涉及 desktop.rs 两处
      （ConPTY 路径取同一个值）。官方 `origin/main`（`6837a0f914`）仍是写死的写法——不是我们引入的。验收
      （Windows 11 26300，MSVC debug 构建，从 SSH/会话 0 运行）：沙箱内 PowerShell 输出 `SHELL_START_OK`、
@@ -2311,7 +2318,7 @@ NUWAX_PATH="$HOME/.nuwax-cargo/bin/codex" NUWAX_IMAGE_ENTRY_MAX_TOTAL_BYTES=5033
 | **Linux npm 默认从 gnu 改为 musl**（2026-11-24）：gnu 制品链接构建宿主的 glibc，runner 升级到 24.04/26.04 后地板从 2.35 悄悄升到 2.39/2.43，Ubuntu 22.04 用户 `npm i -g` 装到的是跑不起来的包 | `npm/bin/runtime.js::getTargetTriple`、`scripts/test_nuwax_npm_package.mjs` | **已修（2026-11-24）**：Linux x64 一律 musl，`NUWAX_LIBC=gnu` 显式回退（需要 glibc NSS 的域机器）；ACP 适配器与 Electron 客户端本就 musl 优先，仅 npm 入口滞后。真机验证：31.23（linux/x64，glibc 2.39）默认解析为 `x86_64-unknown-linux-musl`；契约测试 8/8；musl 制品在 Alpine、Ubuntu 24.04、麒麟 UOS 均实跑通过 |
 | 显式 `:danger-full-access` 命令曾被同 profile ID 的 Ask preset 抢先匹配，跳过确认 | `tui/src/chatwidget/permissions_menu.rs`；`15283cc98` | 已修：profile-id 入口选 canonical full-access，显式 on-request 与两 reviewer 仍先确认；Ask 菜单既有语义保留，权限模块 49/49 |
 | Windows legacy 沙箱 workspace-write **不约束既有文件删除**（内核 WRITE_RESTRICTED 不覆盖 DELETE 权位，diag1-7 证据链见台账 §6.57；显式 deny-write 路径有 DENY ACE、删除受保护）。运行时降级有 WARNING 日志；完整删除约束需 elevated 后端 | `windows-sandbox-rs/src/unified_exec/backends/legacy.rs`、台账 §6.57 | 用户决策 B+警告（2026-10-22），上游继承问题不再扩fork补丁面 |
-| **Windows 沙箱：引擎从 SSH/服务/会话 0 启动时，沙箱内 PowerShell、whoami 等会初始化 USER32 的进程以 `0xC0000142`（STATUS_DLL_INIT_FAILED）退出，cmd.exe 正常**。根因（上游同样存在，`6b3d82daca` #14400 起）：私有桌面用 `CreateDesktopW` 建在引擎进程自己的窗口站（非交互会话是 `Service-0x0-<LUID>$`），`lpDesktop` 却写死 `Winsta0\<name>` | `windows-sandbox-rs/src/desktop.rs`（`open_private`、`prepare`） | **已修（2026-12-13，尚未发版）**：`lpDesktop` 用调用进程实际所在的窗口站名拼（`GetProcessWindowStation` + `UOI_NAME`），读不到时退回 `WinSta0`。交互会话下拼出来就是 `WinSta0`，行为不变。验收与证据见 §8 第 6 条 |
+| **Windows 沙箱：引擎从 SSH/服务/会话 0 启动时，沙箱内 PowerShell、whoami 等会初始化 USER32 的进程以 `0xC0000142`（STATUS_DLL_INIT_FAILED）退出，cmd.exe 正常**。根因（上游同样存在，`6b3d82daca` #14400 起）：私有桌面用 `CreateDesktopW` 建在引擎进程自己的窗口站（非交互会话是 `Service-0x0-<LUID>$`），`lpDesktop` 却写死 `Winsta0\<name>` | `windows-sandbox-rs/src/desktop.rs`（`open_private`、`prepare`） | **已修（2026-12-13，v0.18.88）**：`lpDesktop` 用调用进程实际所在的窗口站名拼（`GetProcessWindowStation` + `UOI_NAME`），读不到时退回 `WinSta0`。交互会话下拼出来就是 `WinSta0`，行为不变。验收与证据见 §8 第 6 条 |
 | Chat/Anthropic 输出预算可通过 provider.max_output_tokens 配置；Anthropic 未配置时仍默认 16384，Responses typed HTTP/WS、Rig passthrough 与预算已采用该字段 | `codex-rust-rig-bridge/src/stream.rs`、`client.rs` | 三协议已接线；验收见 `provider-request-controls-2026-10-03/tasks.md` |
 | 无 Anthropic prompt caching（`cache_control`） | 已实施（2026-10-26）：provider 级 `anthropic_prompt_caching` opt-in；rig 0.45 手动断点（末工具/system 尾/末消息，ephemeral 5m）+ 桥的 agent 断点（多轮时标记上一轮结束处，`CachePoint::Messages(倒数第二)`）；默认关、字节不变 | **GLM 实网已验证**：两轮会话 turn2 命中 11,008 cached tokens（修复 agent 断点前为 0）；其他网关按矩阵待验 |
 | 普通 TLS 客户端复用且请求头按轮注入；自定义 CA 仍专用构建 | `codex-rust-rig-bridge/src/client.rs`、`transport.rs` | 取消与连续工作流已有定向/实网证据；本次 main 合并后重新验收受影响部分 |
