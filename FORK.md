@@ -2109,6 +2109,32 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
 `<think>` 自动拆分 + rig 0.47.2。6 个平台构建、verify artifacts、npm publish 全部成功；回查 npm
 `latest = 0.18.87`，隔离安装后 `--version` 为 `0.18.87`；经 ACP 驱动在 Qwen4 @ m10092 上用发布版引擎复跑
 （首个响应原样，之后自动拆分）。配套适配器 `@nuwax-ai/nuwax-harness-acp-ts@1.2.73`（`d9aa9e07`）锁定本版本。
+
+**发布后平台实测（2026-12-13，用 npm/OSS 上的正式制品）**：
+- Linux x86_64（两台 Ubuntu 24.04.4）：gnu 与 musl 两个归档 gzip 与 `SHA256SUMS` 全对，`--version` 为
+  `0.18.87`；npm 隔离安装（postinstall 选的是 musl 静态版）；三回合真机（Qwen4 @ m10092）首个响应原样、
+  之后拆分；"思考中途调用工具"的脚本化响应顺序正确（reasoning → 工具调用 → reasoning → 正文）；
+  `exec --json` 在只读沙箱里真实执行了 `echo 2+2`；适配器 1.2.73 经 stdio 三回合正常。
+- Windows 11（26300）与 Windows 10（19045）：zip 完整、五个文件 `SHA256SUMS` 全对，`--version` 为
+  `0.18.87`；npm 安装后 postinstall 下载了 msvc 二进制；三回合学习、"思考中途调用工具"、适配器 1.2.73
+  三回合均正常；Windows 11 上只读沙箱经审批后真实执行了 `echo 2+2`。Windows 10 那台没有装引擎沙箱
+  （无 `CodexSandboxUsers`），没有在上面执行沙箱命令。
+- 没有执行 `aarch64-unknown-linux-musl` 归档（x86_64 机器上没有 qemu），只校验了完整性。
+- 实测发现（都不是 0.18.87 引入的）：
+  1. **Ubuntu 24.04 默认设置下引擎起不了沙箱会话**。发行版默认
+     `kernel.apparmor_restrict_unprivileged_userns=1`，`thread/start` 直接失败：`Codex's Linux sandbox uses
+     bubblewrap and needs access to create user namespaces.` 发行版自带的 bwrap 带 AppArmor 配置所以能用，
+     归档里自带的 bwrap 没有。放开该 sysctl 后一切正常（测试时临时放开，测完已恢复）。要用户放开 sysctl，
+     还是归档附带 AppArmor 配置/改用发行版 bwrap——待决定。
+  2. Windows 归档的 `SHA256SUMS` 是 CRLF（Linux 归档是 LF）：Git Bash 的 `sha256sum -c SHA256SUMS` 会把
+     文件名读成带 `\r` 而报找不到文件，去掉 `\r` 后全对。
+  3. 非交互 `exec`（默认不审批）下，Windows 的 PowerShell 命令会被执行策略拒绝（`rejected: blocked by
+     policy`：需要审批而无人审批）；同样的 `echo 2+2` 在 Linux 是白名单直接放行。经审批（app-server/ACP）
+     后沙箱执行正常。
+  4. 新版 npm 的 install-scripts 预览会警告 `@nuwax-ai/nuwax-harness` 的 postinstall "not yet covered by
+     allowScripts"；目前只警告、脚本照常执行。npm 以后若改成拦截，用户需要先
+     `npm install-scripts approve @nuwax-ai/nuwax-harness`。
+
 两条发版记录：
 - **`v0.18.86` → `0f786d74c9` 已取消、从未发布 npm，tag 保留不改写**：Linux 三个构建在 vendor 预检失败——三台
   `linux-host` 的 vendor 目录停在 rig-core 0.47.0，没有跟进 `=0.47.2`（见
