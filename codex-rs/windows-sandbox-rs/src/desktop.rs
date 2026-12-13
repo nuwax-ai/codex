@@ -61,10 +61,64 @@ use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_SWITCHDESKTOP;
 use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_WRITE_DAC;
 use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_WRITE_OWNER;
 use windows_sys::Win32::System::StationsAndDesktops::DESKTOP_WRITEOBJECTS;
+use windows_sys::Win32::System::StationsAndDesktops::GetProcessWindowStation;
+use windows_sys::Win32::System::StationsAndDesktops::GetUserObjectInformationW;
 use windows_sys::Win32::System::StationsAndDesktops::HDESK;
 use windows_sys::Win32::System::StationsAndDesktops::OpenDesktopW;
 
 const PRIVATE_DESKTOP_PREFIX: &str = "CodexSandboxDesktop-";
+
+/// `GetUserObjectInformationW` (`nindex`): the object's name.
+const UOI_NAME: i32 = 2;
+
+/// The window station the calling process is attached to, by name. `None` when
+/// the process has none or its name cannot be read.
+///
+/// The private desktop is created there (`CreateDesktopW` always creates in
+/// the caller's window station), so this is the station a child has to be
+/// pointed at. It is `WinSta0` only in an interactive session: an engine
+/// started over SSH, as a service, or by any other session-0 launcher is
+/// attached to `Service-0x0-<LUID>$` instead.
+fn current_window_station_name() -> Option<String> {
+    // SAFETY: plain Win32 calls writing into a buffer this function owns.
+    unsafe {
+        let station = GetProcessWindowStation();
+        if station.is_null() {
+            return None;
+        }
+        let mut buffer = vec![0u16; 256];
+        let mut needed = 0u32;
+        let read = GetUserObjectInformationW(
+            station,
+            UOI_NAME,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(buffer.as_slice()) as u32,
+            &mut needed,
+        );
+        if read == 0 {
+            return None;
+        }
+        let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+        let name = String::from_utf16_lossy(&buffer[..len]);
+        (!name.is_empty()).then_some(name)
+    }
+}
+
+/// The `lpDesktop` string for a private desktop created in `station`.
+///
+/// Naming a window station other than the one the desktop lives in is not
+/// harmless: the child cannot open its desktop and every process that
+/// initializes USER32 (PowerShell, whoami) exits with STATUS_DLL_INIT_FAILED.
+/// cmd.exe never touches USER32, which is why that reads as "PowerShell is
+/// broken in the sandbox". Without a station to name, fall back to the
+/// interactive one: that is where a process without a window station can have
+/// created a desktop at all.
+fn launch_desktop_name(station: Option<&str>, desktop: &str) -> String {
+    match station {
+        Some(station) => format!("{station}\\{desktop}"),
+        None => format!("WinSta0\\{desktop}"),
+    }
+}
 
 const DESKTOP_ALL_ACCESS: u32 = DESKTOP_READOBJECTS
     | DESKTOP_CREATEWINDOW
@@ -215,7 +269,10 @@ impl LaunchDesktop {
 
     pub fn prepare(logs_base_dir: Option<&Path>) -> Result<Self> {
         let private_desktop = PrivateDesktop::create(logs_base_dir)?;
-        let startup_name = to_wide(format!("Winsta0\\{}", private_desktop.name));
+        let startup_name = to_wide(launch_desktop_name(
+            current_window_station_name().as_deref(),
+            &private_desktop.name,
+        ));
         Ok(Self {
             _private_desktop: private_desktop,
             startup_name,
@@ -251,7 +308,10 @@ impl LaunchDesktop {
                 handle,
                 name: name.to_owned(),
             },
-            startup_name: to_wide(format!("Winsta0\\{name}")),
+            startup_name: to_wide(launch_desktop_name(
+                current_window_station_name().as_deref(),
+                name,
+            )),
         })
     }
 

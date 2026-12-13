@@ -682,6 +682,12 @@ $env:NUWAX_MODEL = 'your-model-id'
 Windows 的发布主程序名是 `nuwax-harness.exe`；ACP 的 `NUWAX_PATH` 相应填该绝对路径。
 已接受的 Windows 沙箱/终端平台限制不等于模型接入未实现，验收边界见项目 ROADMAP。
 
+**Windows 沙箱与非交互会话（2026-12-13 起，尚未发版）**：`[windows] sandbox = "unelevated"`（受限令牌，
+无需一次性安装）时，引擎从 SSH、服务、计划任务或 CI runner 启动也能在沙箱内运行 PowerShell——此前这类
+会话（窗口站不是 `WinSta0`）里，沙箱内的 PowerShell、whoami 会以 `0xC0000142` 退出，只有 cmd.exe 能用。
+桌面会话（客户端、终端里直接启动）不受此影响，行为也不变。注意默认 `windows.sandbox` 是关闭的：不配置时
+命令不在沙箱里运行，审批是唯一的闸门。`"elevated"` 模式在非交互会话下仍不可用。
+
 ## 7. 图片与排查
 
 本地图片通过结构化图片块发送：Chat 使用 `image_url`，Responses 使用 `input_image`，

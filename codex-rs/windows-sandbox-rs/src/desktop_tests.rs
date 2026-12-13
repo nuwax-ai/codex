@@ -1,6 +1,8 @@
 use super::DesktopPolicy;
 use super::LaunchDesktop;
 use super::PRIVATE_DESKTOP_PREFIX;
+use super::current_window_station_name;
+use super::launch_desktop_name;
 use super::shared_private_desktop_for_user;
 use crate::resolved_permissions::ResolvedWindowsSandboxPermissions;
 use crate::setup::SandboxSetupRequest;
@@ -238,4 +240,46 @@ fn workspace_permissions(workspace: &Path) -> Result<ResolvedWindowsSandboxPermi
         ),
         &[AbsolutePathBuf::from_absolute_path(workspace)?],
     )
+}
+
+#[test]
+fn launch_desktop_name_names_the_station_the_desktop_lives_in() {
+    // Interactive session: the caller's station is WinSta0, so the name is what it was.
+    assert_eq!(
+        launch_desktop_name(Some("WinSta0"), "CodexSandboxDesktop-ab12"),
+        r"WinSta0\CodexSandboxDesktop-ab12",
+    );
+    // SSH / session 0: the station is Service-0x0-<LUID>$. Naming WinSta0 there
+    // points the child at a desktop that does not exist, and every process that
+    // initializes USER32 exits with STATUS_DLL_INIT_FAILED.
+    assert_eq!(
+        launch_desktop_name(Some("Service-0x0-c62a1d1$"), "CodexSandboxDesktop-ab12"),
+        r"Service-0x0-c62a1d1$\CodexSandboxDesktop-ab12",
+    );
+    // No station to name: keep the name used so far.
+    assert_eq!(
+        launch_desktop_name(None, "CodexSandboxDesktop-ab12"),
+        r"WinSta0\CodexSandboxDesktop-ab12",
+    );
+}
+
+#[test]
+fn a_launch_desktop_is_named_in_the_callers_window_station() {
+    let station =
+        current_window_station_name().expect("the test process is attached to a window station");
+    let created = LaunchDesktop::prepare(None).expect("create a private desktop");
+    // `startup_name` is NUL-terminated for `STARTUPINFOW.lpDesktop`.
+    let startup = String::from_utf16_lossy(&created.startup_name)
+        .trim_end_matches('\0')
+        .to_owned();
+    assert_eq!(
+        startup,
+        format!("{station}\\{}", created._private_desktop.name)
+    );
+    let opened = LaunchDesktop::open_private(&created._private_desktop.name)
+        .expect("open the private desktop that was just created");
+    assert_eq!(
+        String::from_utf16_lossy(&opened.startup_name).trim_end_matches('\0'),
+        startup
+    );
 }

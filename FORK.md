@@ -2154,12 +2154,15 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
        PowerShell 成功，SSH 下 `0xC0000142`；0.18.85 完全相同，不是 0.18.87 引入的。
      - 受控实验（引擎同款受限令牌 + 同款私有桌面 DACL，只变 `lpDesktop`）：SSH 下 `Winsta0\X` →
        `0xC0000142`；`<真实窗口站>\X`、只写桌面名、NULL 都成功；交互会话下四种都成功。
-     修法：`startup_name` 用引擎实际所在的窗口站名（`GetProcessWindowStation` + `UOI_NAME`）拼，不要写死
-     `Winsta0`；只涉及 desktop.rs 两处（ConPTY 路径取同一个值）。**尚未改代码**，等决定后再做并在 Windows
-     构建环境里验收（默认 PowerShell 工具调用真实成功，cmd 读写对照仍受只读限制）。elevated 模式在 SSH 下的
-     `CreateProcessWithLogonW failed: 267` 很可能同源（同一个写死的前缀），修复后需重测。受影响的启动方式：
-     SSH、服务、计划任务"不管用户是否登录都运行"、CI runner——只要不在交互会话里。ACP 适配器由桌面客户端
-     启动，不受影响。
+     **已修复（2026-12-13，尚未发版，见 §10）**：`startup_name` 改为用调用进程实际所在的窗口站名拼
+     （`GetProcessWindowStation` + `UOI_NAME`），读不到时退回原来的 `WinSta0`；只涉及 desktop.rs 两处
+     （ConPTY 路径取同一个值）。官方 `origin/main`（`6837a0f914`）仍是写死的写法——不是我们引入的。验收
+     （Windows 11 26300，MSVC debug 构建，从 SSH/会话 0 运行）：沙箱内 PowerShell 输出 `SHELL_START_OK`、
+     whoami 正常；只读限制仍生效（PowerShell 与 cmd 读写对照）；app-server 默认 shell 的工具调用真实执行
+     （`echo 2+2`，审批开/关都通过）；交互会话（WinSta0）行为不变。受影响的启动方式：SSH、服务、计划任务
+     "不管用户是否登录都运行"、CI runner。ACP 适配器由桌面客户端启动，本来就不受影响。elevated 模式在
+     SSH 下**仍然不可用**，但报错从 `CreateProcessWithLogonW failed: 267` 变成
+     `timed out … connecting runner pipe-in`——还有独立于桌面名的问题，单独跟踪。
 
 两条发版记录：
 - **`v0.18.86` → `0f786d74c9` 已取消、从未发布 npm，tag 保留不改写**：Linux 三个构建在 vendor 预检失败——三台
@@ -2308,6 +2311,7 @@ NUWAX_PATH="$HOME/.nuwax-cargo/bin/codex" NUWAX_IMAGE_ENTRY_MAX_TOTAL_BYTES=5033
 | **Linux npm 默认从 gnu 改为 musl**（2026-11-24）：gnu 制品链接构建宿主的 glibc，runner 升级到 24.04/26.04 后地板从 2.35 悄悄升到 2.39/2.43，Ubuntu 22.04 用户 `npm i -g` 装到的是跑不起来的包 | `npm/bin/runtime.js::getTargetTriple`、`scripts/test_nuwax_npm_package.mjs` | **已修（2026-11-24）**：Linux x64 一律 musl，`NUWAX_LIBC=gnu` 显式回退（需要 glibc NSS 的域机器）；ACP 适配器与 Electron 客户端本就 musl 优先，仅 npm 入口滞后。真机验证：31.23（linux/x64，glibc 2.39）默认解析为 `x86_64-unknown-linux-musl`；契约测试 8/8；musl 制品在 Alpine、Ubuntu 24.04、麒麟 UOS 均实跑通过 |
 | 显式 `:danger-full-access` 命令曾被同 profile ID 的 Ask preset 抢先匹配，跳过确认 | `tui/src/chatwidget/permissions_menu.rs`；`15283cc98` | 已修：profile-id 入口选 canonical full-access，显式 on-request 与两 reviewer 仍先确认；Ask 菜单既有语义保留，权限模块 49/49 |
 | Windows legacy 沙箱 workspace-write **不约束既有文件删除**（内核 WRITE_RESTRICTED 不覆盖 DELETE 权位，diag1-7 证据链见台账 §6.57；显式 deny-write 路径有 DENY ACE、删除受保护）。运行时降级有 WARNING 日志；完整删除约束需 elevated 后端 | `windows-sandbox-rs/src/unified_exec/backends/legacy.rs`、台账 §6.57 | 用户决策 B+警告（2026-10-22），上游继承问题不再扩fork补丁面 |
+| **Windows 沙箱：引擎从 SSH/服务/会话 0 启动时，沙箱内 PowerShell、whoami 等会初始化 USER32 的进程以 `0xC0000142`（STATUS_DLL_INIT_FAILED）退出，cmd.exe 正常**。根因（上游同样存在，`6b3d82daca` #14400 起）：私有桌面用 `CreateDesktopW` 建在引擎进程自己的窗口站（非交互会话是 `Service-0x0-<LUID>$`），`lpDesktop` 却写死 `Winsta0\<name>` | `windows-sandbox-rs/src/desktop.rs`（`open_private`、`prepare`） | **已修（2026-12-13，尚未发版）**：`lpDesktop` 用调用进程实际所在的窗口站名拼（`GetProcessWindowStation` + `UOI_NAME`），读不到时退回 `WinSta0`。交互会话下拼出来就是 `WinSta0`，行为不变。验收与证据见 §8 第 6 条 |
 | Chat/Anthropic 输出预算可通过 provider.max_output_tokens 配置；Anthropic 未配置时仍默认 16384，Responses typed HTTP/WS、Rig passthrough 与预算已采用该字段 | `codex-rust-rig-bridge/src/stream.rs`、`client.rs` | 三协议已接线；验收见 `provider-request-controls-2026-10-03/tasks.md` |
 | 无 Anthropic prompt caching（`cache_control`） | 已实施（2026-10-26）：provider 级 `anthropic_prompt_caching` opt-in；rig 0.45 手动断点（末工具/system 尾/末消息，ephemeral 5m）+ 桥的 agent 断点（多轮时标记上一轮结束处，`CachePoint::Messages(倒数第二)`）；默认关、字节不变 | **GLM 实网已验证**：两轮会话 turn2 命中 11,008 cached tokens（修复 agent 断点前为 0）；其他网关按矩阵待验 |
 | 普通 TLS 客户端复用且请求头按轮注入；自定义 CA 仍专用构建 | `codex-rust-rig-bridge/src/client.rs`、`transport.rs` | 取消与连续工作流已有定向/实网证据；本次 main 合并后重新验收受影响部分 |
