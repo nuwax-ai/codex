@@ -2144,6 +2144,23 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
      allowScripts"；目前只警告、脚本照常执行。npm 以后若改成拦截，用户需要先
      `npm install-scripts approve @nuwax-ai/nuwax-harness`。
 
+  6. **Windows unelevated 沙箱：引擎从 SSH/会话 0 启动时，沙箱内 PowerShell、whoami 等会初始化 USER32 的进程
+     以 `0xC0000142`（STATUS_DLL_INIT_FAILED）退出，cmd.exe 正常。** 根因在
+     `windows-sandbox-rs/src/desktop.rs`：私有桌面用 `CreateDesktopW` 建在**引擎进程自己的窗口站**里，而
+     `lpDesktop` 写死成 `Winsta0\<name>`（第 218、254 行）。交互会话的窗口站恰好就是 WinSta0，所以桌面
+     用户没事；从 SSH（或任何会话 0 的启动器）启动时窗口站是 `Service-0x0-<LUID>$`，这个名字指向一个不存在的
+     桌面，子进程连不上桌面。与受限令牌无关，与只读限制无关。证据：
+     - 同一制品、同一配置、同一用户和目录：两台机器（Windows 11 26300、Windows 10 19045）交互会话里沙箱内
+       PowerShell 成功，SSH 下 `0xC0000142`；0.18.85 完全相同，不是 0.18.87 引入的。
+     - 受控实验（引擎同款受限令牌 + 同款私有桌面 DACL，只变 `lpDesktop`）：SSH 下 `Winsta0\X` →
+       `0xC0000142`；`<真实窗口站>\X`、只写桌面名、NULL 都成功；交互会话下四种都成功。
+     修法：`startup_name` 用引擎实际所在的窗口站名（`GetProcessWindowStation` + `UOI_NAME`）拼，不要写死
+     `Winsta0`；只涉及 desktop.rs 两处（ConPTY 路径取同一个值）。**尚未改代码**，等决定后再做并在 Windows
+     构建环境里验收（默认 PowerShell 工具调用真实成功，cmd 读写对照仍受只读限制）。elevated 模式在 SSH 下的
+     `CreateProcessWithLogonW failed: 267` 很可能同源（同一个写死的前缀），修复后需重测。受影响的启动方式：
+     SSH、服务、计划任务"不管用户是否登录都运行"、CI runner——只要不在交互会话里。ACP 适配器由桌面客户端
+     启动，不受影响。
+
 两条发版记录：
 - **`v0.18.86` → `0f786d74c9` 已取消、从未发布 npm，tag 保留不改写**：Linux 三个构建在 vendor 预检失败——三台
   `linux-host` 的 vendor 目录停在 rig-core 0.47.0，没有跟进 `=0.47.2`（见
