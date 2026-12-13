@@ -2117,20 +2117,29 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
   `exec --json` 在只读沙箱里真实执行了 `echo 2+2`；适配器 1.2.73 经 stdio 三回合正常。
 - Windows 11（26300）与 Windows 10（19045）：zip 完整、五个文件 `SHA256SUMS` 全对，`--version` 为
   `0.18.87`；npm 安装后 postinstall 下载了 msvc 二进制；三回合学习、"思考中途调用工具"、适配器 1.2.73
-  三回合均正常；Windows 11 上只读沙箱经审批后真实执行了 `echo 2+2`。Windows 10 那台没有装引擎沙箱
-  （无 `CodexSandboxUsers`），没有在上面执行沙箱命令。
+  三回合均正常；Windows 11 上经审批后真实执行了 `echo 2+2` 与 `whoami`——`whoami` 输出的是登录用户本人，
+  即命令**不在沙箱里**运行（原因见下面第 3 条）。**Windows 沙箱本身没有被验证通过**，见第 3、5 条。
 - 没有执行 `aarch64-unknown-linux-musl` 归档（x86_64 机器上没有 qemu），只校验了完整性。
 - 实测发现（都不是 0.18.87 引入的）：
   1. **Ubuntu 24.04 默认设置下引擎起不了沙箱会话**。发行版默认
      `kernel.apparmor_restrict_unprivileged_userns=1`，`thread/start` 直接失败：`Codex's Linux sandbox uses
      bubblewrap and needs access to create user namespaces.` 发行版自带的 bwrap 带 AppArmor 配置所以能用，
-     归档里自带的 bwrap 没有。放开该 sysctl 后一切正常（测试时临时放开，测完已恢复）。要用户放开 sysctl，
-     还是归档附带 AppArmor 配置/改用发行版 bwrap——待决定。
+     归档里自带的 bwrap 没有。同一台机器上 0.18.61、0.18.78、0.18.87 表现完全相同。放开该 sysctl 后一切
+     正常（测试时临时放开，测完已恢复）。要用户放开 sysctl，还是归档附带 AppArmor 配置/改用发行版
+     bwrap——待决定。
   2. Windows 归档的 `SHA256SUMS` 是 CRLF（Linux 归档是 LF）：Git Bash 的 `sha256sum -c SHA256SUMS` 会把
      文件名读成带 `\r` 而报找不到文件，去掉 `\r` 后全对。
-  3. 非交互 `exec`（默认不审批）下，Windows 的 PowerShell 命令会被执行策略拒绝（`rejected: blocked by
-     policy`：需要审批而无人审批）；同样的 `echo 2+2` 在 Linux 是白名单直接放行。经审批（app-server/ACP）
-     后沙箱执行正常。
+  3. **默认配置下 Windows 的沙箱后端是关闭的**（`WindowsSandboxLevel` 默认 `Disabled`，要
+     `windows.sandbox = "elevated"` 或 `"unelevated"` 才启用）。于是带文件系统限制的策略（如 `-s read-only`）
+     没有后端可以依赖：无人审批时引擎保守地拒绝未匹配规则的命令（`rejected: blocked by policy`，所以非交互
+     `exec` 里连 `echo 2+2` 也跑不了，与 PowerShell 无关）；有人审批时命令照常执行，但不在沙箱里——审批是
+     唯一的闸门。同样的 `echo 2+2` 在 Linux 由 bwrap 兜底，白名单直接放行。
+  5. **Windows 11 测试机上启用 `windows.sandbox = "elevated"` 后，沙箱内启动一律失败**：`Failed to create
+     unified exec process: CreateProcessWithLogonW failed: 267`（目录名无效），与工作目录无关（`C:\`、
+     `C:\Users\Public`、用户目录下都试过）；引擎随后要么升级成"审批后不带沙箱重跑"，要么失败。0.18.85 在
+     同一台机器上完全相同，不是 0.18.87 引入的。原因没有查清：该机器的 `CodexSandboxOffline/Online` 账号
+     存在且启用，但配置文件目录从未生成。重跑 `codex-windows-sandbox-setup.exe` 也许能修好，但会改动系统
+     账号，没有擅自执行。另：启用 elevated 沙箱时引擎会重设这两个账号的密码（测试中已发生）。
   4. 新版 npm 的 install-scripts 预览会警告 `@nuwax-ai/nuwax-harness` 的 postinstall "not yet covered by
      allowScripts"；目前只警告、脚本照常执行。npm 以后若改成拦截，用户需要先
      `npm install-scripts approve @nuwax-ai/nuwax-harness`。
