@@ -437,25 +437,44 @@ fn stream_via_rig_attempt(
         // so the content starts inside the thinking. The provider's declaration
         // wins; otherwise the deployment's own earlier streams decide (the
         // first stream with these thinking knobs passes through unchanged).
-        let inline_key = (protocol == RigProtocol::Chat && !api_provider.thinking_inline_declared)
-            .then(|| {
+        //
+        // Fork (2026-12-14): the split follows the switch this request actually
+        // sent. An off request encoded as a template switch (or the `none`
+        // word) is answered directly by a deployment that honours it, so the
+        // prefilled-tag assumption and the learning both stand down for this
+        // request: an explicit tag still splits, nothing is learned. A
+        // declared `false` already means no split at all; the fallback (user
+        // asked to turn thinking off, nothing encoded) changes nothing — it
+        // is not a关闭.
+        let off_encoded = matches!(
+            off_decision,
+            Some(crate::reasoning_effort::OffDecision::Mechanism(_))
+        );
+        let (inline, inline_key) = if protocol != RigProtocol::Chat {
+            // The tag rules describe OpenAI-compatible chat content. Another
+            // wire keeps its own native reasoning events untouched.
+            (crate::inline_think::InlineThink::Off, None)
+        } else if api_provider.thinking_inline_declared && !api_provider.thinking_inline {
+            (crate::inline_think::InlineThink::Off, None)
+        } else if off_encoded {
+            (crate::inline_think::InlineThink::Observe, None)
+        } else {
+            let key = (!api_provider.thinking_inline_declared).then(|| {
                 crate::inline_think::key(
                     &api_provider.base_url,
                     &request.model,
                     completion_request.additional_params.as_ref(),
                 )
             });
-        let inline = if protocol == RigProtocol::Chat {
-            crate::inline_think::resolve(
-                api_provider
-                    .thinking_inline_declared
-                    .then_some(api_provider.thinking_inline),
-                inline_key.as_ref(),
+            (
+                crate::inline_think::resolve(
+                    api_provider
+                        .thinking_inline_declared
+                        .then_some(api_provider.thinking_inline),
+                    key.as_ref(),
+                ),
+                key,
             )
-        } else {
-            // The tag rules describe OpenAI-compatible chat content. Another
-            // wire keeps its own native reasoning events untouched.
-            crate::inline_think::InlineThink::Off
         };
         // Reconcile late results only with calls actually projected on this
         // attempt, including raw pause messages; never arbitrary stored IDs.

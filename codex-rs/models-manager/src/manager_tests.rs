@@ -2031,27 +2031,121 @@ fn the_declared_catalog_carries_the_providers_tiers() {
     );
 }
 
-/// Fork (2026-12-06 review): narrowing a catalog list must keep the model's
-/// default inside the surviving tiers, or the sentinel ("use the model default")
-/// would error on the wire.
+/// Fork (2026-12-06 review): narrowing a catalog list must keep a catalog
+/// default inside the surviving tiers, or the sentinel ("use the model
+/// default") would error on the wire. The default must be the model's own:
+/// since 2026-12-14 a model without one (every vendor-catalog and unknown
+/// model) gets `None` instead of the first declared tier.
 #[test]
 fn a_narrowed_default_resolves_inside_the_intersection() {
     let mut config = ModelsManagerConfig::default();
-    config.model_provider_effort_levels = Some(vec!["low".to_owned(), "medium".to_owned()]);
-    // A vendor-catalog model whose default (`high`) is not declared on this deployment.
-    let info = construct_model_info("glm-5.3-flash", None, &config).model;
+    config.model_provider_effort_levels = Some(vec!["low".to_owned(), "high".to_owned()]);
+    // A catalog model with its own default, narrowed to tiers that exclude it.
+    // Vendor and unknown models have none, so they never take this branch.
+    let preset = crate::bundled_models_response()
+        .expect("bundled models")
+        .models
+        .into_iter()
+        .find(|model| model.slug == "gpt-5.5")
+        .expect("the bundled catalog has gpt-5.5");
+    let candidate = || {
+        Some(CatalogModel {
+            model: preset.clone().into(),
+            origin: ModelOrigin::Provider,
+        })
+    };
+    let unrestricted =
+        construct_model_info("gpt-5.5", candidate(), &ModelsManagerConfig::default()).model;
+    let own_default = unrestricted
+        .default_reasoning_level
+        .as_ref()
+        .map(|e| e.to_string())
+        .expect("the catalog model has a default of its own");
+    let info = construct_model_info("gpt-5.5", candidate(), &config).model;
     let tiers: Vec<String> = info
         .supported_reasoning_levels
         .iter()
         .map(|preset| preset.effort.to_string())
         .collect();
-    assert!(!tiers.contains(&"high".to_owned()), "{tiers:?}");
+    assert!(!tiers.contains(&own_default), "{tiers:?}");
     let default = info
         .default_reasoning_level
-        .clone()
+        .as_ref()
+        .map(|e| e.to_string())
         .expect("a default survives");
+    assert_eq!(default, "low", "the first surviving tier");
     assert!(
-        tiers.iter().any(|t| *t == default.to_string()),
-        "the default must be one of the surviving tiers: default={default} tiers={tiers:?}"
+        tiers.contains(&default),
+        "default={default} tiers={tiers:?}"
     );
+}
+
+/// The rule itself, tier by tier (see [`effective_default_level`]).
+#[test]
+fn effective_default_level_follows_the_table() {
+    use codex_protocol::openai_models::ReasoningEffort::*;
+    use codex_protocol::openai_models::ReasoningEffortPreset;
+    let tiers = |efforts: &[codex_protocol::openai_models::ReasoningEffort]| {
+        efforts
+            .iter()
+            .map(|effort| ReasoningEffortPreset {
+                effort: effort.clone(),
+                description: String::new(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        effective_default_level(Option::None, &tiers(&[Low, High])),
+        Option::None
+    );
+    assert_eq!(
+        effective_default_level(Some(High), &tiers(&[Low, High])),
+        Some(High)
+    );
+    assert_eq!(
+        effective_default_level(Some(High), &tiers(&[Low, Medium])),
+        Some(Low),
+        "a removed default resolves to the first survivor"
+    );
+    assert_eq!(
+        effective_default_level(Some(Medium), &tiers(&[])),
+        Option::None,
+        "nothing survives"
+    );
+}
+
+/// Fork (2026-12-14): declaring the tiers a deployment offers states what may
+/// be chosen, not what is chosen. For a model without a catalog default the
+/// sentinel ("use the model default") used to resolve to the first declared
+/// tier, so an unset request silently sent `low` (or `medium` when it was
+/// listed first, which the real gateway refused with a 400).
+#[test]
+fn declared_levels_alone_never_choose_a_tier() {
+    // No catalog record for this ID: the deployment's table is all there is.
+    let unknown = "qwen4-35b-a3b";
+    for levels in [
+        None,
+        Some(vec!["low".to_owned(), "high".to_owned()]),
+        Some(vec!["high".to_owned(), "low".to_owned()]),
+        Some(vec!["medium".to_owned(), "high".to_owned()]),
+    ] {
+        let mut config = ModelsManagerConfig::default();
+        config.model_provider_effort_levels = levels.clone();
+        let info = construct_model_info(unknown, None, &config).model;
+        let tiers: Vec<String> = info
+            .supported_reasoning_levels
+            .iter()
+            .map(|preset| preset.effort.to_string())
+            .collect();
+        let expected: Vec<String> = levels.clone().unwrap_or_default();
+        assert_eq!(
+            tiers, expected,
+            "{levels:?}: the declared tiers are offered"
+        );
+        assert_eq!(
+            info.default_reasoning_level.clone(),
+            None,
+            "{levels:?}: nothing is chosen for the user"
+        );
+    }
 }

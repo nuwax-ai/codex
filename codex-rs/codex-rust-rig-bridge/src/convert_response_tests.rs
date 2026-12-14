@@ -1624,8 +1624,15 @@ mod inline_think {
                 "learned"
             );
             let (events, _) = drive_pending(deltas, InlineThink::Split);
-            assert_eq!(joined(&events, answer_text), "", "{deltas:?}: nothing but reasoning came out");
-            assert!(joined(&events, reasoning_text).starts_with('<'), "{deltas:?}");
+            assert_eq!(
+                joined(&events, answer_text),
+                "",
+                "{deltas:?}: nothing but reasoning came out"
+            );
+            assert!(
+                joined(&events, reasoning_text).starts_with('<'),
+                "{deltas:?}"
+            );
             assert_eq!(
                 crate::inline_think::resolve(None, Some(&test_key())),
                 InlineThink::Observe,
@@ -1634,5 +1641,4 @@ mod inline_think {
         }
         crate::inline_think::reset_for_tests();
     }
-
 }

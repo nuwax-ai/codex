@@ -233,6 +233,95 @@ async fn a_template_prefilled_think_block_streams_as_reasoning_with_the_declarat
     assert_eq!(answer, "the answer");
 }
 
+/// Fork (2026-12-14): the split follows the switch this request actually
+/// sent. With `thinking_inline = true` declared and an off request encoded as
+/// a template switch, a deployment that honours the switch answers directly —
+/// the forced split used to file that whole answer under thinking and the
+/// turn ended with no message at all. Nothing is assumed about the first
+/// sentence, nothing is learned, and an explicit tag still splits.
+#[tokio::test]
+async fn an_encoded_off_disables_the_declared_prefill_assumption() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = super::error_tests::provider(listener.local_addr().unwrap());
+    provider.thinking_inline = true;
+    provider.thinking_inline_declared = true;
+    provider.thinking_off = Some(HashMap::from([(
+        "review-model".to_owned(),
+        codex_client::ThinkingOff::ChatTemplateKwargs,
+    )]));
+    let direct = "data: {\"choices\":[{\"delta\":{\"content\":\"81\"}}]}\n\n\
+                  data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                  data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(
+        &listener,
+        &provider,
+        "review-model",
+        Some(ReasoningEffort::None),
+        direct,
+    )
+    .await;
+    assert_eq!(reasoning, "", "the answer is not prefilled thinking");
+    assert_eq!(answer, "81");
+
+    // A tag the model does write is still a thinking span.
+    let explicit = "data: {\"choices\":[{\"delta\":{\"content\":\"<think>real</think> 81\"}}]}\n\n\
+                    data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                    data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(
+        &listener,
+        &provider,
+        "review-model",
+        Some(ReasoningEffort::None),
+        explicit,
+    )
+    .await;
+    assert_eq!(reasoning, "real");
+    assert_eq!(
+        answer, "81",
+        "the text after the tag, its leading space dropped"
+    );
+}
+
+/// The `none` word is the other off encoding. The loopback here accepts it;
+/// the real gateway that refuses it is out of the picture — what matters is
+/// that the split reads the switch, not which spelling carried it.
+#[tokio::test]
+async fn an_encoded_off_word_disables_the_declared_prefill_assumption() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = super::error_tests::provider(listener.local_addr().unwrap());
+    provider.thinking_inline = true;
+    provider.thinking_inline_declared = true;
+    provider.thinking_off = Some(HashMap::from([(
+        "review-model".to_owned(),
+        codex_client::ThinkingOff::EffortNone,
+    )]));
+    let direct = "data: {\"choices\":[{\"delta\":{\"content\":\"81\"}}]}\n\n\
+                  data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                  data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(
+        &listener,
+        &provider,
+        "review-model",
+        Some(ReasoningEffort::None),
+        direct,
+    )
+    .await;
+    assert_eq!(reasoning, "");
+    assert_eq!(answer, "81");
+}
+
+/// Declared tiers alone do not pick a tier: the request that chose nothing
+/// carries no effort word even when the deployment offers `low` and `high`.
+#[tokio::test]
+async fn declared_levels_with_no_choice_send_no_effort() {
+    let (body, _, error) = run(None, |p| {
+        p.reasoning_effort_levels = Some(vec!["low".into(), "high".into()]);
+    })
+    .await;
+    assert!(error.is_none(), "{error:?}");
+    assert!(knobs(&body).is_empty(), "{body}");
+}
+
 #[tokio::test]
 async fn explicit_false_refuses_before_any_request() {
     let (body, _, error) = run(Some(ReasoningEffort::None), |p| {
@@ -319,10 +408,18 @@ async fn chat_round_trip(
     listener: &tokio::net::TcpListener,
     provider: &codex_api::Provider,
     model: &str,
+    effort: Option<ReasoningEffort>,
     body: &'static str,
 ) -> (String, String) {
     let mut request = support::request(vec![support::user()]);
     request.model = model.to_owned();
+    if let Some(effort) = effort {
+        request.reasoning = Some(codex_api::Reasoning {
+            effort: Some(effort),
+            summary: None,
+            context: None,
+        });
+    }
     let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
     // The scripted server and the client run on one task, so the helper can
     // borrow its listener and serve a sequence of requests one after another.
@@ -370,14 +467,14 @@ async fn a_lone_closing_tag_is_learned_and_the_next_request_splits() {
         "nothing declared: the streams decide"
     );
     let (reasoning, answer) =
-        chat_round_trip(&listener, &provider, "learn-model", PREFILLED_STREAM).await;
+        chat_round_trip(&listener, &provider, "learn-model", None, PREFILLED_STREAM).await;
     assert_eq!(
         reasoning, "",
         "the first stream is passed through as before"
     );
     assert_eq!(answer, " thinking more </think> the answer");
     let (reasoning, answer) =
-        chat_round_trip(&listener, &provider, "learn-model", PREFILLED_STREAM).await;
+        chat_round_trip(&listener, &provider, "learn-model", None, PREFILLED_STREAM).await;
     assert_eq!(reasoning, " thinking more ");
     assert_eq!(answer, "the answer");
 }
@@ -389,17 +486,17 @@ async fn a_lone_closing_tag_is_learned_and_the_next_request_splits() {
 async fn a_split_stream_that_never_closes_drops_what_was_learned_for_good() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = provider(listener.local_addr().unwrap());
-    chat_round_trip(&listener, &provider, "flip-model", PREFILLED_STREAM).await;
+    chat_round_trip(&listener, &provider, "flip-model", None, PREFILLED_STREAM).await;
     let never_closes = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
     let (reasoning, answer) =
-        chat_round_trip(&listener, &provider, "flip-model", never_closes).await;
+        chat_round_trip(&listener, &provider, "flip-model", None, never_closes).await;
     // The one request that pays for the wrong guess: shown as reasoning.
     assert_eq!(reasoning, " a plain answer");
     assert_eq!(answer, "");
     let (reasoning, answer) =
-        chat_round_trip(&listener, &provider, "flip-model", PREFILLED_STREAM).await;
+        chat_round_trip(&listener, &provider, "flip-model", None, PREFILLED_STREAM).await;
     assert_eq!(reasoning, "", "dropped: back to pass-through");
     assert_eq!(answer, " thinking more </think> the answer");
 }
@@ -415,13 +512,15 @@ async fn a_plain_deployment_is_never_learned() {
          data: [DONE]\n\n";
     // An explicit tag always splits; it is no evidence about a prefilled template.
     // The whitespace between the tag and the answer is not part of the answer.
-    let (reasoning, answer) = chat_round_trip(&listener, &provider, "plain-model", plain).await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "plain-model", None, plain).await;
     assert_eq!(reasoning, "real tag");
     assert_eq!(answer, "plain answer");
     let no_tags = "data: {\"choices\":[{\"delta\":{\"content\":\" no tags here\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, answer) = chat_round_trip(&listener, &provider, "plain-model", no_tags).await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "plain-model", None, no_tags).await;
     assert_eq!(reasoning, "", "not learned from an explicit tag");
     assert_eq!(answer, " no tags here");
 }
@@ -436,14 +535,15 @@ async fn a_declared_off_provider_does_not_learn() {
     provider.thinking_inline_declared = true;
     for _ in 0..2 {
         let (reasoning, answer) =
-            chat_round_trip(&listener, &provider, "off-model", PREFILLED_STREAM).await;
+            chat_round_trip(&listener, &provider, "off-model", None, PREFILLED_STREAM).await;
         assert_eq!(reasoning, "");
         assert_eq!(answer, " thinking more </think> the answer");
     }
     let explicit = "data: {\"choices\":[{\"delta\":{\"content\":\"<think>real tag</think> plain answer\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, answer) = chat_round_trip(&listener, &provider, "off-model", explicit).await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "off-model", None, explicit).await;
     assert_eq!(reasoning, "");
     assert_eq!(answer, "<think>real tag</think> plain answer");
 }
@@ -460,7 +560,7 @@ async fn a_tag_the_answer_quotes_mid_stream_stays_in_the_message() {
          data: [DONE]\n\n";
     for _ in 0..2 {
         let (reasoning, answer) =
-            chat_round_trip(&listener, &provider, "quoted-model", quoted).await;
+            chat_round_trip(&listener, &provider, "quoted-model", None, quoted).await;
         assert_eq!(reasoning, "");
         assert_eq!(
             answer,
@@ -519,7 +619,8 @@ async fn the_start_rule_does_not_depend_on_how_the_server_chunks_the_text() {
     let quoted = "data: {\"choices\":[{\"delta\":{\"content\":\"Example: <think>literal</think> complete\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, answer) = chat_round_trip(&listener, &provider, "chunk-model", quoted).await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "chunk-model", None, quoted).await;
     assert_eq!(reasoning, "");
     assert_eq!(answer, "Example: <think>literal</think> complete");
 
@@ -528,7 +629,7 @@ async fn the_start_rule_does_not_depend_on_how_the_server_chunks_the_text() {
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
     let (reasoning, answer) =
-        chat_round_trip(&listener, &provider, "chunk-model", split_open).await;
+        chat_round_trip(&listener, &provider, "chunk-model", None, split_open).await;
     assert_eq!(reasoning, "real");
     assert_eq!(answer, "the answer");
 }
@@ -579,9 +680,22 @@ async fn another_wire_never_splits_tags() {
 async fn a_declared_request_leaves_what_the_automatic_mode_learned_alone() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let automatic = provider(listener.local_addr().unwrap());
-    chat_round_trip(&listener, &automatic, "shared-model", PREFILLED_STREAM).await;
-    let (_, answer) =
-        chat_round_trip(&listener, &automatic, "shared-model", PREFILLED_STREAM).await;
+    chat_round_trip(
+        &listener,
+        &automatic,
+        "shared-model",
+        None,
+        PREFILLED_STREAM,
+    )
+    .await;
+    let (_, answer) = chat_round_trip(
+        &listener,
+        &automatic,
+        "shared-model",
+        None,
+        PREFILLED_STREAM,
+    )
+    .await;
     assert_eq!(answer, "the answer", "learned: the automatic mode splits");
 
     // The same deployment with the declaration on; its stream never closes.
@@ -591,11 +705,18 @@ async fn a_declared_request_leaves_what_the_automatic_mode_learned_alone() {
     let never_closes = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, _) = chat_round_trip(&listener, &declared, "shared-model", never_closes).await;
+    let (reasoning, _) =
+        chat_round_trip(&listener, &declared, "shared-model", None, never_closes).await;
     assert_eq!(reasoning, " a plain answer", "the declaration still splits");
 
-    let (reasoning, answer) =
-        chat_round_trip(&listener, &automatic, "shared-model", PREFILLED_STREAM).await;
+    let (reasoning, answer) = chat_round_trip(
+        &listener,
+        &automatic,
+        "shared-model",
+        None,
+        PREFILLED_STREAM,
+    )
+    .await;
     assert_eq!(
         reasoning, " thinking more ",
         "what the automatic mode learned is untouched"
@@ -622,7 +743,7 @@ async fn under_a_declaration_the_split_does_not_depend_on_chunking_either() {
          data: [DONE]\n\n";
     for body in [one, three] {
         let (reasoning, answer) =
-            chat_round_trip(&listener, &provider, "chunk-declared-model", body).await;
+            chat_round_trip(&listener, &provider, "chunk-declared-model", None, body).await;
         assert_eq!(reasoning, "<b>reason</b>");
         assert_eq!(answer, "    code");
     }
@@ -637,13 +758,15 @@ async fn a_tag_shown_inside_inline_code_does_not_poison_the_next_round() {
     let shown = "data: {\"choices\":[{\"delta\":{\"content\":\"`a `` b </think> c` more\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, answer) = chat_round_trip(&listener, &provider, "tick-model", shown).await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "tick-model", None, shown).await;
     assert_eq!(reasoning, "");
     assert_eq!(answer, "`a `` b </think> c` more");
     let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, answer) = chat_round_trip(&listener, &provider, "tick-model", plain).await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "tick-model", None, plain).await;
     assert_eq!(
         reasoning, "",
         "nothing was learned from a tag inside inline code"
@@ -660,13 +783,15 @@ async fn a_tag_in_an_indented_code_block_does_not_poison_the_next_round() {
     let shown = "data: {\"choices\":[{\"delta\":{\"content\":\"Example:\\n\\n    </think>\\n\\nthat closes it\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, answer) = chat_round_trip(&listener, &provider, "indent-model", shown).await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "indent-model", None, shown).await;
     assert_eq!(reasoning, "");
     assert_eq!(answer, "Example:\n\n    </think>\n\nthat closes it");
     let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, answer) = chat_round_trip(&listener, &provider, "indent-model", plain).await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "indent-model", None, plain).await;
     assert_eq!(
         reasoning, "",
         "nothing was learned from a tag inside an indented code block"
@@ -689,14 +814,14 @@ async fn a_tag_indented_after_a_heading_or_a_rule_does_not_poison_the_next_round
         let chunk = serde_json::json!({"choices": [{"delta": {"content": shown}}]});
         let body: &'static str =
             format!("data: {chunk}\n\ndata: {stop}\n\ndata: [DONE]\n\n").leak();
-        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, body).await;
+        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, None, body).await;
         assert_eq!(reasoning, "", "{model}");
         assert_eq!(answer, shown, "{model}");
 
         let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
              data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
              data: [DONE]\n\n";
-        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, plain).await;
+        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, None, plain).await;
         assert_eq!(reasoning, "", "{model}: nothing was learned from code");
         assert_eq!(answer, " a plain answer", "{model}");
     }
@@ -784,7 +909,8 @@ async fn a_tag_stitched_across_a_tool_call_is_no_evidence() {
     let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, answer) = chat_round_trip(&listener, &provider, "stitch-model", plain).await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "stitch-model", None, plain).await;
     assert_eq!(
         reasoning, "",
         "a tag stitched across two items taught nothing"
@@ -841,7 +967,7 @@ async fn a_stream_whose_tool_arguments_nothing_parses_is_no_evidence() {
     assert_eq!(reasoning, "");
     assert_eq!(answer, "thinking </think> answer");
     let (reasoning, answer) =
-        chat_round_trip(&listener, &provider, "unparsable-model", PLAIN_SSE).await;
+        chat_round_trip(&listener, &provider, "unparsable-model", None, PLAIN_SSE).await;
     assert_eq!(
         reasoning, "",
         "nothing learned from a stream the turn cannot continue"
@@ -893,7 +1019,7 @@ async fn an_opening_tag_stitched_across_items_cancels_nothing() {
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
     let (reasoning, answer) =
-        chat_round_trip(&listener, &provider, "half-open-model", prefilled).await;
+        chat_round_trip(&listener, &provider, "half-open-model", None, prefilled).await;
     assert_eq!(
         reasoning, " thinking more ",
         "learned from the second item's own closing tag"
@@ -1012,11 +1138,12 @@ async fn a_reply_of_only_a_partial_tag_drops_the_learned_key_at_its_end() {
     ] {
         // Learn the prefilled route first (a dropped key is never relearned,
         // so each shape gets a route of its own).
-        chat_round_trip(&listener, &provider, model, PREFILLED_STREAM).await;
-        let (_, answer) = chat_round_trip(&listener, &provider, model, PREFILLED_STREAM).await;
+        chat_round_trip(&listener, &provider, model, None, PREFILLED_STREAM).await;
+        let (_, answer) =
+            chat_round_trip(&listener, &provider, model, None, PREFILLED_STREAM).await;
         assert_eq!(answer, "the answer", "{model}: learned, the route splits");
 
-        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, body).await;
+        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, None, body).await;
         assert_eq!(
             reasoning, "</thi",
             "{model}: the whole reply went to reasoning"
@@ -1025,7 +1152,7 @@ async fn a_reply_of_only_a_partial_tag_drops_the_learned_key_at_its_end() {
         let plain = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
              data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
              data: [DONE]\n\n";
-        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, plain).await;
+        let (reasoning, answer) = chat_round_trip(&listener, &provider, model, None, plain).await;
         assert_eq!(
             reasoning, "",
             "{model}: the key was dropped at the end of that reply"

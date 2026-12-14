@@ -1180,17 +1180,24 @@ fn apply_user_overlay(metadata: &mut ModelInfo, config: &ModelsManagerConfig) {
 }
 
 /// Fork (2026-12-06): after [`effective_tiers`] narrowed a model's tiers, its
-/// catalog default may no longer be among them (catalog default `high`,
+/// own default may no longer be among them (catalog default `high`,
 /// deployment declares `low`). A default the gate refuses is a trap: the
-/// sentinel ("use the model default") would then error on the wire. Resolve the
-/// default to the first surviving tier, or `None` when nothing survives.
+/// sentinel ("use the model default") would then error on the wire. Resolve
+/// such a default to the first surviving tier.
+///
+/// Fork (2026-12-14): a model without a default of its own — every vendor
+/// catalog and unknown model — gets `None`. The declared table states what
+/// may be chosen, not what is: resolving to its first tier sent `low` (or a
+/// `medium` the gateway refused) for a request that chose nothing.
 pub(crate) fn effective_default_level(
     own_default: Option<ReasoningEffort>,
     tiers: &[ReasoningEffortPreset],
 ) -> Option<ReasoningEffort> {
-    match own_default {
-        Some(default) if tiers.iter().any(|preset| preset.effort == default) => Some(default),
-        _ => tiers.first().map(|preset| preset.effort.clone()),
+    let own_default = own_default?;
+    if tiers.iter().any(|preset| preset.effort == own_default) {
+        Some(own_default)
+    } else {
+        tiers.first().map(|preset| preset.effort.clone())
     }
 }
 
