@@ -1268,6 +1268,22 @@ fn thinking_config_seeds_the_temporary_provider_in_the_full_group() {
 }
 
 #[test]
+fn thinking_inline_from_the_json_seeds_the_temporary_provider() {
+    // The engine's reader accepts `thinking_inline` (2026-12-14), so the CLI
+    // seeds it like every other provider field. The full group is the Chat
+    // wire, where `true` is legal.
+    let seeds = nuwax_env_overrides(
+        with_config(full_group_input(), r#"{"thinking_inline":true}"#),
+        None,
+        None,
+        &[],
+    )
+    .expect("a valid object seeds");
+    let table = seed_provider_table(&seeds);
+    assert_eq!(table.get("thinking_inline"), Some(&Value::Boolean(true)));
+}
+
+#[test]
 fn thinking_config_attaches_to_an_explicit_c_provider_selection() {
     // A config.toml-defined custom provider, selected with -c. The env group
     // itself is not set: the object describes that provider.

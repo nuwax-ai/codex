@@ -25,7 +25,7 @@ use toml::Value as TomlValue;
 /// is active, which is the shape a newly added seed takes when this list is
 /// forgotten: the isolated smoke test in `cli/tests` catches it, since no unit
 /// test exercises the full load path with the reserved provider selected.
-const ENV_GROUP_SEED_KEYS: [&str; 13] = [
+const ENV_GROUP_SEED_KEYS: [&str; 14] = [
     "name",
     "base_url",
     "wire_api",
@@ -44,6 +44,9 @@ const ENV_GROUP_SEED_KEYS: [&str; 13] = [
     // ride the session and never appear on the provider.
     "reasoning_can_disable",
     "thinking_effort_style",
+    // Fork (2026-12-14): the JSON object's `thinking_inline` (Chat wire) is
+    // seeded the same way; the engine's reader accepted it from that date.
+    "thinking_inline",
 ];
 
 /// Validates the reserved provider's origin using the caller's final

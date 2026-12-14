@@ -60,6 +60,10 @@ pub struct ThinkingConfig {
     pub thinking_off: Option<BTreeMap<String, String>>,
     /// How a positive tier is spelled on the Anthropic wire.
     pub thinking_effort_style: Option<String>,
+    /// Overrides the automatic inline-`<think>` split on the Chat wire:
+    /// `Some(true)` forces the split, `Some(false)` turns the split and the
+    /// learning off, `None` learns from the deployment's own streams.
+    pub thinking_inline: Option<bool>,
 }
 
 impl ThinkingConfig {
@@ -80,6 +84,7 @@ struct Raw {
     reasoning_can_disable: Option<bool>,
     thinking_off: Option<BTreeMap<String, String>>,
     thinking_effort_style: Option<String>,
+    thinking_inline: Option<bool>,
 }
 
 /// Parses the variable's value. `Err` carries the whole message, naming the
@@ -110,6 +115,7 @@ pub fn parse_thinking_config(raw: &str) -> Result<ThinkingConfig, String> {
         reasoning_can_disable: raw.reasoning_can_disable,
         thinking_off: raw.thinking_off,
         thinking_effort_style: raw.thinking_effort_style,
+        thinking_inline: raw.thinking_inline,
     };
     if let Some(effort) = &config.default_effort {
         let word = effort.trim();
@@ -273,13 +279,16 @@ impl ThinkingConfig {
         if let Some(style) = &self.thinking_effort_style {
             out.push(("thinking_effort_style", Value::String(style.clone())));
         }
+        if let Some(inline) = self.thinking_inline {
+            out.push(("thinking_inline", Value::Bool(inline)));
+        }
         out
     }
 
     /// Runs the provider-layer validation on a provider carrying these
-    /// fields, so a wire/bridge mismatch (`thinking_off` on Anthropic,
-    /// `thinking_effort_style` on Chat) is refused here with the variable's
-    /// name rather than at the first request.
+    /// fields, so a wire/bridge mismatch (`thinking_off` or `thinking_inline`
+    /// on Anthropic, `thinking_effort_style` on Chat) is refused here with
+    /// the variable's name rather than at the first request.
     pub fn validate_against(&self, provider: &ModelProviderInfo) -> Result<(), String> {
         let mut probe = provider.clone();
         if let Some(levels) = &self.reasoning_effort_levels {
@@ -293,6 +302,9 @@ impl ThinkingConfig {
         }
         if let Some(style) = &self.thinking_effort_style {
             probe.thinking_effort_style = Some(style.clone());
+        }
+        if let Some(inline) = self.thinking_inline {
+            probe.thinking_inline = Some(inline);
         }
         probe
             .validate()

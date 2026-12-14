@@ -798,7 +798,11 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   拆出来的思考是 reasoning 的**原始内容**（与 `reasoning_content` 相同的事件）：交互式 TUI 默认只显示摘要，
   要看到它需 `show_raw_agent_reasoning = true`；ACP 适配器把它映射成 thought chunk，不受该开关影响。
   provider 字段 `thinking_inline`（仅 Chat + rig）保留为**覆盖**：`true` 强制从首个流起拆分；`false` 是总开关，
-  预填拆分、显式标签拆分、学习全部关闭，回到 12-11 之前的行为；不填=自动。残余风险：不思考的模型在回答里
+  预填拆分、显式标签拆分、学习全部关闭，回到 12-11 之前的行为；不填=自动。该字段自 2026-12-14 起也可写进
+  `NUWAX_THINKING_CONFIG`：引擎的 JSON 解析器（`thinking_config.rs`）补齐了 `thinking_inline`，与 ACP 适配器
+  一致，CLI 启动组把它当普通 provider 字段种子，`true` 配错 wire/桥在启动期点名变量；此前引擎只认 config.toml，
+  JSON 里出现会报 unknown field（12-11 加字段时漏了这一处）。`env_group_isolation` 的种子键白名单同步加入该键
+  （`config/src/env_group_isolation.rs`），否则启动组自己种下的字段会被保留 provider 守卫拒绝。残余风险：不思考的模型在回答里
   单独写出一个裸 `</think>`（非行内代码）会被当作证据，其后的一个请求可能整段显示为思考，该请求结束即撤销
   并作废该键；这种部署可声明 `thinking_inline = false`。
 - **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**

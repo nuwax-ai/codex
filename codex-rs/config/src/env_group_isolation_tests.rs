@@ -50,6 +50,7 @@ base_url = "https://gateway.example/v1"
 wire_api = "chat"
 env_key = "NUWAX_API_KEY"
 reasoning_effort_levels = ["low", "high", "max"]
+thinking_inline = true
 
 [model_providers.nuwax_env.thinking_off]
 "env-model" = "chat_template_kwargs"

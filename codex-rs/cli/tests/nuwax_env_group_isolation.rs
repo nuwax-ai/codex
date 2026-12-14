@@ -139,3 +139,26 @@ fn thinking_config_seeds_pass_the_reserved_provider_isolation_check() {
         "{error}"
     );
 }
+
+/// Fork (2026-12-14): `thinking_inline` is read by the Chat wire. The engine's
+/// JSON reader seeds it like the other provider fields, and the isolation
+/// check must let the group's own seed through — the whitelist is the third
+/// place a new seed key has to be registered.
+#[test]
+fn thinking_inline_seed_passes_the_reserved_provider_isolation_check() {
+    let input = NuwaxEnvInput {
+        model: Some(owned("env-model")),
+        base_url: Some(owned("https://gateway.example/v1")),
+        wire_api: Some(owned("chat")),
+        api_key: Some(owned("smoke-key")),
+        thinking_config: Some(owned(
+            r#"{"default_effort":"low","reasoning_effort_levels":["low","high"],"thinking_inline":true}"#,
+        )),
+        ..Default::default()
+    };
+    let layer = seed_layer(input);
+    let toml_text = toml::to_string(&layer.config).expect("serialize");
+    assert!(toml_text.contains("thinking_inline"), "{toml_text}");
+    validate_env_group_isolation(&stack(vec![layer]), NUWAX_ENV_PROVIDER_ID)
+        .expect("the group's own thinking_inline seed must be whitelisted");
+}

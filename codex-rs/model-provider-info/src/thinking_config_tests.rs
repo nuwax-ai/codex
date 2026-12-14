@@ -1,5 +1,5 @@
 use super::*;
-use crate::WireApi;
+use crate::{ChatBridge, WireApi};
 use pretty_assertions::assert_eq;
 
 fn qwen4() -> &'static str {
@@ -53,7 +53,7 @@ fn parses_both_documented_examples() {
 fn every_field_round_trips_into_provider_overrides() {
     let config = parse_thinking_config(
         r#"{"reasoning_effort_levels":["low","high"],"reasoning_can_disable":true,
-            "thinking_off":{"m":"none"},"thinking_effort_style":"output_config"}"#,
+            "thinking_off":{"m":"none"},"thinking_effort_style":"output_config","thinking_inline":false}"#,
     )
     .expect("parses");
     let overrides = config.provider_overrides();
@@ -64,10 +64,12 @@ fn every_field_round_trips_into_provider_overrides() {
             "reasoning_effort_levels",
             "reasoning_can_disable",
             "thinking_off",
-            "thinking_effort_style"
+            "thinking_effort_style",
+            "thinking_inline"
         ]
     );
     assert_eq!(overrides[2].1, serde_json::json!({"m": "none"}));
+    assert_eq!(overrides[4].1, serde_json::json!(false));
 }
 
 #[test]
@@ -96,6 +98,12 @@ fn refuses_malformed_input_naming_the_variable_and_path() {
             "expected one of",
         ),
         (r#"{"force_off":"yes"}"#, "", "invalid type"),
+        (r#"{"thinking_inline":"yes"}"#, "", "invalid type"),
+        (
+            r#"{"thinking_inline":null}"#,
+            ".thinking_inline",
+            "null is not a value",
+        ),
         (
             r#"{"reasoning_effort_levels":[]}"#,
             ".reasoning_effort_levels",
@@ -224,6 +232,41 @@ fn validate_against_refuses_a_wire_mismatch_naming_the_variable() {
     config
         .validate_against(&anthropic_provider())
         .expect("anthropic reads the style");
+}
+
+#[test]
+fn thinking_inline_is_gated_to_the_rig_chat_wire_only_when_true() {
+    // `true` asks the rig Chat wire to split; another wire or bridge cannot
+    // honour it, so the provider layer refuses it here with the variable's
+    // name. `false` only switches the automatic split off and is accepted
+    // wherever it is written.
+    let config = parse_thinking_config(r#"{"thinking_inline":true}"#).expect("parses");
+    assert_eq!(config.thinking_inline, Some(true));
+    config
+        .validate_against(&chat_provider())
+        .expect("rig chat reads thinking_inline");
+    let error = config
+        .validate_against(&anthropic_provider())
+        .expect_err("anthropic does not read thinking_inline");
+    assert!(
+        error.contains("NUWAX_THINKING_CONFIG") && error.contains("chat wire only"),
+        "{error}"
+    );
+    let mut genai = chat_provider();
+    genai.experimental_bridge = Some(ChatBridge::Genai);
+    let error = config
+        .validate_against(&genai)
+        .expect_err("genai does not implement the split");
+    assert!(
+        error.contains("NUWAX_THINKING_CONFIG") && error.contains("rig bridge only"),
+        "{error}"
+    );
+
+    let config = parse_thinking_config(r#"{"thinking_inline":false}"#).expect("parses");
+    assert_eq!(config.thinking_inline, Some(false));
+    config
+        .validate_against(&anthropic_provider())
+        .expect("false is accepted on any wire");
 }
 
 #[test]
