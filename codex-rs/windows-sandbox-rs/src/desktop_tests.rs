@@ -388,17 +388,40 @@ fn station_name_failure_names_the_stage_and_never_reads_more_than_twice() {
         assert_eq!(*reads.borrow(), [512], "needed={needed}");
     }
 
-    // The ceiling itself is still a length to grow to.
+    // Only a short buffer justifies a retry. Any other failure is reported as is.
+    for (code, needed) in [
+        (ERROR_ACCESS_DENIED, None),
+        (ERROR_ACCESS_DENIED, Some(802)),
+    ] {
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let read = recording_read(&reads, move |_, _| Err((code, needed)));
+        assert_eq!(
+            station_name_with(read),
+            Err(StationNameError::ReadName {
+                attempt: 1,
+                code,
+                provided: 512,
+                needed
+            })
+        );
+        assert_eq!(*reads.borrow(), [512]);
+    }
+
+    // The ceiling itself is still a length to grow to, and a good second read completes.
     let reads = Rc::new(RefCell::new(Vec::new()));
-    let read = recording_read(&reads, |_, call| match call {
-        1 => Err((ERROR_INSUFFICIENT_BUFFER, Some(64 * 1024))),
-        _ => Ok(4),
+    let record = Rc::clone(&reads);
+    let result = station_name_with(move |buffer| {
+        let provided = (buffer.len() * 2) as u32;
+        record.borrow_mut().push(provided);
+        match record.borrow().len() {
+            1 => Err((ERROR_INSUFFICIENT_BUFFER, Some(64 * 1024))),
+            _ => {
+                buffer[0] = b'W' as u16;
+                Ok(4)
+            }
+        }
     });
-    // The second read hands back an empty name, which is a validation failure, not a read one.
-    assert_eq!(
-        station_name_with(read),
-        Err(StationNameError::InvalidName("empty name"))
-    );
+    assert_eq!(result.as_deref(), Ok("W"));
     assert_eq!(*reads.borrow(), [512, 64 * 1024]);
 }
 
@@ -419,11 +442,17 @@ fn station_name_rejects_results_that_are_not_a_name() {
         buffer[0] = 0xD800;
         buffer[1] = 0;
     };
+    let interior_nul: fn(&mut [u16]) = |buffer: &mut [u16]| {
+        buffer[0] = b'W' as u16;
+        buffer[2] = b'X' as u16;
+    };
     for (reason, fill, written) in [
         ("empty result", nothing, 0),
         ("odd byte count", nothing, 3),
         ("byte count exceeds buffer", nothing, 1026),
         ("not NUL-terminated", unterminated, 512),
+        ("not NUL-terminated", interior_nul, 6),
+        ("NUL inside name", interior_nul, 8),
         ("empty name", nothing, 2),
         ("not valid UTF-16", lone_surrogate, 4),
     ] {

@@ -31,6 +31,7 @@ use std::ptr;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HLOCAL;
@@ -127,17 +128,22 @@ impl Display for StationNameError {
 /// error code read right after the call and the byte count the API needs.
 type StationNameRead = Result<u32, (u32, Option<u32>)>;
 
-/// Units to grow the buffer to when the first read was short, or `None` when
-/// the reported need is not a length to allocate (odd, empty, or beyond
-/// anything that can be a station name).
-fn retry_units(needed: u32, provided: u32) -> Option<usize> {
-    (needed > provided
+/// Units to grow the buffer to when the first read was refused for lack of
+/// space, or `None` when it failed for any other reason or the reported need
+/// is not a length to allocate (odd, empty, or beyond anything that can be a
+/// station name).
+fn retry_units(failure: (u32, Option<u32>), provided: u32) -> Option<usize> {
+    let (code, needed) = failure;
+    let needed = needed?;
+    (code == ERROR_INSUFFICIENT_BUFFER
+        && needed > provided
         && (2..=MAX_STATION_NAME_BYTES).contains(&needed)
         && needed.is_multiple_of(2))
     .then_some((needed / 2) as usize)
 }
 
-/// The name in `buffer[..written / 2]`, which must be NUL-terminated.
+/// The name in `buffer[..written / 2]`: every unit before one final NUL,
+/// which must be the last unit reported.
 fn station_name_from(buffer: &[u16], written: u32) -> Result<String, StationNameError> {
     let invalid = |reason: &'static str| Err(StationNameError::InvalidName(reason));
     if written == 0 {
@@ -152,13 +158,17 @@ fn station_name_from(buffer: &[u16], written: u32) -> Result<String, StationName
     let Some(units) = buffer.get(..written) else {
         return invalid("byte count exceeds buffer");
     };
-    let Some(len) = units.iter().position(|&unit| unit == 0) else {
+    if units.last() != Some(&0) {
         return invalid("not NUL-terminated");
-    };
-    if len == 0 {
+    }
+    let name = &units[..units.len() - 1];
+    if name.is_empty() {
         return invalid("empty name");
     }
-    String::from_utf16(&units[..len]).map_err(|_| StationNameError::InvalidName("not valid UTF-16"))
+    if name.contains(&0) {
+        return invalid("NUL inside name");
+    }
+    String::from_utf16(name).map_err(|_| StationNameError::InvalidName("not valid UTF-16"))
 }
 
 /// Reads a name through `read`, growing the buffer once when the first read
@@ -167,12 +177,13 @@ fn station_name_with(
     mut read: impl FnMut(&mut [u16]) -> StationNameRead,
 ) -> Result<String, StationNameError> {
     let mut buffer = vec![0u16; STATION_NAME_UNITS];
-    let (code, needed) = match read(&mut buffer) {
+    let failure = match read(&mut buffer) {
         Ok(written) => return station_name_from(&buffer, written),
         Err(failure) => failure,
     };
+    let (code, needed) = failure;
     let provided = (buffer.len() * 2) as u32;
-    let Some(units) = needed.and_then(|needed| retry_units(needed, provided)) else {
+    let Some(units) = retry_units(failure, provided) else {
         return Err(StationNameError::ReadName {
             attempt: 1,
             code,
