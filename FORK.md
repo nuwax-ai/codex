@@ -807,13 +807,18 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   `models-manager` 的 `effective_default_level` 改为模型没有自带默认就返回 `None`；此前 `["low","high"]`
   会把 `low` 当默认发出，`["medium","high"]` 发 `medium` 被 m10092 的 Qwen4 以 400 拒绝。只有官方目录
   模型自带的默认被声明表剔除时才退到首个存活档位。厂商目录与未知模型没有自带默认，一律不发档位字段。
-  ② **拆分跟随本次实际发出的开关**——`stream.rs` 里 `inline` 的选择改为先看 `off_decision`：已编码
-  关闭（`Mechanism(ChatTemplateKwargs | EffortNone)`）时用 `Observe`（不假设预填、不学习、显式标签仍拆），
-  声明 `false` 仍是总开关，`VendorDefault` 回退与正档位行为不变。此前 `thinking_inline=true` + 关闭时网关
-  直接给出的 `81` 整段进了思考、正文为空。证据见 `my-docs/rig-chat-small-model-2026-12-14/README.md`。
-  **已知残余**：声明 `true` 但本轮未选档位（既没关也没开）时仍强制拆分；m10092 的 Qwen4 在默认档位
-  不预填，这时正文会被吞进思考（真网关复现：ACP 同会话 high→none→default→high 的第三轮正文为空）。
-  要不要把 `true` 的作用域收窄到"已验证会预填"的条件，另案评审。残余风险：不思考的模型在回答里
+  ② **拆分跟随本次实际发出的参数**（Codex 复审后定稿的矩阵）——`stream.rs` 里 `inline` 按顺序判定：
+  非 Chat → `Off`；声明 `false` → `Off`；已编码关闭（`OffDecision::Mechanism`）→ `Observe`（不假设预填、
+  不学习、显式标签仍拆）；声明 `true` 且本次带正档位 → `Split`（从首个流起）；其余（未声明、`true` 未选档位、
+  想关但写法未知回退厂商默认）→ 自动学习，`true` 未选档位与不声明**共用**学习键（同部署、同模型、同参数）。
+  判定依据是请求选中的档位（Chat 编码器必把它变成 effort 词，档位门已拒绝表外档位；迁到 rig 类型化方言时要
+  跟着挪）。实测依据：m10092 的 Qwen4 在 low/high/xhigh 下都预填、不传档位不预填；此前 `true` 无条件拆分，
+  关闭时或默认档位时网关直接给出的答案整段进思考、正文为空（真网关：ACP 同会话 high→none→default→high
+  的第三轮正文为空 → 修后为 `49`）。学习机制的边界照旧：进程内、观察 256 KiB、256 键、失配永久作废，
+  所以"默认档位也预填"的部署可能连续多个响应透传。闭标签后没有正文时（网关只返回了思考）引擎在 stderr
+  记一行 `inline <think> span closed with no answer after it`，不把思考回填成答案、不重采样。
+  首版不加按档位声明或 `"always"` 之类的逃生口。证据见 `my-docs/rig-chat-small-model-2026-12-14/README.md`。
+  残余风险：不思考的模型在回答里
   单独写出一个裸 `</think>`（非行内代码）会被当作证据，其后的一个请求可能整段显示为思考，该请求结束即撤销
   并作废该键；这种部署可声明 `thinking_inline = false`。
 - **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**

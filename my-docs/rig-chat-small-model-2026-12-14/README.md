@@ -77,3 +77,32 @@ ACP 同会话 `high → none → default → high`（`session/set_model` 切档�
 - `exec resume` 与 `NUWAX_*` 启动组配合有既有的 provider 守卫问题（带 `NUWAX_THINKING_CONFIG` 报"no provider was selected"，不带则 `no rollout found`，`-c model_provider=nuwax_env` 又报 provider name 为空），基线同样如此，与本次改动无关；历史恢复改用 ACP `session/load` 验证。
 - Anthropic / Responses / native / genai 线未跑真网关，只有 §6 回归命令覆盖。
 - 精简请求策略与 rig 方言迁移未实施，未做差分测试。
+
+## 第二批（单独提交）：`thinking_inline = true` 的作用域（Codex 评审通过后实施）
+
+**矩阵**（`stream.rs`，按顺序）：非 Chat → `Off`；声明 `false` → `Off`；已编码关闭 → `Observe`；声明 `true` 且本次带正档位 → `Split`；其余（未声明 / `true` 未选档位 / 想关但写法未知）→ 自动学习，`true` 未选档位与不声明共用学习键。判定依据是请求选中的档位。
+
+**新增诊断**：`convert_response.rs` 在 `Split` 流闭标签后正文为空时向 stderr 记一行（网关只返回了思考；不回填、不重采样）。
+
+| 用例 | 改前 | 改后 |
+|---|---|---|
+| `a_declared_true_without_a_tier_follows_the_automatic_mode` | FAIL（直接答案 ` 49` 被吞） | PASS |
+| `high_none_default_high_follows_each_request` | FAIL（第三轮正文空） | PASS |
+| `a_declared_true_with_an_unknown_off_encoding_falls_back_to_the_automatic_mode` | FAIL | PASS（正文 ` 81`，1 条回退通知） |
+| `a_forced_split_leaves_what_the_automatic_mode_learned_alone`（改写自 `a_declared_request_leaves_...`） | — | PASS |
+| `a_closed_tag_with_no_answer_leaves_the_answer_empty` | — | PASS（正文保持为空；stderr 行未在测试中断言） |
+| 三个既有"声明 `true`"用例 | 按"><v>矩阵"补上正档位 | PASS |
+| 桥 `inline_think \| off_decision \| reasoning_effort` | — | 106/106 |
+| core `force_off \| with_model` | — | 4/4 |
+| `cargo fmt --check` | — | 通过 |
+
+真网关重跑（候选 `54f444279f967658`，适配器 1.2.74）同会话 `high → none → default → high`：
+
+| 轮 | 发出 | 网关 content | 客户端收到 |
+|---|---|---|---|
+| 1 high | `reasoning_effort:"high"` | `… </think> 81` 预填 | thought + message `81` |
+| 2 none | `enable_thinking=false` | ` 64` | message `64` |
+| 3 default | 无档位字段 | ` 49` | **message `49`**（上一轮为空） |
+| 4 high | `reasoning_effort:"high"` | 预填 | thought + message `36` |
+
+`cargo clippy -p codex-rust-rig-bridge --all-targets` 在依赖 `codex-model-provider-info` 报一处 `redundant closure`，该 crate 本次未改（既有）。

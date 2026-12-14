@@ -406,6 +406,13 @@ pub struct ModelProviderInfo {
     /// otherwise have its first sentence shown as thinking until a
     /// `</think>` that never comes. An explicit `<think>` in the stream is
     /// split regardless. Chat wire + rig bridge only.
+    ///
+    /// Fork (2026-12-14): `true` splits from the first stream only when the
+    /// request carries a positive tier — the condition under which the
+    /// measured deployment prefilled (every tier did; no tier did not). With
+    /// no tier, or with an off request nothing could encode for, the request
+    /// joins the automatic mode and its learning key. An off request that was
+    /// encoded is answered directly: observed, never split on assumption.
     pub thinking_inline: Option<bool>,
     /// Fork (nuwax-codex): the model slugs this provider serves, declared by
     /// the user. When set, `/model` lists exactly these slugs — replacing the

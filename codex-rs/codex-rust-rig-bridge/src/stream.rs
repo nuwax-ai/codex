@@ -439,16 +439,32 @@ fn stream_via_rig_attempt(
         // first stream with these thinking knobs passes through unchanged).
         //
         // Fork (2026-12-14): the split follows the switch this request actually
-        // sent. An off request encoded as a template switch (or the `none`
-        // word) is answered directly by a deployment that honours it, so the
-        // prefilled-tag assumption and the learning both stand down for this
-        // request: an explicit tag still splits, nothing is learned. A
-        // declared `false` already means no split at all; the fallback (user
-        // asked to turn thinking off, nothing encoded) changes nothing — it
-        // is not a关闭.
+        // sent, and the declaration `true` only applies where a prefilled tag
+        // is known to appear.
+        //   - An off request encoded as a template switch (or the `none` word)
+        //     is answered directly by a deployment that honours it: `Observe`
+        //     — no prefilled-tag assumption, nothing learned, an explicit tag
+        //     still splits.
+        //   - `true` + a positive tier: `Split`, from the first stream on.
+        //   - `true` + no tier (or the user asked to turn thinking off and
+        //     nothing was encoded): the automatic mode, sharing its learning
+        //     key with an undeclared provider. Whether a template prefills
+        //     depends on the tier sent (measured on m10092: every positive
+        //     tier prefilled, no tier did not), so an unconditional split
+        //     filed a direct answer under thinking and left the turn with no
+        //     message at all.
+        //   - A declared `false` remains the master switch: no split at all.
+        // The criterion is the tier this request selected, which the Chat
+        // encoder always turns into an effort word (the tier gate has already
+        // refused an undeclared one). A typed dialect that moves reasoning
+        // out of `additional_params` must move this test with it.
         let off_encoded = matches!(
             off_decision,
             Some(crate::reasoning_effort::OffDecision::Mechanism(_))
+        );
+        let positive_tier = matches!(
+            request.reasoning.as_ref().and_then(|r| r.effort.as_ref()),
+            Some(effort) if *effort != codex_protocol::openai_models::ReasoningEffort::None
         );
         let (inline, inline_key) = if protocol != RigProtocol::Chat {
             // The tag rules describe OpenAI-compatible chat content. Another
@@ -458,23 +474,15 @@ fn stream_via_rig_attempt(
             (crate::inline_think::InlineThink::Off, None)
         } else if off_encoded {
             (crate::inline_think::InlineThink::Observe, None)
+        } else if api_provider.thinking_inline_declared && positive_tier {
+            (crate::inline_think::InlineThink::Split, None)
         } else {
-            let key = (!api_provider.thinking_inline_declared).then(|| {
-                crate::inline_think::key(
-                    &api_provider.base_url,
-                    &request.model,
-                    completion_request.additional_params.as_ref(),
-                )
-            });
-            (
-                crate::inline_think::resolve(
-                    api_provider
-                        .thinking_inline_declared
-                        .then_some(api_provider.thinking_inline),
-                    key.as_ref(),
-                ),
-                key,
-            )
+            let key = crate::inline_think::key(
+                &api_provider.base_url,
+                &request.model,
+                completion_request.additional_params.as_ref(),
+            );
+            (crate::inline_think::resolve(None, Some(&key)), Some(key))
         };
         // Reconcile late results only with calls actually projected on this
         // attempt, including raw pause messages; never arbitrary stored IDs.

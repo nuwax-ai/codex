@@ -197,7 +197,9 @@ async fn a_template_prefilled_think_block_streams_as_reasoning_with_the_declarat
     // answer. With the provider's `thinking_inline` declaration the Chat wire
     // splits that span into a reasoning item; without it the stream is left
     // as the message (opt-in: a deployment that does not prefill would
-    // otherwise have its first sentence shown as thinking).
+    // otherwise have its first sentence shown as thinking). Since 2026-12-14
+    // the declaration splits from the first stream only when the request
+    // carries a positive tier — the condition measured to prefill.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut provider = super::error_tests::provider(listener.local_addr().unwrap());
     provider.thinking_inline = true;
@@ -208,6 +210,11 @@ async fn a_template_prefilled_think_block_streams_as_reasoning_with_the_declarat
                 data: [DONE]\n\n";
     let server = tokio::spawn(async move { support::serve_payload(&listener, body).await });
     let mut request = support::request(vec![support::user()]);
+    request.reasoning = Some(codex_api::Reasoning {
+        effort: Some(ReasoningEffort::High),
+        summary: None,
+        context: None,
+    });
     let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
     let mut stream = stream_via_rig(
         &request,
@@ -534,8 +541,14 @@ async fn a_declared_off_provider_does_not_learn() {
     provider.thinking_inline = false;
     provider.thinking_inline_declared = true;
     for _ in 0..2 {
-        let (reasoning, answer) =
-            chat_round_trip(&listener, &provider, "off-model", None, PREFILLED_STREAM).await;
+        let (reasoning, answer) = chat_round_trip(
+            &listener,
+            &provider,
+            "off-model",
+            Some(ReasoningEffort::High),
+            PREFILLED_STREAM,
+        )
+        .await;
         assert_eq!(reasoning, "");
         assert_eq!(answer, " thinking more </think> the answer");
     }
@@ -584,6 +597,11 @@ async fn an_explicit_false_overrides_the_template() {
     let server = tokio::spawn(async move { support::serve_payload(&listener, body).await });
     let mut request = support::request(vec![support::user()]);
     request.model = "declared-false-model".to_owned();
+    request.reasoning = Some(codex_api::Reasoning {
+        effort: Some(ReasoningEffort::High),
+        summary: None,
+        context: None,
+    });
     let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
     let mut stream = stream_via_rig(
         &request,
@@ -674,54 +692,214 @@ async fn another_wire_never_splits_tags() {
     assert_eq!(answer, "<think>literal</think> complete");
 }
 
-/// A declared provider's stream is evidence for nobody: it must not be able
-/// to contradict what the automatic mode learned for the same deployment.
+/// A forced split is evidence for nobody: a declared `true` with a positive
+/// tier must not be able to contradict what the automatic mode learned for the
+/// same deployment and knobs.
 #[tokio::test]
-async fn a_declared_request_leaves_what_the_automatic_mode_learned_alone() {
+async fn a_forced_split_leaves_what_the_automatic_mode_learned_alone() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let automatic = provider(listener.local_addr().unwrap());
-    chat_round_trip(
-        &listener,
-        &automatic,
-        "shared-model",
-        None,
-        PREFILLED_STREAM,
-    )
-    .await;
-    let (_, answer) = chat_round_trip(
-        &listener,
-        &automatic,
-        "shared-model",
-        None,
-        PREFILLED_STREAM,
-    )
-    .await;
+    let mut provider = provider(listener.local_addr().unwrap());
+    provider.thinking_inline = true;
+    provider.thinking_inline_declared = true;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "shared-model", None, PREFILLED_STREAM).await;
+    assert_eq!(
+        reasoning, "",
+        "no tier: the automatic mode, first stream as is"
+    );
+    assert_eq!(answer, " thinking more </think> the answer");
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "shared-model", None, PREFILLED_STREAM).await;
     assert_eq!(answer, "the answer", "learned: the automatic mode splits");
+    assert_eq!(reasoning, " thinking more ");
 
-    // The same deployment with the declaration on; its stream never closes.
-    let mut declared = provider(listener.local_addr().unwrap());
-    declared.thinking_inline = true;
-    declared.thinking_inline_declared = true;
+    // A positive tier splits from the first stream; its stream never closes.
     let never_closes = "data: {\"choices\":[{\"delta\":{\"content\":\" a plain answer\"}}]}\n\n\
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
-    let (reasoning, _) =
-        chat_round_trip(&listener, &declared, "shared-model", None, never_closes).await;
-    assert_eq!(reasoning, " a plain answer", "the declaration still splits");
+    for _ in 0..2 {
+        let (reasoning, _) = chat_round_trip(
+            &listener,
+            &provider,
+            "shared-model",
+            Some(ReasoningEffort::High),
+            never_closes,
+        )
+        .await;
+        assert_eq!(reasoning, " a plain answer", "the declaration still splits");
+    }
 
-    let (reasoning, answer) = chat_round_trip(
-        &listener,
-        &automatic,
-        "shared-model",
-        None,
-        PREFILLED_STREAM,
-    )
-    .await;
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "shared-model", None, PREFILLED_STREAM).await;
     assert_eq!(
         reasoning, " thinking more ",
-        "what the automatic mode learned is untouched"
+        "what the automatic mode learned is untouched by the forced splits"
     );
     assert_eq!(answer, "the answer");
+}
+
+/// Fork (2026-12-14): `thinking_inline = true` splits from the first stream
+/// only when the request carries a positive tier — the condition under which
+/// the measured deployment prefills the tag. Without a tier the declaration
+/// hands the request to the automatic mode: a direct answer stays the answer,
+/// a prefilled stream is learned like an undeclared provider's.
+#[tokio::test]
+async fn a_declared_true_without_a_tier_follows_the_automatic_mode() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = provider(listener.local_addr().unwrap());
+    provider.thinking_inline = true;
+    provider.thinking_inline_declared = true;
+    // Measured on m10092 at the default tier: the template does not prefill.
+    let direct = "data: {\"choices\":[{\"delta\":{\"content\":\" 49\"}}]}\n\n\
+                  data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                  data: [DONE]\n\n";
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "unset-model", None, direct).await;
+    assert_eq!(
+        reasoning, "",
+        "nothing was assumed about the first sentence"
+    );
+    assert_eq!(answer, " 49");
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "unset-model", None, PREFILLED_STREAM).await;
+    assert_eq!(
+        reasoning, "",
+        "the first prefilled stream is observed, not split"
+    );
+    assert_eq!(answer, " thinking more </think> the answer");
+    let (reasoning, answer) =
+        chat_round_trip(&listener, &provider, "unset-model", None, PREFILLED_STREAM).await;
+    assert_eq!(
+        reasoning, " thinking more ",
+        "learned from the stream before"
+    );
+    assert_eq!(answer, "the answer");
+}
+
+/// The user asked to turn thinking off and nothing could be encoded: the
+/// request carries no thinking field, so it is the automatic mode plus the one
+/// fallback notice — not a forced split, not a closed switch.
+#[tokio::test]
+async fn a_declared_true_with_an_unknown_off_encoding_falls_back_to_the_automatic_mode() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = provider(listener.local_addr().unwrap());
+    provider.thinking_inline = true;
+    provider.thinking_inline_declared = true;
+    let direct = "data: {\"choices\":[{\"delta\":{\"content\":\" 81\"}}]}\n\n\
+                  data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                  data: [DONE]\n\n";
+    let mut request = support::request(vec![support::user()]);
+    request.model = "fallback-model".to_owned();
+    request.reasoning = Some(codex_api::Reasoning {
+        effort: Some(ReasoningEffort::None),
+        summary: None,
+        context: None,
+    });
+    let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
+    let (served, seen) = tokio::join!(support::serve_payload(&listener, direct), async {
+        let mut stream = stream_via_rig(
+            &request,
+            &provider,
+            &auth,
+            http::HeaderMap::new(),
+            RigProtocol::Chat,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("reaches the wire");
+        let mut reasoning = String::new();
+        let mut answer = String::new();
+        let mut notices = 0;
+        while let Some(Ok(event)) = stream.next().await {
+            match event {
+                ResponseEvent::ReasoningContentDelta { delta, .. } => reasoning.push_str(&delta),
+                ResponseEvent::OutputTextDelta(delta) => answer.push_str(&delta),
+                ResponseEvent::ReasoningControl(_) => notices += 1,
+                _ => {}
+            }
+        }
+        (reasoning, answer, notices)
+    });
+    let body = served["body"].clone();
+    assert!(body.get("reasoning_effort").is_none() && body.get("chat_template_kwargs").is_none());
+    assert_eq!(seen, (String::new(), " 81".to_owned(), 1));
+}
+
+/// The measured sequence: high → none → default → high on one deployment.
+/// Each request is read as it was sent — a tier splits from the first stream,
+/// the encoded switch is answered directly, no tier is the automatic mode.
+#[tokio::test]
+async fn high_none_default_high_follows_each_request() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = provider(listener.local_addr().unwrap());
+    provider.thinking_inline = true;
+    provider.thinking_inline_declared = true;
+    provider.thinking_off = Some(HashMap::from([(
+        "seq-model".to_owned(),
+        codex_client::ThinkingOff::ChatTemplateKwargs,
+    )]));
+    let sse = |text: &str| {
+        let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+        let stop = r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#;
+        format!("data: {chunk}\n\ndata: {stop}\n\ndata: [DONE]\n\n").leak()
+    };
+    let prefilled = sse(" plan </think> 81");
+    let direct = |n: u32| sse(&format!(" {n}"));
+    let d64 = direct(64);
+    let d49 = direct(49);
+    let (reasoning, answer) = chat_round_trip(
+        &listener,
+        &provider,
+        "seq-model",
+        Some(ReasoningEffort::High),
+        prefilled,
+    )
+    .await;
+    assert_eq!((reasoning.as_str(), answer.as_str()), (" plan ", "81"));
+    let (reasoning, answer) = chat_round_trip(
+        &listener,
+        &provider,
+        "seq-model",
+        Some(ReasoningEffort::None),
+        d64,
+    )
+    .await;
+    assert_eq!((reasoning.as_str(), answer.as_str()), ("", " 64"));
+    let (reasoning, answer) = chat_round_trip(&listener, &provider, "seq-model", None, d49).await;
+    assert_eq!((reasoning.as_str(), answer.as_str()), ("", " 49"));
+    let (reasoning, answer) = chat_round_trip(
+        &listener,
+        &provider,
+        "seq-model",
+        Some(ReasoningEffort::High),
+        prefilled,
+    )
+    .await;
+    assert_eq!((reasoning.as_str(), answer.as_str()), (" plan ", "81"));
+}
+
+/// A split stream whose thinking span closed with nothing after it: the
+/// answer stays empty as the gateway sent it — the thinking is not recovered
+/// into the answer — and the cause is reported on stderr.
+#[tokio::test]
+async fn a_closed_tag_with_no_answer_leaves_the_answer_empty() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = provider(listener.local_addr().unwrap());
+    provider.thinking_inline = true;
+    provider.thinking_inline_declared = true;
+    let body = "data: {\"choices\":[{\"delta\":{\"content\":\" thinking </think>\"}}]}\n\n\
+                data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                data: [DONE]\n\n";
+    let (reasoning, answer) = chat_round_trip(
+        &listener,
+        &provider,
+        "empty-model",
+        Some(ReasoningEffort::High),
+        body,
+    )
+    .await;
+    assert_eq!(reasoning, " thinking ");
+    assert_eq!(answer, "", "nothing is recovered from the thinking");
 }
 
 /// Under the declaration the split reads the bytes, not the deltas: the same
@@ -742,8 +920,14 @@ async fn under_a_declaration_the_split_does_not_depend_on_chunking_either() {
          data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
          data: [DONE]\n\n";
     for body in [one, three] {
-        let (reasoning, answer) =
-            chat_round_trip(&listener, &provider, "chunk-declared-model", None, body).await;
+        let (reasoning, answer) = chat_round_trip(
+            &listener,
+            &provider,
+            "chunk-declared-model",
+            Some(ReasoningEffort::High),
+            body,
+        )
+        .await;
         assert_eq!(reasoning, "<b>reason</b>");
         assert_eq!(answer, "    code");
     }

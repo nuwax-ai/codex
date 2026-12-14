@@ -499,6 +499,23 @@ impl PendingRigMessage {
         matches!(self.inline_state, Inline::AfterTag { explicit: true, .. })
     }
 
+    /// Whether the inline thinking span closed, whoever opened it.
+    fn span_closed(&self) -> bool {
+        matches!(self.inline_state, Inline::AfterTag { .. })
+    }
+
+    /// Fork (2026-12-14): a split stream whose thinking span closed and
+    /// nothing but whitespace followed it. The gateway answered with thinking
+    /// alone (seen on m10092 at `low`/`high`/`xhigh`, `finish_reason: stop`);
+    /// the answer is left empty as it came — nothing is recovered from the
+    /// thinking, nothing is re-requested — but the cause is stated once on
+    /// stderr, so an empty message is not mistaken for a split fault.
+    fn reports_an_empty_answer_after_the_tag(&self) -> bool {
+        self.inline == InlineThink::Split
+            && self.span_closed()
+            && self.text_buffer.trim().is_empty()
+    }
+
     /// Fork (2026-12-12): what the finished stream showed about the
     /// deployment's opening `<think>` (see `crate::inline_think`). Only a
     /// candidate: the caller records it once the stream turned out complete,
@@ -857,6 +874,13 @@ pub(crate) fn handle_stream_terminal(
         None => None,
     };
     let mut events = finish_pending_output(pending)?;
+    if pending.reports_an_empty_answer_after_the_tag() {
+        eprintln!(
+            "nuwax-harness: the model's inline <think> span closed with no answer after it (model: {}); \
+             the gateway returned thinking only — shown as it came, nothing is recovered",
+            terminal.model.clone().unwrap_or_default()
+        );
+    }
     // What the stream showed is evidence only once the stream is complete —
     // and only as it stands after the end-of-stream flush: a split stream
     // that was nothing but a partial closing tag has its held text flushed
