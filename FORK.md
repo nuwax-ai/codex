@@ -2110,7 +2110,8 @@ SSH/会话 0 下 PowerShell 以 `0xC0000142` 退出（见下面第 6 条与 §10
 publish 全部成功；回查 npm `latest = 0.18.88`，隔离安装后 `--version` 为 `0.18.88`。**用正式制品复跑了验收**
 （Windows 11 与 Windows 10 均经 SSH/会话 0，npm 安装后取缓存的官方二进制）：沙箱内 PowerShell 输出
 `SHELL_START_OK`、whoami 正常、cmd 正常，只读限制在 PowerShell 与 cmd 下都生效（读得到、写被拒、目标文件未
-生成）。macOS 上经 ACP 的真机三回合不变。适配器仍是 1.2.73（锁定 0.18.87）。tag 只推了 Gitea。
+生成）。macOS 上经 ACP 的真机三回合不变。配套适配器 `@nuwax-ai/nuwax-harness-acp-ts@1.2.74`（`f4350823`）锁定本
+版本；Nuwax 客户端 v3.4.0-beta.10 起随包内置 1.2.74。tag 只推了 Gitea。
 
 **`v0.18.87` → `cf030d5a43` 已发布（2026-12-13，Gitea 发布链，run 426）**：思考控制整套 + Chat 线内联
 `<think>` 自动拆分 + rig 0.47.2。6 个平台构建、verify artifacts、npm publish 全部成功；回查 npm
