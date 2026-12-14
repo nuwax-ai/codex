@@ -1,0 +1,36 @@
+[canddesk] engine: "C:\Users\soddygo\codex-ws\candidate\codex.exe"
+[canddesk] sha256=SHA256 µÄ C:\Users\soddygo\codex-ws\candidate\codex.exe ¹þÏ£:
+[canddesk] sha256=84ddd24ccb484962e03f93c721ceb28b1ad20fe84912afae26173c2015236c12
+[canddesk] build:
+
+Microsoft Windows [Version 10.0.26300.10251]
+[canddesk] session=
+[canddesk] file version:
+[env]
+WINDOWSTATION=WinSta0 DESKTOP=Default SESSION=2 USER=soddygo ELEVATED=False
+[1] sandbox: PowerShell
+SHELL_START_OK
+    exit=0
+[2] sandbox: cmd.exe
+CMD_OK
+    exit=0
+[3] sandbox: whoami
+soddy\soddygo
+    exit=0
+[4] read-only via PowerShell: read ok, create denied, overwrite denied
+READ=seed 
+CREATE_DENIED
+OVERWRITE_DENIED
+    exit=0
+[5] read-only via cmd.exe: read ok, create denied, overwrite denied
+seed 
+¾Ü¾ø·ÃÎÊ¡£
+¾Ü¾ø·ÃÎÊ¡£
+    exit=1
+    probe.txt from outside the sandbox:
+seed 
+    created-by-sandbox.txt absent
+    cmd-created.txt absent
+[6] sandbox log lines mentioning the window station (expect none on this path):
+    findstr exit=1
+[canddesk] done

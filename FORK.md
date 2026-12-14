@@ -2105,6 +2105,13 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
 
 ## 8. 版本与发布
 
+**未发版改动（2026-12-14，`test` 分支，基线 `dac48eacf2` 之后）**：Windows 私有桌面的窗口站名称查询加固——查询结果
+改为带阶段的 `Result`（取窗口站 / 读 `UOI_NAME` / 校验返回值），首次 256 个 u16 不够时按系统报告的字节数扩容重读一次
+（上限 64 KiB，奇数、0、越界长度不重试，最多读两次），成功后只解析报告范围内的名称并校验终止符与非空；最终失败只记
+一条警告（`logging::log_note`，含阶段、错误码、已提供/所需字节数、回退目标）后退回 0.18.88 的 `WinSta0`。为让 runner
+进程里的警告可见，`LaunchDesktop::open_private` 多了日志目录参数。正常路径不变（只查询一次、拼实际窗口站）。证据见
+§10 对应行与 `my-docs/windows-window-station-query-2026-12-14/`。暂不发版。
+
 **`v0.18.88` → `f0a81ea88f` 已发布（2026-12-13，Gitea 发布链，run 434）**：修复 Windows unelevated 沙箱在
 SSH/会话 0 下 PowerShell 以 `0xC0000142` 退出（见下面第 6 条与 §10）。6 个平台构建、verify artifacts、npm
 publish 全部成功；回查 npm `latest = 0.18.88`，隔离安装后 `--version` 为 `0.18.88`。**用正式制品复跑了验收**
@@ -2319,7 +2326,7 @@ NUWAX_PATH="$HOME/.nuwax-cargo/bin/codex" NUWAX_IMAGE_ENTRY_MAX_TOTAL_BYTES=5033
 | **Linux npm 默认从 gnu 改为 musl**（2026-11-24）：gnu 制品链接构建宿主的 glibc，runner 升级到 24.04/26.04 后地板从 2.35 悄悄升到 2.39/2.43，Ubuntu 22.04 用户 `npm i -g` 装到的是跑不起来的包 | `npm/bin/runtime.js::getTargetTriple`、`scripts/test_nuwax_npm_package.mjs` | **已修（2026-11-24）**：Linux x64 一律 musl，`NUWAX_LIBC=gnu` 显式回退（需要 glibc NSS 的域机器）；ACP 适配器与 Electron 客户端本就 musl 优先，仅 npm 入口滞后。真机验证：31.23（linux/x64，glibc 2.39）默认解析为 `x86_64-unknown-linux-musl`；契约测试 8/8；musl 制品在 Alpine、Ubuntu 24.04、麒麟 UOS 均实跑通过 |
 | 显式 `:danger-full-access` 命令曾被同 profile ID 的 Ask preset 抢先匹配，跳过确认 | `tui/src/chatwidget/permissions_menu.rs`；`15283cc98` | 已修：profile-id 入口选 canonical full-access，显式 on-request 与两 reviewer 仍先确认；Ask 菜单既有语义保留，权限模块 49/49 |
 | Windows legacy 沙箱 workspace-write **不约束既有文件删除**（内核 WRITE_RESTRICTED 不覆盖 DELETE 权位，diag1-7 证据链见台账 §6.57；显式 deny-write 路径有 DENY ACE、删除受保护）。运行时降级有 WARNING 日志；完整删除约束需 elevated 后端 | `windows-sandbox-rs/src/unified_exec/backends/legacy.rs`、台账 §6.57 | 用户决策 B+警告（2026-10-22），上游继承问题不再扩fork补丁面 |
-| **Windows 沙箱：引擎从 SSH/服务/会话 0 启动时，沙箱内 PowerShell、whoami 等会初始化 USER32 的进程以 `0xC0000142`（STATUS_DLL_INIT_FAILED）退出，cmd.exe 正常**。根因（上游同样存在，`6b3d82daca` #14400 起）：私有桌面用 `CreateDesktopW` 建在引擎进程自己的窗口站（非交互会话是 `Service-0x0-<LUID>$`），`lpDesktop` 却写死 `Winsta0\<name>` | `windows-sandbox-rs/src/desktop.rs`（`open_private`、`prepare`） | **已修（2026-12-13，v0.18.88）**：`lpDesktop` 用调用进程实际所在的窗口站名拼（`GetProcessWindowStation` + `UOI_NAME`），读不到时退回 `WinSta0`。交互会话下拼出来就是 `WinSta0`，行为不变。验收与证据见 §8 第 6 条 |
+| **Windows 沙箱：引擎从 SSH/服务/会话 0 启动时，沙箱内 PowerShell、whoami 等会初始化 USER32 的进程以 `0xC0000142`（STATUS_DLL_INIT_FAILED）退出，cmd.exe 正常**。根因（上游同样存在，`6b3d82daca` #14400 起）：私有桌面用 `CreateDesktopW` 建在引擎进程自己的窗口站（非交互会话是 `Service-0x0-<LUID>$`），`lpDesktop` 却写死 `Winsta0\<name>` | `windows-sandbox-rs/src/desktop.rs`（`open_private`、`prepare`） | **已修（2026-12-13，v0.18.88）**：`lpDesktop` 用调用进程实际所在的窗口站名拼（`GetProcessWindowStation` + `UOI_NAME`），读不到时退回 `WinSta0`。交互会话下拼出来就是 `WinSta0`，行为不变。验收与证据见 §8 第 6 条。**查询加固（2026-12-14，未发版）**：0.18.88 的查询固定 256 个 u16、任何失败都静默变成 `WinSta0`；现改为带阶段的 `Result`，缓冲不足时按所需字节扩容重读一次（上限 64 KiB，异常长度不重试、不无界分配），校验终止符/空名/UTF-16，失败只记一条警告（`stage=… error=… provided=… needed=…` 与回退目标，写进沙箱日志 `<NUWAX_HOME>\.sandbox\sandbox.<日期>.log`；elevated 路径由 runner 记到其 `codex_home`）。单测 7 个新增场景（一次读取、扩容重读、各阶段失败与最多两次、异常长度、非法返回值、错误文案、回退仅一条警告）；Windows 11 26300 原生 `cargo nextest -p codex-windows-sandbox --lib` 282/284，2 个失败与基线 `dac48eacf2` 同红同位置（elevated 用例在 SSH 下、legacy 删除用例为上游继承限制）。真机对照 0.18.88：Windows 11 26300.10251（SSH/会话 0 与交互桌面 WinSta0）、Windows 10 19045.6466（SSH/会话 0），候选 debug 构建 SHA-256 `84ddd24c…36c12`，unelevated + read-only 下 PowerShell/cmd/whoami 退出码 0、读成功、新建与覆盖被拒、日志无窗口站警告——与 0.18.88 结果一致。**未覆盖**：真实触发回退的场景（无法在真机上让 `GetProcessWindowStation`/`UOI_NAME` 失败），回退可见性只由注入失败的单元测试证明；elevated 后端在 SSH 下仍不可用，本次未动 |
 | Chat/Anthropic 输出预算可通过 provider.max_output_tokens 配置；Anthropic 未配置时仍默认 16384，Responses typed HTTP/WS、Rig passthrough 与预算已采用该字段 | `codex-rust-rig-bridge/src/stream.rs`、`client.rs` | 三协议已接线；验收见 `provider-request-controls-2026-10-03/tasks.md` |
 | 无 Anthropic prompt caching（`cache_control`） | 已实施（2026-10-26）：provider 级 `anthropic_prompt_caching` opt-in；rig 0.45 手动断点（末工具/system 尾/末消息，ephemeral 5m）+ 桥的 agent 断点（多轮时标记上一轮结束处，`CachePoint::Messages(倒数第二)`）；默认关、字节不变 | **GLM 实网已验证**：两轮会话 turn2 命中 11,008 cached tokens（修复 agent 断点前为 0）；其他网关按矩阵待验 |
 | 普通 TLS 客户端复用且请求头按轮注入；自定义 CA 仍专用构建 | `codex-rust-rig-bridge/src/client.rs`、`transport.rs` | 取消与连续工作流已有定向/实网证据；本次 main 合并后重新验收受影响部分 |

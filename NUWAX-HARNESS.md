@@ -688,6 +688,11 @@ Windows 的发布主程序名是 `nuwax-harness.exe`；ACP 的 `NUWAX_PATH` 相�
 桌面会话（客户端、终端里直接启动）不受此影响，行为也不变。注意默认 `windows.sandbox` 是关闭的：不配置时
 命令不在沙箱里运行，审批是唯一的闸门。`"elevated"` 模式在非交互会话下仍不可用。
 
+排查：若沙箱日志（`<NUWAX_HOME>\.sandbox\sandbox.<日期>.log`）出现
+`window station lookup failed (stage=…); launching on WinSta0\…`，说明引擎没读到自己所在的窗口站名、退回了
+`WinSta0`——在非交互会话里这会让沙箱内 PowerShell、whoami 再次以 `0xC0000142` 退出。把这一整行（含 `stage`、
+`error`、`provided`、`needed` 字段）反馈即可定位是哪一步失败。正常情况下日志里没有这一行。
+
 ## 7. 图片与排查
 
 本地图片通过结构化图片块发送：Chat 使用 `image_url`，Responses 使用 `input_image`，

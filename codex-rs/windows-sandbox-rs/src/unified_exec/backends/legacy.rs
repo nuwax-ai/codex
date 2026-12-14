@@ -97,7 +97,7 @@ fn spawn_legacy_process(
     // SAFETY: The caller keeps security.h_token open throughout this synchronous spawn.
     let token = unsafe { BorrowedHandle::borrow_raw(h_token) };
     let launch_desktop = match private_desktop_name {
-        Some(name) => LaunchDesktop::open_private(name)?,
+        Some(name) => LaunchDesktop::open_private(name, logs_base_dir)?,
         None => LaunchDesktop::prepare_legacy(
             permissions,
             cwd,

@@ -69,7 +69,7 @@ fn large_deny_list_uses_environment_without_changing_the_request() {
     let decoded = crate::environment_transport::decode(env).unwrap();
     let parsed =
         parse_windows_sandbox_wrapper_args(serde_json::from_str(&decoded).unwrap()).unwrap();
-    let desktop = crate::desktop::LaunchDesktop::open_private(&parsed.private_desktop_name)
+    let desktop = crate::desktop::LaunchDesktop::open_private(&parsed.private_desktop_name, None)
         .expect("wrapper must receive a live private desktop");
     drop(desktop);
     assert_eq!(parsed.deny_read_paths_override, paths);
@@ -167,7 +167,7 @@ fn windows_wrapper_args_round_trip() {
         parsed.windows_sandbox_level,
         WindowsSandboxLevel::RestrictedToken
     );
-    let desktop = crate::desktop::LaunchDesktop::open_private(&parsed.private_desktop_name)
+    let desktop = crate::desktop::LaunchDesktop::open_private(&parsed.private_desktop_name, None)
         .expect("wrapper must receive a live private desktop");
     drop(desktop);
     assert_eq!(parsed.proxy_enforced, true);

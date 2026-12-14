@@ -24,6 +24,7 @@ use rand::rngs::SmallRng;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::fmt::Display;
 use std::path::Path;
 use std::path::PathBuf;
 use std::ptr;
@@ -71,36 +72,164 @@ const PRIVATE_DESKTOP_PREFIX: &str = "CodexSandboxDesktop-";
 /// `GetUserObjectInformationW` (`nindex`): the object's name.
 const UOI_NAME: i32 = 2;
 
-/// The window station the calling process is attached to, by name. `None` when
-/// the process has none or its name cannot be read.
+/// Units of the first `UOI_NAME` read. Real station names are a few dozen
+/// characters (`Service-0x0-<LUID>$`); a longer one is handled by one retry.
+const STATION_NAME_UNITS: usize = 256;
+
+/// Ceiling for the retry. A window station name is never this long; anything
+/// above is a length we do not act on.
+const MAX_STATION_NAME_BYTES: u32 = 64 * 1024;
+
+/// Why the calling process's window station could not be named. Each variant
+/// is one stage of the lookup, so a log line says where it stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StationNameError {
+    /// `GetProcessWindowStation` returned NULL. Win32 does not document an
+    /// error code for that, so it is reported only when non-zero.
+    GetStation(Option<u32>),
+    /// `GetUserObjectInformationW` failed; `attempt` is 1 for the first read
+    /// and 2 for the retry after growing the buffer (so 1 means no retry was
+    /// possible). `needed` is the byte count the API reported, when non-zero.
+    ReadName {
+        attempt: u8,
+        code: u32,
+        provided: u32,
+        needed: Option<u32>,
+    },
+    /// The read succeeded but its result is not a usable name.
+    InvalidName(&'static str),
+}
+
+impl Display for StationNameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GetStation(code) => match code {
+                Some(code) => write!(f, "stage=get window station error={code}"),
+                None => write!(f, "stage=get window station (no error code)"),
+            },
+            Self::ReadName {
+                attempt,
+                code,
+                provided,
+                needed,
+            } => write!(
+                f,
+                "stage=read name attempt={attempt} error={code} provided={provided} bytes needed={} bytes",
+                needed.map_or("unknown".to_string(), |needed| needed.to_string())
+            ),
+            Self::InvalidName(reason) => write!(f, "stage=validate name: {reason}"),
+        }
+    }
+}
+
+/// One `GetUserObjectInformationW(UOI_NAME)` call into the buffer it is
+/// given. `Ok` carries the byte count the API reports; `Err` carries the
+/// error code read right after the call and the byte count the API needs.
+type StationNameRead = Result<u32, (u32, Option<u32>)>;
+
+/// Units to grow the buffer to when the first read was short, or `None` when
+/// the reported need is not a length to allocate (odd, empty, or beyond
+/// anything that can be a station name).
+fn retry_units(needed: u32, provided: u32) -> Option<usize> {
+    (needed > provided
+        && (2..=MAX_STATION_NAME_BYTES).contains(&needed)
+        && needed.is_multiple_of(2))
+    .then_some((needed / 2) as usize)
+}
+
+/// The name in `buffer[..written / 2]`, which must be NUL-terminated.
+fn station_name_from(buffer: &[u16], written: u32) -> Result<String, StationNameError> {
+    let invalid = |reason: &'static str| Err(StationNameError::InvalidName(reason));
+    if written == 0 {
+        return invalid("empty result");
+    }
+    if !written.is_multiple_of(2) {
+        return invalid("odd byte count");
+    }
+    let Ok(written) = usize::try_from(written / 2) else {
+        return invalid("byte count out of range");
+    };
+    let Some(units) = buffer.get(..written) else {
+        return invalid("byte count exceeds buffer");
+    };
+    let Some(len) = units.iter().position(|&unit| unit == 0) else {
+        return invalid("not NUL-terminated");
+    };
+    if len == 0 {
+        return invalid("empty name");
+    }
+    String::from_utf16(&units[..len]).map_err(|_| StationNameError::InvalidName("not valid UTF-16"))
+}
+
+/// Reads a name through `read`, growing the buffer once when the first read
+/// reports it needs more than it was given. Never reads more than twice.
+fn station_name_with(
+    mut read: impl FnMut(&mut [u16]) -> StationNameRead,
+) -> Result<String, StationNameError> {
+    let mut buffer = vec![0u16; STATION_NAME_UNITS];
+    let (code, needed) = match read(&mut buffer) {
+        Ok(written) => return station_name_from(&buffer, written),
+        Err(failure) => failure,
+    };
+    let provided = (buffer.len() * 2) as u32;
+    let Some(units) = needed.and_then(|needed| retry_units(needed, provided)) else {
+        return Err(StationNameError::ReadName {
+            attempt: 1,
+            code,
+            provided,
+            needed,
+        });
+    };
+    buffer.resize(units, 0);
+    let provided = (buffer.len() * 2) as u32;
+    match read(&mut buffer) {
+        Ok(written) => station_name_from(&buffer, written),
+        Err((code, needed)) => Err(StationNameError::ReadName {
+            attempt: 2,
+            code,
+            provided,
+            needed,
+        }),
+    }
+}
+
+/// The window station the calling process is attached to, by name. `Err`
+/// names the stage that failed when the process has none or its name cannot
+/// be read.
 ///
 /// The private desktop is created there (`CreateDesktopW` always creates in
 /// the caller's window station), so this is the station a child has to be
 /// pointed at. It is `WinSta0` only in an interactive session: an engine
 /// started over SSH, as a service, or by any other session-0 launcher is
 /// attached to `Service-0x0-<LUID>$` instead.
-fn current_window_station_name() -> Option<String> {
-    // SAFETY: plain Win32 calls writing into a buffer this function owns.
+fn current_window_station_name() -> Result<String, StationNameError> {
+    // SAFETY: plain Win32 calls writing into a buffer this function owns. The
+    // station handle belongs to the process and is never closed here.
     unsafe {
         let station = GetProcessWindowStation();
         if station.is_null() {
-            return None;
+            return Err(StationNameError::GetStation(match GetLastError() {
+                0 => None,
+                code => Some(code),
+            }));
         }
-        let mut buffer = vec![0u16; 256];
-        let mut needed = 0u32;
-        let read = GetUserObjectInformationW(
-            station,
-            UOI_NAME,
-            buffer.as_mut_ptr().cast(),
-            std::mem::size_of_val(buffer.as_slice()) as u32,
-            &mut needed,
-        );
-        if read == 0 {
-            return None;
-        }
-        let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        let name = String::from_utf16_lossy(&buffer[..len]);
-        (!name.is_empty()).then_some(name)
+        station_name_with(|buffer| {
+            let mut needed = 0u32;
+            let read = GetUserObjectInformationW(
+                station,
+                UOI_NAME,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * 2) as u32,
+                &mut needed,
+            );
+            // Capture the code before anything else can reset it.
+            let code = GetLastError();
+            if read == 0 {
+                Err((code, (needed != 0).then_some(needed)))
+            } else {
+                Ok(needed)
+            }
+        })
     }
 }
 
@@ -117,6 +246,28 @@ fn launch_desktop_name(station: Option<&str>, desktop: &str) -> String {
     match station {
         Some(station) => format!("{station}\\{desktop}"),
         None => format!("WinSta0\\{desktop}"),
+    }
+}
+
+/// `startup_name` for `desktop`: the station it lives in when `station`
+/// names it, otherwise the 0.18.88 fallback, logged once to `logs_base_dir`.
+fn startup_name_for(
+    station: Result<String, StationNameError>,
+    desktop: &str,
+    logs_base_dir: Option<&Path>,
+) -> Vec<u16> {
+    match station {
+        Ok(station) => to_wide(launch_desktop_name(Some(&station), desktop)),
+        Err(err) => {
+            let fallback = launch_desktop_name(None, desktop);
+            logging::log_note(
+                &format!(
+                    "private desktop: window station lookup failed ({err}); launching on {fallback}"
+                ),
+                logs_base_dir,
+            );
+            to_wide(fallback)
+        }
     }
 }
 
@@ -213,14 +364,15 @@ impl LaunchDesktop {
         additional_deny_write_paths: &[PathBuf],
         logs_base_dir: Option<&Path>,
     ) -> Result<Self> {
-        Self::open_private(&Self::shared_legacy_name(
+        let name = Self::shared_legacy_name(
             permissions,
             cwd,
             env,
             security,
             additional_deny_write_paths,
             logs_base_dir,
-        )?)
+        )?;
+        Self::open_private(&name, logs_base_dir)
     }
 
     pub(crate) fn shared_legacy_name(
@@ -269,10 +421,11 @@ impl LaunchDesktop {
 
     pub fn prepare(logs_base_dir: Option<&Path>) -> Result<Self> {
         let private_desktop = PrivateDesktop::create(logs_base_dir)?;
-        let startup_name = to_wide(launch_desktop_name(
-            current_window_station_name().as_deref(),
+        let startup_name = startup_name_for(
+            current_window_station_name(),
             &private_desktop.name,
-        ));
+            logs_base_dir,
+        );
         Ok(Self {
             _private_desktop: private_desktop,
             startup_name,
@@ -280,7 +433,7 @@ impl LaunchDesktop {
     }
 
     /// Opens the caller-owned private desktop without creating one or falling back to Default.
-    pub fn open_private(name: &str) -> Result<Self> {
+    pub fn open_private(name: &str, logs_base_dir: Option<&Path>) -> Result<Self> {
         if !name
             .strip_prefix(PRIVATE_DESKTOP_PREFIX)
             .is_some_and(|nonce| {
@@ -308,10 +461,7 @@ impl LaunchDesktop {
                 handle,
                 name: name.to_owned(),
             },
-            startup_name: to_wide(launch_desktop_name(
-                current_window_station_name().as_deref(),
-                name,
-            )),
+            startup_name: startup_name_for(current_window_station_name(), name, logs_base_dir),
         })
     }
 

@@ -312,6 +312,7 @@ fn spawn_ipc_process(req: &SpawnRequest) -> Result<IpcSpawnedProcess> {
         req.private_desktop_name
             .as_deref()
             .context("runner: missing parent-owned private desktop")?,
+        Some(log_dir.as_path()),
     )?;
 
     let mut conpty_owner = None;
