@@ -197,7 +197,39 @@ seed
 ## Windows 10 19045.6466：0.18.88 对照，SSH / 会话 0
 
 ```
-
+[088ssh] engine: "C:\Users\<user>\.nuwax-harness-cache\0.18.88\x86_64-pc-windows-msvc\nuwax-harness.exe"
+[088ssh] sha256=a3bd87df41dccc1ba97cfe56c2f7e303bd61b472deac11cee70008e0eebd0caf
+[088ssh] build:
+[088ssh] session=
+[088ssh] file version:
+[env]
+WINDOWSTATION=Service-0x0-<LUID>$ DESKTOP=Default SESSION=0 USER=<user> ELEVATED=True
+[1] sandbox: PowerShell
+SHELL_START_OK
+    exit=0
+[2] sandbox: cmd.exe
+CMD_OK
+    exit=0
+[3] sandbox: whoami
+<machine>\<user>
+    exit=0
+[4] read-only via PowerShell: read ok, create denied, overwrite denied
+READ=seed
+CREATE_DENIED
+OVERWRITE_DENIED
+    exit=0
+[5] read-only via cmd.exe: read ok, create denied, overwrite denied
+seed
+拒绝访问。
+拒绝访问。
+    exit=1
+    probe.txt from outside the sandbox:
+seed
+    created-by-sandbox.txt absent
+    cmd-created.txt absent
+[6] sandbox log lines mentioning the window station (expect none on this path):
+    findstr exit=1
+[088ssh] done
 ```
 
 说明：cmd 一行退出码 1 来自最后一条重定向（覆盖 `probe.txt`）被拒，沙箱外核对 `probe.txt` 仍为 `seed`，两版一致。
