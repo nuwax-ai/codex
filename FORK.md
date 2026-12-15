@@ -2191,13 +2191,31 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
 
 ## 8. 版本与发布
 
-**未发版改动（2026-12-14，`test` 分支，基线 `dac48eacf2` 之后）**：Windows 私有桌面的窗口站名称查询加固——查询结果
-改为带阶段的 `Result`（取窗口站 / 读 `UOI_NAME` / 校验返回值），首次 256 个 u16 不够、且错误码是
-`ERROR_INSUFFICIENT_BUFFER`、所报长度合法时按系统报告的字节数扩容重读一次（上限 64 KiB，其他错误码、奇数、0、越界长度
-不重试，最多读两次），成功后只解析报告范围内的名称，要求末单元是唯一的 NUL、非空、合法 UTF-16；最终失败只记
-一条警告（`logging::log_note`，含阶段、错误码、已提供/所需字节数、回退目标）后退回 0.18.88 的 `WinSta0`。为让 runner
-进程里的警告可见，`LaunchDesktop::open_private` 多了日志目录参数。正常路径不变（只查询一次、拼实际窗口站）。证据见
-§10 对应行与 `my-docs/windows-window-station-query-2026-12-14/`。暂不发版。
+**`v0.18.89` → `3678f5ac84` 取消、从未发布 npm，tag 保留不改写**：恢复构建时两个 Linux musl job
+（x86_64 / aarch64）在 `install-musl-build-tools.sh` 下载 `libcap-2.75.tar.xz` 收到 404
+（`mirrors.edge.kernel.org` 已下架该版本），其余四个平台构建成功、未进入 verify/publish。
+修复为 `libcap 2.78`（`cdn.kernel.org`，更新 SHA-256，新提交 `a8638ba58d`）后改发 v0.18.90；
+原始 tag 与 run 439 保留。
+
+**`v0.18.90` → `a8638ba58d` 已发布（2026-12-15，Gitea 发布链，run 441）**：六个平台构建、
+verify artifacts、publish npm 全部成功（8/8 jobs）；回查 npm `latest = 0.18.90`。内容为
+v0.18.89 的改动加上 libcap 构建修复：
+- Chat / Anthropic 工具定义不再输出 `strict:false`（§5.6 条目）；思考关闭意图三线统一、
+  `NUWAX_DISABLE_THINKING`、声明档位不替用户选档、`thinking_inline` 拆分跟随实际参数；
+  删除 genai 备用桥，rig 为唯一桥。
+- Windows 私有桌面的窗口站名称查询加固：查询结果改为带阶段的 `Result`（取窗口站 /
+  读 `UOI_NAME` / 校验返回值），首次 256 个 u16 不够、且错误码是 `ERROR_INSUFFICIENT_BUFFER`、
+  所报长度合法时按系统报告的字节数扩容重读一次（上限 64 KiB，其他错误码、奇数、0、越界长度
+  不重试，最多读两次），成功后只解析报告范围内的名称，要求末单元是唯一的 NUL、非空、合法
+  UTF-16；最终失败只记一条警告（`logging::log_note`，含阶段、错误码、已提供/所需字节数、
+  回退目标）后退回 0.18.88 的 `WinSta0`。为让 runner 进程里的警告可见，
+  `LaunchDesktop::open_private` 多了日志目录参数。正常路径不变（只查询一次、拼实际窗口站）。
+  证据见 `my-docs/windows-window-station-query-2026-12-14/` 与 §10 对应行。
+
+配套适配器 `@nuwax-ai/nuwax-harness-acp-ts@1.2.75`（`6d87f818`）锁定本引擎，GitHub Release 与
+npm latest 1.2.75 已发布；客户端 `v3.4.0-beta.14`（`b5b48afd`）内置该适配器并开放模型抓包改进，
+五平台构建、29 个资产校验与 beta 同步成功。harness tag 只推 Gitea（未推 GitHub）；适配器与
+客户端 tag 推 GitHub 既有远端。v0.18.89/90 的 release 记录提交在 tag 之后；当前无代码未发版改动。
 
 **`v0.18.88` → `f0a81ea88f` 已发布（2026-12-13，Gitea 发布链，run 434）**：修复 Windows unelevated 沙箱在
 SSH/会话 0 下 PowerShell 以 `0xC0000142` 退出（见下面第 6 条与 §10）。6 个平台构建、verify artifacts、npm
