@@ -88,6 +88,7 @@ impl CliConfigOverrides {
             &mut overrides,
             resolve_seed_alias(NUWAX_MODEL_REASONING_EFFORT_ENV, MODEL_REASONING_EFFORT_ENV)?,
             read_thinking_config_intent()?,
+            resolve_seed_alias(NUWAX_DISABLE_THINKING_ENV, DISABLE_THINKING_ENV)?,
         )?;
         apply_env_context_seeds(
             &mut overrides,
@@ -154,6 +155,24 @@ fn resolve_seed_alias(
 /// Custom effort that some wires drop.
 const MODEL_REASONING_EFFORT_ENV: &str = "CODEX_MODEL_REASONING_EFFORT";
 const NUWAX_MODEL_REASONING_EFFORT_ENV: &str = "NUWAX_MODEL_REASONING_EFFORT";
+
+/// Fork (nuwax-codex, 2026-12-14): `NUWAX_DISABLE_THINKING` (alias
+/// `CODEX_DISABLE_THINKING`) turns thinking off for the whole run. It is the
+/// one-line form of `NUWAX_THINKING_CONFIG.force_off = true`: the off intent
+/// is locked, so nothing in the run — `/model`, a collaboration mode, an
+/// in-turn settings update, a sub-agent — turns thinking back on. How the off
+/// reaches the wire is decided per request in the bridge: a declared spelling
+/// is sent, any other model gets no reasoning parameter and a notice, so a
+/// self-hosted gateway never sees a parameter it might reject (FORK.md §5.6).
+///
+/// `true`/`1`/`yes`/`on` switch it on and `false`/`0`/`no`/`off` leave it off,
+/// case-insensitive — the words the ACP adapter reads. Anything else is a
+/// startup error naming the variable: a misspelling must not read as "off".
+/// `false` is not a statement — it neither pins nor cancels a `force_off` from
+/// the JSON object.
+const DISABLE_THINKING_ENV: &str = "CODEX_DISABLE_THINKING";
+const NUWAX_DISABLE_THINKING_ENV: &str = "NUWAX_DISABLE_THINKING";
+const FORCE_OFF_CONFIG_KEY: &str = "model_reasoning_force_off";
 
 /// Fork: `CODEX_MODEL_CONTEXT_WINDOW` seeds `model_context_window`,
 /// `CODEX_AUTO_COMPACT_TOKEN_LIMIT` seeds `model_auto_compact_token_limit`,
@@ -344,6 +363,13 @@ fn env_override_text<'a>(
         // An explicit -c wins over the environment.
         return Ok(None);
     }
+    env_text(env_name, value)
+}
+
+/// The normalized text of one environment value, without the `-c` check:
+/// `Ok(None)` for unset or blank; a value that is not Unicode is an error
+/// naming the variable.
+fn env_text<'a>(env_name: &str, value: Option<&'a OsStr>) -> Result<Option<&'a str>, String> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -436,44 +462,44 @@ fn apply_env_effort_override(
     overrides: &mut Vec<(String, Value)>,
     seed: (Option<OsString>, &'static str),
     thinking_config: Option<codex_model_provider_info::ThinkingConfig>,
+    disable_seed: (Option<OsString>, &'static str),
 ) -> Result<(), String> {
     let (env_value, env_name) = seed;
-    // `NUWAX_THINKING_CONFIG` carries the same intent as the single-purpose
-    // effort variable, plus `force_off`. Merge per field: `force_off` wins
-    // over any effort (it pins the off), a `default_effort` equal to the
-    // variable is one setting, and a conflict names both. `vendor_default`
-    // clears the explicit tier, which here means seeding nothing — an
-    // explicit `-c` or config.toml tier still wins, exactly as "no explicit
-    // tier" did before this object existed.
-    let from_env: Option<String> = env_override_text(
-        overrides,
-        "model_reasoning_effort",
-        env_name,
-        env_value.as_deref(),
-    )?
-    .map(str::to_owned);
-    let text = match &thinking_config {
-        Some(config)
-            if overrides
-                .iter()
-                .any(|(key, _)| key == "model_reasoning_effort") =>
-        {
-            // An explicit -c wins over both sources; nothing to seed.
-            None
-        }
-        Some(config) => merge_effort_intent(from_env, env_name, config)?,
-        None => from_env,
-    };
-    let Some(text) = text else {
+    let (disable_value, disable_name) = disable_seed;
+    // An explicit -c wins over every source, the lock included: nothing to
+    // seed and nothing to validate.
+    if overrides
+        .iter()
+        .any(|(key, _)| key == "model_reasoning_effort")
+    {
         return Ok(());
-    };
+    }
+    let from_env: Option<String> = env_text(env_name, env_value.as_deref())?.map(str::to_owned);
+    let disable = parse_disable_thinking(disable_name, disable_value.as_deref())?;
+    // `NUWAX_THINKING_CONFIG` carries the same intent as the single-purpose
+    // effort variable, plus `force_off`; `NUWAX_DISABLE_THINKING` is the same
+    // lock from a third source. Merge per field: a pin wins over any effort, a
+    // `default_effort` equal to the variable is one setting, and a conflict
+    // names both. `vendor_default` clears the explicit tier, which here means
+    // seeding nothing — a config.toml tier still wins, exactly as "no explicit
+    // tier" did before this object existed.
+    let intent = merge_effort_intent(
+        from_env,
+        env_name,
+        thinking_config.as_ref(),
+        disable,
+        disable_name,
+    )?;
     // Fork (2026-12-06): `force_off` is a lock the engine holds for the whole
     // run, not merely a startup effort — a later `/model` or collaboration-mode
     // change must not turn thinking back on. Seed both: the effort (so the
     // first turn is off) and the lock (so every later turn stays off).
-    if matches!(&thinking_config, Some(config) if config.force_off) {
-        overrides.push(("model_reasoning_force_off".to_owned(), Value::Boolean(true)));
+    if intent.force_off {
+        overrides.push((FORCE_OFF_CONFIG_KEY.to_owned(), Value::Boolean(true)));
     }
+    let Some(text) = intent.effort else {
+        return Ok(());
+    };
     let canonical = text.to_ascii_lowercase();
     const VALID: [&str; 9] = [
         "none",
@@ -516,39 +542,119 @@ fn read_thinking_config_intent() -> Result<Option<codex_model_provider_info::Thi
     codex_model_provider_info::parse_thinking_config(&raw).map(Some)
 }
 
-/// Merges the single-purpose effort variable with the JSON object's intent
-/// fields (2026-12-06). `force_off` pins the off; a conflicting positive
-/// effort from the variable names both. `default_effort` equal to the
-/// variable is one setting; otherwise a conflict names both. `vendor_default`
-/// means "no explicit tier", which seeds nothing.
+/// The session's reasoning intent after merging every source: the effort
+/// word, and whether the run is pinned to off.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct MergedIntent {
+    effort: Option<String>,
+    force_off: bool,
+}
+
+/// Merges the single-purpose effort variable, the JSON object's intent fields
+/// (2026-12-06) and the `NUWAX_DISABLE_THINKING` switch (2026-12-14). A pin —
+/// `force_off` from the object, or the switch — wins over any effort, and a
+/// positive tier from another source against it is a conflict naming both.
+/// `default_effort` equal to the variable is one setting; otherwise a
+/// conflict names both. `vendor_default` means "no explicit tier", which seeds
+/// nothing. The switch set to off is not a source.
+///
+/// This is the contract the ACP adapter implements too (`mergeThinkingSources`
+/// in `fork-codex-acp-ts`); `tests/thinking_merge_cases.json` is loaded by both
+/// sides and the two copies must stay identical.
 fn merge_effort_intent(
     from_env: Option<String>,
     env_name: &str,
-    config: &codex_model_provider_info::ThinkingConfig,
-) -> Result<Option<String>, String> {
+    config: Option<&codex_model_provider_info::ThinkingConfig>,
+    disable: Option<bool>,
+    disable_name: &str,
+) -> Result<MergedIntent, String> {
     let json = codex_model_provider_info::THINKING_CONFIG_ENV;
-    if config.force_off {
+    let no_config = codex_model_provider_info::ThinkingConfig::default();
+    let config = config.unwrap_or(&no_config);
+    let from_json = config.force_off == Some(true);
+    // The object said `false` in so many words and the switch says on: two
+    // explicit statements that disagree. (`None` is silence, not a `false`.)
+    if config.force_off == Some(false) && disable == Some(true) {
+        return Err(format!(
+            "{disable_name} conflicts with {json}.force_off = false: the switch pins the whole \
+             run to off while the object says this deployment does not pin it; unset one of them"
+        ));
+    }
+    if from_json || disable == Some(true) {
+        // Which source pins decides which one a conflict names.
+        let pin = || {
+            if from_json {
+                format!("{json}.force_off = true")
+            } else {
+                disable_name.to_owned()
+            }
+        };
         if let Some(existing) = &from_env
             && !existing.eq_ignore_ascii_case("none")
         {
             return Err(format!(
-                "{env_name} = `{existing}` conflicts with {json}.force_off = true: the session is \
-                 pinned to off; unset one of them"
+                "{env_name} = `{existing}` conflicts with {}: the session is pinned to off; \
+                 unset one of them",
+                pin()
             ));
         }
-        return Ok(Some("none".to_owned()));
+        // The object's own contradictions with `force_off = true` are refused
+        // by its parser; against the switch they meet here.
+        if let Some(default) = config.default_effort.as_deref()
+            && default != "none"
+            && default != "vendor_default"
+        {
+            return Err(format!(
+                "{} conflicts with {json}.default_effort = `{default}`: the session is pinned to \
+                 off; unset one of them",
+                pin()
+            ));
+        }
+        if config.reasoning_can_disable == Some(false) {
+            return Err(format!(
+                "{} conflicts with {json}.reasoning_can_disable = false: the deployment cannot be \
+                 turned off; unset one of them",
+                pin()
+            ));
+        }
+        return Ok(MergedIntent {
+            effort: Some("none".to_owned()),
+            force_off: true,
+        });
     }
-    match config.default_effort.as_deref() {
-        Some("vendor_default") => Ok(from_env),
+    let effort = match config.default_effort.as_deref() {
+        Some("vendor_default") => from_env,
         Some(default) => match &from_env {
-            Some(existing) if existing.eq_ignore_ascii_case(default) => Ok(from_env),
-            Some(existing) => Err(format!(
-                "{env_name} = `{existing}` conflicts with {json}.default_effort = `{default}`; \
-                 unset one of them"
-            )),
-            None => Ok(Some(default.to_owned())),
+            Some(existing) if existing.eq_ignore_ascii_case(default) => from_env,
+            Some(existing) => {
+                return Err(format!(
+                    "{env_name} = `{existing}` conflicts with {json}.default_effort = `{default}`; \
+                     unset one of them"
+                ));
+            }
+            None => Some(default.to_owned()),
         },
-        None => Ok(from_env),
+        None => from_env,
+    };
+    Ok(MergedIntent {
+        effort,
+        force_off: false,
+    })
+}
+
+/// Parses `NUWAX_DISABLE_THINKING` / `CODEX_DISABLE_THINKING`. `Ok(None)` is
+/// unset or blank; a value outside the two word lists is an error naming the
+/// variable.
+fn parse_disable_thinking(env_name: &str, value: Option<&OsStr>) -> Result<Option<bool>, String> {
+    let Some(raw) = env_text(env_name, value)? else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(Some(true)),
+        "false" | "0" | "no" | "off" => Ok(Some(false)),
+        _ => Err(format!(
+            "Invalid {env_name} value {raw:?}; expected true/1/yes/on or false/0/no/off"
+        )),
     }
 }
 
@@ -739,6 +845,10 @@ fn seed_env(value: Option<&str>, name: &'static str) -> (Option<OsString>, &'sta
 #[cfg(test)]
 #[path = "env_effort_tests.rs"]
 mod env_effort_tests;
+
+#[cfg(test)]
+#[path = "env_disable_thinking_tests.rs"]
+mod env_disable_thinking_tests;
 
 #[cfg(test)]
 #[path = "env_context_seeds_tests.rs"]

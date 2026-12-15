@@ -35,7 +35,7 @@ fn an_empty_object_is_a_valid_empty_configuration() {
 fn parses_both_documented_examples() {
     let config = parse_thinking_config(qwen4()).expect("qwen4 example");
     assert_eq!(config.default_effort.as_deref(), Some("none"));
-    assert_eq!(config.force_off, false);
+    assert_eq!(config.force_off, None);
     assert_eq!(
         config
             .thinking_off
@@ -346,4 +346,30 @@ fn an_empty_thinking_off_map_no_longer_skips_the_cross_field_rules() {
             "{raw:?}: {error}"
         );
     }
+}
+
+/// `force_off` keeps "unsaid" apart from an explicit `false` (2026-12-14): the
+/// CLI seed merges the object with `NUWAX_DISABLE_THINKING`, and the two only
+/// contradict when the object really said `false`.
+#[test]
+fn force_off_keeps_unsaid_apart_from_an_explicit_false() {
+    assert_eq!(
+        parse_thinking_config("{}").expect("empty object").force_off,
+        None
+    );
+    assert_eq!(
+        parse_thinking_config(r#"{"force_off":false}"#)
+            .expect("explicit false")
+            .force_off,
+        Some(false)
+    );
+    assert_eq!(
+        parse_thinking_config(r#"{"force_off":true}"#)
+            .expect("true")
+            .force_off,
+        Some(true)
+    );
+    // An explicit `false` contradicts nothing on its own.
+    parse_thinking_config(r#"{"force_off":false,"default_effort":"high"}"#)
+        .expect("no pin, so any default is fine");
 }

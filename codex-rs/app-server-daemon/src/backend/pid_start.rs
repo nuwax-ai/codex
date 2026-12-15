@@ -126,6 +126,13 @@ impl PidBackend {
             .env_remove("NUWAX_AUTO_COMPACT_TOKEN_LIMIT")
             .env_remove("NUWAX_AUTO_COMPACT_RATIO")
             .env_remove("NUWAX_TOOL_SEARCH")
+            // Fork (nuwax-codex, 2026-12-14): the thinking switch seeds the
+            // same two per-thread keys as the effort variable (the off word and
+            // the run's lock), and the app-server reads it from its own
+            // environment at startup. A daemon that inherited it would pin
+            // every client to the first one's off switch.
+            .env_remove("NUWAX_DISABLE_THINKING")
+            .env_remove("CODEX_DISABLE_THINKING")
             // The temporary provider and its credentials belong to the foreground client.
             .env_remove("NUWAX_MODEL")
             .env_remove("NUWAX_BASE_URL")

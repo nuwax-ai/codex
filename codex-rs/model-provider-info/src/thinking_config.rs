@@ -51,7 +51,13 @@ pub struct ThinkingConfig {
     /// while it is set. The encoding of the off still follows the Chat decision
     /// or the Anthropic wire, so an unknown spelling may still fall back to the
     /// vendor default — which the turn reports.
-    pub force_off: bool,
+    ///
+    /// Three states, kept apart (fork, 2026-12-14): `None` says nothing,
+    /// `Some(true)` pins, and `Some(false)` is an explicit "this deployment
+    /// does not pin". The last two only differ when a second source asks for
+    /// the lock — `NUWAX_DISABLE_THINKING` seeds the same intent — and the two
+    /// contradict instead of one silently winning.
+    pub force_off: Option<bool>,
     /// The tiers a request may name on the rig Chat / Anthropic wires.
     pub reasoning_effort_levels: Option<Vec<String>>,
     /// Whether thinking may be turned off on this deployment.
@@ -79,7 +85,7 @@ impl ThinkingConfig {
 struct Raw {
     default_effort: Option<String>,
     #[serde(default)]
-    force_off: bool,
+    force_off: Option<bool>,
     reasoning_effort_levels: Option<Vec<String>>,
     reasoning_can_disable: Option<bool>,
     thinking_off: Option<BTreeMap<String, String>>,
@@ -181,7 +187,7 @@ pub fn parse_thinking_config(raw: &str) -> Result<ThinkingConfig, String> {
     // Cross-field rules the provider layer would otherwise catch later, with
     // less context about where the values came from.
     if config.reasoning_can_disable == Some(false) {
-        if config.force_off {
+        if config.force_off == Some(true) {
             return Err(bad(
                 ".force_off",
                 "conflicts with reasoning_can_disable = false: the deployment cannot be turned off"
@@ -236,7 +242,7 @@ pub fn parse_thinking_config(raw: &str) -> Result<ThinkingConfig, String> {
     }
     // `vendor_default` with force_off is consistent: the deployment's default is
     // "no explicit tier", and the pin still turns the session off.
-    if config.force_off
+    if config.force_off == Some(true)
         && config
             .default_effort
             .as_deref()
