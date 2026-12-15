@@ -61,14 +61,12 @@ codex-plugin = { workspace = true }
 codex-model-provider = { workspace = true }
 codex-protocol = { workspace = true }
 codex-response-debug-context = { workspace = true }
-codex-rust-genai-bridge = { workspace = true, optional = true }
 codex-rust-rig-bridge = { workspace = true, optional = true }
 codex-prompts = { workspace = true }
 codex-rollout = { workspace = true }
 codex-rollout-trace = { workspace = true }
 codex-runtime-agent-instance = { workspace = true }
 codex-rmcp-client = { workspace = true }
-genai = { workspace = true, optional = true }
 codex-sandboxing = { workspace = true }
 codex-skills = { workspace = true }
 codex-skills-extension = { workspace = true }
@@ -195,5 +193,4 @@ ignored-paths = ["tests/remote_env_windows/*.rs"]
 
 [features]
 default = []
-rust-genai = ["dep:codex-rust-genai-bridge", "dep:genai"]
 rust-rig = ["dep:codex-rust-rig-bridge"]

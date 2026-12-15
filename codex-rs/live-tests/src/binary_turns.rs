@@ -77,7 +77,6 @@ fn warn_if_stale(binary: &Path, root: &Path) {
     let watched = [
         "codex-rs/core/src",
         "codex-rs/codex-rust-rig-bridge/src",
-        "codex-rs/codex-rust-genai-bridge/src",
         "codex-rs/model-provider-info/src",
         "codex-rs/exec/src",
     ];
@@ -515,7 +514,7 @@ async fn run_scene(
                 // every attempt goes through rig and must leave a capture.
                 Startup::NuwaxEnv { .. } => capture_validation::CaptureRequirement::Required,
                 Startup::Config {
-                    bridge: Some("native" | "genai"),
+                    bridge: Some("native"),
                     ..
                 } => capture_validation::CaptureRequirement::Optional,
                 Startup::Config { bridge: None, .. } if cfg.vendor == "openai" => {

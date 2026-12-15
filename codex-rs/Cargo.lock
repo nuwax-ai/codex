@@ -497,18 +497,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-compression"
-version = "0.4.50"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee19bd99b43e3691acbad4e840420a4881cea6c0b66a208125a824f8fd53f5a1"
-dependencies = [
- "compression-codecs",
- "compression-core",
- "pin-project-lite",
- "tokio",
-]
-
-[[package]]
 name = "async-executor"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3023,7 +3011,6 @@ dependencies = [
  "codex-rollout",
  "codex-rollout-trace",
  "codex-runtime-agent-instance",
- "codex-rust-genai-bridge",
  "codex-rust-rig-bridge",
  "codex-sandboxing",
  "codex-shell-command",
@@ -3062,7 +3049,6 @@ dependencies = [
  "dunce",
  "eventsource-stream",
  "futures",
- "genai",
  "http 1.4.0",
  "hyper-util",
  "iana-time-zone",
@@ -3981,9 +3967,7 @@ dependencies = [
  "anyhow",
  "codex-api",
  "codex-protocol",
- "codex-rust-genai-bridge",
  "codex-rust-rig-bridge",
- "genai",
  "http 1.4.0",
  "paste",
  "pretty_assertions",
@@ -4837,24 +4821,6 @@ dependencies = [
  "uuid",
  "wiremock",
  "zeroize",
-]
-
-[[package]]
-name = "codex-rust-genai-bridge"
-version = "0.0.0"
-dependencies = [
- "codex-api",
- "codex-http-client",
- "codex-protocol",
- "codex-tools",
- "futures",
- "genai",
- "http 1.4.0",
- "reqwest 0.12.28",
- "reqwest 0.13.4",
- "serde_json",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -5875,23 +5841,6 @@ dependencies = [
  "ryu",
  "static_assertions",
 ]
-
-[[package]]
-name = "compression-codecs"
-version = "0.4.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98fc98460ba0ad5317075d3632b8dfc45d0be8c4a49347c2a38272019717614a"
-dependencies = [
- "compression-core",
- "flate2",
- "memchr",
-]
-
-[[package]]
-name = "compression-core"
-version = "0.4.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e8ccc4ea9f6acc32d102c0f6d471d11d913ad15f20c04de743374861fa1d414"
 
 [[package]]
 name = "concurrent-queue"
@@ -7911,32 +7860,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c31b6d751ae2c7f11320402d34e41349dd1016f8d5d45e48c4312bc8625af50c"
 dependencies = [
  "byteorder",
-]
-
-[[package]]
-name = "genai"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53e68820b008ab7e00fde0474c2cfc81315296a1bb0d014943dd74bfcb062e28"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "derive_more 2.1.1",
- "futures",
- "macro_rules_attribute",
- "mime_guess",
- "pastey",
- "regex",
- "reqwest 0.13.4",
- "serde",
- "serde_json",
- "serde_with",
- "strum 0.28.0",
- "tokio",
- "tokio-stream",
- "tracing",
- "uuid",
- "value-ext",
 ]
 
 [[package]]
@@ -10517,22 +10440,6 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
-
-[[package]]
-name = "macro_rules_attribute"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3ae8f6d608c795738406608304d30a2dfbdc8e58e44f7ba43236da5208ded3c"
-dependencies = [
- "macro_rules_attribute-proc_macro",
- "pastey",
-]
-
-[[package]]
-name = "macro_rules_attribute-proc_macro"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "maplit"
@@ -16472,18 +16379,13 @@ version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4e6559d53cc268e5031cd8429d05415bc4cb4aefc4aa5d6cc35fbf5b924a1f8"
 dependencies = [
- "async-compression",
  "bitflags 2.13.1",
  "bytes",
- "futures-core",
  "futures-util",
  "http 1.4.0",
  "http-body 1.0.1",
- "http-body-util",
  "iri-string",
  "pin-project-lite",
- "tokio",
- "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",
@@ -17045,17 +16947,6 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
-name = "value-ext"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca945a9c7463ad3085da59b5dc4f8faf4dff6f3e7d835fa7ef08a3b36926512d"
-dependencies = [
- "derive_more 2.1.1",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "vcpkg"

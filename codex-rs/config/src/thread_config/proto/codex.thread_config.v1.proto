@@ -54,7 +54,7 @@ message ModelProvider {
   optional string location = 21;
   optional string credential_file = 22;
   optional ModelProviderCapabilities capabilities = 23;
-  // Fork: bridge selection ("genai" | "rig" | "native").
+  // Fork: bridge selection ("rig" | "native").
   optional string experimental_bridge = 24;
   // Fork: provider output budget (wire max_tokens).
   optional uint64 max_output_tokens = 25;

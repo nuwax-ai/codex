@@ -97,8 +97,8 @@ async fn doctor_reports_the_environment_bridge_selection() -> anyhow::Result<()>
         (None, "responses", "bridge: rig (model bridge)"),
         (Some("rig"), "responses", "bridge: rig (model bridge)"),
         (Some("native"), "responses", "bridge: native transport"),
-        (Some("genai"), "chat", "bridge: genai (model bridge)"),
-        (Some("genai"), "anthropic", "bridge: genai (model bridge)"),
+        (None, "chat", "bridge: rig (model bridge)"),
+        (Some("rig"), "anthropic", "bridge: rig (model bridge)"),
     ] {
         let home = tempfile::tempdir()?;
         let interactive = TuiCli::parse_from(["codex"]);

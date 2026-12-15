@@ -8,8 +8,8 @@
 //! `NUWAX_MAX_OUTPUT_TOKENS` optionally caps generated output on all three protocols. Credentials
 //! are referenced (`env_key = "NUWAX_API_KEY"`); the raw key never enters a
 //! config value, rollout, or diagnostic.
-//! `NUWAX_BRIDGE` selects the transport for the temporary provider (`rig`,
-//! `native` or `genai`, same values as the provider's `experimental_bridge`
+//! `NUWAX_BRIDGE` selects the transport for the temporary provider (`rig`
+//! or `native`, same values as the provider's `experimental_bridge`
 //! key); unset keeps the fork default. `native` requires
 //! `NUWAX_WIRE_API=responses` and is the only way to reach the upstream
 //! Responses transport from a process environment.
@@ -288,9 +288,9 @@ pub fn nuwax_env_overrides(
     let bridge = match unicode(input.bridge.as_deref(), BRIDGE_ENV)? {
         Some(raw) => {
             let raw = require_non_blank(Some(raw), BRIDGE_ENV)?;
-            if !matches!(raw, "rig" | "native" | "genai") {
+            if !matches!(raw, "rig" | "native") {
                 return Err(format!(
-                    "Invalid {BRIDGE_ENV} value; expected one of rig, native or genai"
+                    "Invalid {BRIDGE_ENV} value; expected one of rig or native"
                 ));
             }
             // `native` is a Responses-transport selection: on the Chat and

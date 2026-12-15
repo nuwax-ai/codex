@@ -106,11 +106,7 @@ fn provider_switch_keeps_native_ciphertext_but_filters_bridge_reasoning() -> any
         encrypted_content: Some("codex-rig-reasoning-v2:opaque".into()),
         internal_chat_message_metadata_passthrough: None,
     };
-    for bridge in [
-        None,
-        Some(codex_model_provider_info::ChatBridge::Rig),
-        Some(codex_model_provider_info::ChatBridge::Genai),
-    ] {
+    for bridge in [None, Some(codex_model_provider_info::ChatBridge::Rig)] {
         let mut client = test_model_client(SessionSource::Cli);
         Arc::get_mut(&mut client.state)
             .expect("unique state")
@@ -155,9 +151,6 @@ fn provider_switch_keeps_native_ciphertext_but_filters_bridge_reasoning() -> any
         )?;
         let expected = match bridge {
             None => vec![native.clone()],
-            Some(codex_model_provider_info::ChatBridge::Genai) => {
-                vec![native.clone(), legacy.clone()]
-            }
             Some(_) => original.clone(),
         };
         assert_eq!(request.input, expected);
@@ -172,9 +165,9 @@ fn provider_switch_keeps_native_ciphertext_but_filters_bridge_reasoning() -> any
 #[test]
 #[cfg(feature = "rust-rig")]
 fn rig_reasoning_envelope_prefix_is_v1_mirror() {
-    // core's genai-only fallback in `is_rig_reasoning_envelope` hardcodes
-    // this prefix; if the bridge envelope format ever versions up, update
-    // both sides (grep "codex-rig-reasoning").
+    // core's fallback for builds without the bridge in `is_rig_reasoning_envelope`
+    // hardcodes this prefix; if the bridge envelope format ever versions up,
+    // update both sides (grep "codex-rig-reasoning").
     assert_eq!(
         codex_rust_rig_bridge::REPLAY_PREFIX,
         "codex-rig-reasoning-v1:"
@@ -182,7 +175,7 @@ fn rig_reasoning_envelope_prefix_is_v1_mirror() {
 }
 
 #[tokio::test]
-#[cfg(not(any(feature = "rust-genai", feature = "rust-rig")))]
+#[cfg(not(feature = "rust-rig"))]
 async fn missing_bridge_features_reject_before_native_responses_dispatch() {
     use codex_model_provider_info::ChatBridge;
 
@@ -190,7 +183,6 @@ async fn missing_bridge_features_reject_before_native_responses_dispatch() {
     for (wire_api, experimental_bridge) in [
         (WireApi::Responses, None),
         (WireApi::Responses, Some(ChatBridge::Rig)),
-        (WireApi::Responses, Some(ChatBridge::Genai)),
         (WireApi::Chat, None),
         (WireApi::Anthropic, None),
     ] {
@@ -235,8 +227,8 @@ async fn missing_bridge_features_reject_before_native_responses_dispatch() {
         };
         assert_eq!(
             message,
-            "The selected model provider requires a model bridge; enable `rust-rig` or \
-             `rust-genai`, or select `experimental_bridge = \"native\"` for a Responses provider"
+            "The selected model provider requires a model bridge; enable `rust-rig`, or \
+             select `experimental_bridge = \"native\"` for a Responses provider"
         );
     }
     assert!(

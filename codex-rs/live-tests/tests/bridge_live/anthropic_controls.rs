@@ -33,7 +33,6 @@ pub(super) async fn scenario_anthropic_output_schema(cfg: &LiveConfig, bridge: B
         cfg,
         &anthropic_url,
         LiveWire::Anthropic,
-        bridge,
         &request,
         "anthropic-schema",
     )
@@ -76,7 +75,7 @@ pub(super) async fn scenario_anthropic_effort_none(cfg: &LiveConfig, bridge: Bri
         context: None,
     });
     let ctx = format!("{}/{} {tag}", cfg.vendor, bridge.name());
-    let events = if bridge == Bridge::Rig && cassette_mode() != CassetteMode::Replay {
+    let events = if cassette_mode() != CassetteMode::Replay {
         let (events, sent) = run_turn_rig_with_provider(
             cfg,
             &anthropic_url,
@@ -99,16 +98,8 @@ pub(super) async fn scenario_anthropic_effort_none(cfg: &LiveConfig, bridge: Bri
         );
         events
     } else {
-        // Genai keeps its own encoding; a replay has no request to observe.
-        run_turn(
-            cfg,
-            &anthropic_url,
-            LiveWire::Anthropic,
-            bridge,
-            &request,
-            tag,
-        )
-        .await
+        // A replay sends no request, so there is nothing to observe.
+        run_turn(cfg, &anthropic_url, LiveWire::Anthropic, &request, tag).await
     };
 
     assert!(
@@ -136,7 +127,7 @@ pub(super) async fn scenario_anthropic_tool_error(cfg: &LiveConfig, bridge: Brid
     };
     scenario_anthropic_tool_error_with_runner(cfg, bridge, |request, tag| {
         let url = &anthropic_url;
-        async move { run_turn(cfg, url, LiveWire::Anthropic, bridge, &request, tag).await }
+        async move { run_turn(cfg, url, LiveWire::Anthropic, &request, tag).await }
     })
     .await;
 }

@@ -60,7 +60,6 @@ use codex_login::default_client::create_client_without_request_logging;
 use codex_login::default_client::default_headers;
 use codex_login::load_auth_dot_json;
 use codex_model_provider::create_model_provider;
-use codex_model_provider_info::ChatBridge;
 use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
 use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
@@ -2927,12 +2926,6 @@ fn provider_reachability_plan(config: &Config) -> ReachabilityPlan {
     if let Some(endpoint) = plan.endpoints.first_mut() {
         if let Some(url) = config.model_provider.model_catalog_url.as_deref() {
             endpoint.route_probe_url = Some(url.to_owned());
-        }
-        if config.model_provider.wire_api == WireApi::Anthropic
-            && config.model_provider.experimental_bridge == Some(ChatBridge::Genai)
-            && let Some(base) = config.model_provider.base_url.as_deref()
-        {
-            endpoint.url = provider_url_for_path(base, "messages", query_params.as_ref());
         }
     }
     plan.http_client_factory = config.http_client_factory();

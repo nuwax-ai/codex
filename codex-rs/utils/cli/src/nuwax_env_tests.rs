@@ -737,7 +737,7 @@ fn bridge_selection_seeds_the_transport_override() {
             Some("k"),
         )
     };
-    for bridge in ["rig", "native", "genai"] {
+    for bridge in ["rig", "native"] {
         let seeds = nuwax_env_overrides(
             NuwaxEnvInput {
                 bridge: Some(bridge.into()),
@@ -799,7 +799,9 @@ fn native_bridge_requires_the_responses_wire() {
 
 #[test]
 fn invalid_or_orphaned_bridge_names_the_variable() {
-    for value in ["sidewinder", "   "] {
+    // `genai` named the legacy bridge until it was removed (2026-12-15); it is
+    // refused like any other unknown value.
+    for value in ["sidewinder", "genai", "   "] {
         let error = nuwax_env_overrides(
             NuwaxEnvInput {
                 bridge: Some(value.into()),

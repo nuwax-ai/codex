@@ -91,8 +91,7 @@ pub(crate) fn spawn_pump(
         let mut pending =
             PendingRigMessage::new(custom_tool_names, source).with_inline_think(inline, inline_key);
 
-        // rig streams have no start event; synthesize `Created` so the
-        // event sequence matches the genai bridge (A/B parity) and any
+        // rig streams have no start event; synthesize `Created` so any
         // consumer waiting for it sees one. Continuation attempts are part
         // of the SAME user-visible turn: exactly one Created per turn.
         if pause_depth == 0

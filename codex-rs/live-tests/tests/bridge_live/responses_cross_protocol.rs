@@ -1,7 +1,6 @@
 //! Resume actual Chat bridge outputs through the Responses request path.
 
 use codex_api::ResponseEvent;
-use codex_live_tests::Bridge;
 use codex_live_tests::LiveConfig;
 use codex_live_tests::LiveWire;
 use codex_live_tests::responses_url_or_skip;
@@ -101,7 +100,6 @@ pub(super) async fn scenario_responses_cross_protocol(cfg: &LiveConfig) {
         cfg,
         &responses_url,
         LiveWire::Responses,
-        Bridge::Rig,
         &request,
         "responses-xproto",
     )

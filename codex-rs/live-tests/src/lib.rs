@@ -1,4 +1,4 @@
-//! Shared support for the live integration tests of the chat bridges.
+//! Shared support for the live integration tests of the chat bridge.
 //!
 //! Everything here talks to REAL providers and is vendor-agnostic: configure
 //! one via `LIVE_VENDOR_*` (environment, or a gitignored `.env.local` /
@@ -8,8 +8,7 @@
 //!
 //! - `tests/bridge_live.rs` — bridge level: `ResponsesApiRequest` → bridge →
 //!   provider SSE → codex `ResponseEvent`s, with protocol invariants asserted
-//!   on real streams; defaults to the rig bridge, with genai variants opt-in
-//!   via `LIVE_INCLUDE_GENAI=1` (bridge shelved; A/B comparison).
+//!   on real streams, through the rig bridge.
 //! - `tests/exec_live.rs` — binary level: the compiled `codex-exec` driven
 //!   end to end with the unforgeable-marker technique, covering both
 //!   `wire_api` values: chat (always via a bridge) and responses (fork
@@ -86,7 +85,6 @@ pub use binary_turns::write_config_toml;
 pub use bridge_turns::Bridge;
 pub use bridge_turns::LiveWire;
 pub use bridge_turns::drain_stream;
-pub use bridge_turns::genai_bridge_enabled;
 pub use bridge_turns::run_responses_turn_rig;
 pub use bridge_turns::run_turn;
 pub use bridge_turns::run_turn_rig;

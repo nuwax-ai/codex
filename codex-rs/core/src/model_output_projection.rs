@@ -4,7 +4,6 @@ use codex_api::Provider;
 use codex_history::ModelOutputProvenance;
 use codex_history::ResponseItemEnvelope;
 use codex_login::CodexAuth;
-use codex_model_provider_info::ChatBridge;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::models::ResponseItem;
 
@@ -27,13 +26,7 @@ pub(crate) fn request_source(
     )?;
     Ok(ModelOutputProvenance {
         wire_protocol: info.wire_api.to_string(),
-        bridge: info.uses_model_bridge().then(|| {
-            match info.experimental_bridge {
-                Some(ChatBridge::Genai) => "genai",
-                Some(ChatBridge::Rig) | Some(ChatBridge::Native) | None => "rig",
-            }
-            .to_string()
-        }),
+        bridge: info.uses_model_bridge().then(|| "rig".to_string()),
         provider: info.provider_id.clone(),
         model: Some(model.to_string()),
         endpoint_identity: codex_api::model_endpoint_identity(provider),

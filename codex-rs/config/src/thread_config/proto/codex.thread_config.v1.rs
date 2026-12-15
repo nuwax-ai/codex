@@ -93,7 +93,7 @@ pub struct ModelProvider {
     pub credential_file: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(message, optional, tag = "23")]
     pub capabilities: ::core::option::Option<ModelProviderCapabilities>,
-    /// Fork: bridge selection ("genai" | "rig" | "native").
+    /// Fork: bridge selection ("rig" | "native").
     #[prost(string, optional, tag = "24")]
     pub experimental_bridge: ::core::option::Option<::prost::alloc::string::String>,
     /// Fork: provider output budget (wire max_tokens).

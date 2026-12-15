@@ -157,7 +157,6 @@ members = [
     "utils/template",
     "codex-client",
     "codex-api",
-    "codex-rust-genai-bridge",
     "codex-rust-rig-bridge",
     "live-tests",
     "state",
@@ -192,7 +191,6 @@ codex-agent-roles = { path = "agent-roles" }
 codex-ansi-escape = { path = "ansi-escape" }
 codex-api = { path = "codex-api" }
 codex-attachment-store = { path = "attachment-store" }
-codex-rust-genai-bridge = { path = "codex-rust-genai-bridge" }
 codex-rust-rig-bridge = { path = "codex-rust-rig-bridge" }
 codex-live-tests = { path = "live-tests" }
 codex-aws-auth = { path = "aws-auth" }
@@ -403,7 +401,6 @@ file-id = "0.2.3"
 flatbuffers = "25"
 flate2 = "1.1.8"
 futures = { version = "0.3", default-features = false }
-genai = "0.7.0"
 gethostname = "1.1.0"
 gix = { version = "0.89.0", default-features = false, features = ["sha1"] }
 gix-url = "0.40.0"

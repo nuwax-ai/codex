@@ -250,11 +250,11 @@ fn thinking_inline_is_gated_to_the_rig_chat_wire_only_when_true() {
         error.contains("NUWAX_THINKING_CONFIG") && error.contains("chat wire only"),
         "{error}"
     );
-    let mut genai = chat_provider();
-    genai.experimental_bridge = Some(ChatBridge::Genai);
+    let mut native = chat_provider();
+    native.experimental_bridge = Some(ChatBridge::Native);
     let error = config
-        .validate_against(&genai)
-        .expect_err("genai does not implement the split");
+        .validate_against(&native)
+        .expect_err("the native transport does not implement the split");
     assert!(
         error.contains("NUWAX_THINKING_CONFIG") && error.contains("rig bridge only"),
         "{error}"

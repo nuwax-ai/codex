@@ -11,7 +11,7 @@ use rig_core::completion::message::Reasoning;
 /// Marker prefix of the original (rig 0.42) reasoning envelope. Kept for
 /// decoding old rollouts; new envelopes use [`REPLAY_PREFIX_V2`]. Public
 /// because core's request-copy filter strips both envelopes before
-/// dispatching to the native or genai transports.
+/// dispatching to the native transport.
 pub const REPLAY_PREFIX: &str = "codex-rig-reasoning-v1:";
 
 /// Marker prefix of the rig 0.44 reasoning envelope: `Reasoning` gained a

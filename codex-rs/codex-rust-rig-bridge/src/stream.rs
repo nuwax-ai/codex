@@ -1,5 +1,5 @@
 //! Entry point: streams a Codex `ResponsesApiRequest` through rig and emits
-//! Codex `ResponseEvent`s — the same contract as `stream_via_genai`.
+//! Codex `ResponseEvent`s.
 
 use std::sync::Arc;
 use std::time::Duration;

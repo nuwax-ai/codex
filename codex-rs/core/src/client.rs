@@ -1069,10 +1069,7 @@ impl ModelClient {
                 }
             }
         }
-        if native_transport
-            || self.state.provider.info().experimental_bridge
-                == Some(codex_model_provider_info::ChatBridge::Genai)
-        {
+        if native_transport {
             input.retain(|item| {
                 let ResponseItem::Reasoning {
                     encrypted_content: Some(value),
@@ -1097,7 +1094,7 @@ impl ModelClient {
                         }
                     })
                     .collect();
-                !(native_transport && !legacy_text.is_empty() && value == &legacy_text)
+                legacy_text.is_empty() || value != &legacy_text
             });
         }
         let is_openai = self.state.provider.info().is_openai();
@@ -2044,7 +2041,7 @@ impl ResponsesHttpExecutor<'_> {
     /// (fork extension). The bridge speaks the provider's explicit wire:
     /// Responses (same-protocol passthrough on rig), Chat Completions, or
     /// Anthropic Messages; conversion internals live in the bridge crates.
-    #[cfg(any(feature = "rust-genai", feature = "rust-rig"))]
+    #[cfg(feature = "rust-rig")]
     #[allow(clippy::too_many_arguments)]
     #[instrument(
         name = "model_client.stream_model_bridge",
@@ -2970,11 +2967,11 @@ impl ModelClientSession {
             "request context budget"
         );
         let info = self.client.state.provider.info();
-        #[cfg(not(any(feature = "rust-genai", feature = "rust-rig")))]
+        #[cfg(not(feature = "rust-rig"))]
         if info.uses_model_bridge() {
             return Err(CodexErr::Fatal(
-                "The selected model provider requires a model bridge; enable `rust-rig` or \
-                 `rust-genai`, or select `experimental_bridge = \"native\"` for a Responses provider"
+                "The selected model provider requires a model bridge; enable `rust-rig`, or \
+                 select `experimental_bridge = \"native\"` for a Responses provider"
                     .into(),
             ));
         }
@@ -2990,7 +2987,7 @@ impl ModelClientSession {
                 // that needs account workspace routing (`requires_workspace_routing`,
                 // because discovery lives on this path), and
                 // `experimental_bridge = "native"` forces it explicitly.
-                #[cfg(any(feature = "rust-genai", feature = "rust-rig"))]
+                #[cfg(feature = "rust-rig")]
                 if info.uses_model_bridge() {
                     return Box::pin(
                         ResponsesHttpExecutor::new(&self.client).stream_model_bridge(
@@ -3049,7 +3046,7 @@ impl ModelClientSession {
                     )
                     .await
             }
-            #[cfg(any(feature = "rust-genai", feature = "rust-rig"))]
+            #[cfg(feature = "rust-rig")]
             WireApi::Chat | WireApi::Anthropic => {
                 Box::pin(
                     ResponsesHttpExecutor::new(&self.client).stream_model_bridge(
@@ -3068,10 +3065,10 @@ impl ModelClientSession {
                 )
                 .await
             }
-            #[cfg(not(any(feature = "rust-genai", feature = "rust-rig")))]
+            #[cfg(not(feature = "rust-rig"))]
             WireApi::Chat | WireApi::Anthropic => Err(CodexErr::Fatal(
-                "Chat-family APIs (`wire_api = \"chat\" | \"anthropic\"`) require a \
-                 bridge feature: enable `rust-genai` or `rust-rig`"
+                "Chat-family APIs (`wire_api = \"chat\" | \"anthropic\"`) require the \
+                 `rust-rig` bridge feature"
                     .into(),
             )),
         }
@@ -3807,13 +3804,12 @@ fn is_rig_reasoning_envelope(value: &str) -> bool {
 
 /// Sends the model request through the bridge the provider selected via
 /// `experimental_bridge` (fork extension). Unset defaults to the rig bridge;
-/// `"genai"` opts back into the original bridge; the concrete implementations
-/// are isolated behind the `ModelBridge` trait in codex-api, so this dispatch
-/// knows no bridge-specific types. The wire protocol comes from the
-/// provider's EXPLICIT `wire_api` — URL guessing must never override it, and
-/// `wire_api = "responses"` reaches the rig bridge as a same-protocol
-/// passthrough instead of a silent Chat conversion.
-#[cfg(any(feature = "rust-genai", feature = "rust-rig"))]
+/// the concrete implementation is isolated behind the `ModelBridge` trait in
+/// codex-api, so this dispatch knows no bridge-specific types. The wire
+/// protocol comes from the provider's EXPLICIT `wire_api` — URL guessing must
+/// never override it, and `wire_api = "responses"` reaches the rig bridge as
+/// a same-protocol passthrough instead of a silent Chat conversion.
+#[cfg(feature = "rust-rig")]
 async fn dispatch_model_bridge(
     request: &codex_api::ResponsesApiRequest,
     client_setup: &CurrentClientSetup,
@@ -3833,35 +3829,13 @@ async fn dispatch_model_bridge(
     };
 
     let bridge_impl: &dyn codex_api::ModelBridge = match bridge.unwrap_or_default() {
-        #[cfg(feature = "rust-genai")]
-        ChatBridge::Genai => &codex_rust_genai_bridge::GenaiChatBridge,
-        #[cfg(feature = "rust-rig")]
         ChatBridge::Rig => &codex_rust_rig_bridge::RigModelBridge,
         // `native` only applies to the Responses wire; a chat-wire provider
-        // has no native transport to fall back to. Match arms that are
-        // compiled out collapse into one of the above when a single bridge
-        // feature is enabled.
-        #[cfg(not(feature = "rust-genai"))]
-        ChatBridge::Genai => {
-            return Err(codex_api::ApiError::InvalidRequest {
-                message: "experimental_bridge = \"genai\" requires the rust-genai feature; \
-                          remove the key to use the default rig bridge"
-                    .into(),
-            });
-        }
-        #[cfg(not(feature = "rust-rig"))]
-        ChatBridge::Rig => {
-            return Err(codex_api::ApiError::InvalidRequest {
-                message: "the default rig bridge requires the rust-rig feature; set \
-                          experimental_bridge = \"genai\" on the provider"
-                    .into(),
-            });
-        }
-        #[allow(unreachable_patterns)]
+        // has no native transport to fall back to.
         ChatBridge::Native => {
             return Err(codex_api::ApiError::InvalidRequest {
                 message: "experimental_bridge = \"native\" requires wire_api = \"responses\"; \
-                          chat-wire providers must use the genai or rig bridge"
+                          chat-wire providers must use the rig bridge"
                     .into(),
             });
         }

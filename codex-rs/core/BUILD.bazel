@@ -3,12 +3,11 @@ load("//:defs.bzl", "codex_rust_crate")
 codex_rust_crate(
     name = "core",
     compile_data = glob(["assets/**"]),
-    # Match the bridges enabled by the CLI, exec, and app-server Cargo edges.
-    # //:enable_model_bridges=false compiles them out for the bridge gate's
+    # Match the bridge enabled by the CLI, exec, and app-server Cargo edges.
+    # //:enable_model_bridges=false compiles it out for the bridge gate's
     # negative control (third-party requests must fail before any network).
     crate_features = select({
         "//:model_bridges_enabled": [
-            "rust-genai",
             "rust-rig",
         ],
         "//conditions:default": [],

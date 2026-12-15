@@ -195,7 +195,6 @@ fn model_provider_from_proto(
             .experimental_bridge
             .as_deref()
             .map(|bridge| match bridge {
-                "genai" => Ok(codex_model_provider_info::ChatBridge::Genai),
                 "rig" => Ok(codex_model_provider_info::ChatBridge::Rig),
                 "native" => Ok(codex_model_provider_info::ChatBridge::Native),
                 other => Err(parse_error(format!(

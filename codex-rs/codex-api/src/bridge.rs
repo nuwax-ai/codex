@@ -1,9 +1,9 @@
 //! The contract every model bridge implements.
 //!
-//! Codex core speaks only this trait; concrete bridges (rig, genai) live in
-//! their own crates and register implementations behind cargo features.
-//! Keeping the trait here — in `codex-api`, the crate every bridge already
-//! depends on — avoids any dependency of the bridges on `codex-core` and any
+//! Codex core speaks only this trait; the concrete bridge (rig) lives in its
+//! own crate and registers its implementation behind a cargo feature.
+//! Keeping the trait here — in `codex-api`, the crate the bridge already
+//! depends on — avoids any dependency of the bridge on `codex-core` and any
 //! dependency of this crate on a concrete bridge.
 //!
 //! The protocol argument is derived from the provider's explicit `wire_api`
@@ -66,10 +66,10 @@ pub struct ModelBridgeOptions {
     pub effort_tiers: Option<Vec<String>>,
     /// Application network policy, when the deployment published one.
     ///
-    /// Bridges build their own HTTP transports (rig and genai embed their own
-    /// reqwest majors), so a managed destination deny rule enforced by the
+    /// Bridges build their own HTTP transports (rig embeds its own reqwest
+    /// major), so a managed destination deny rule enforced by the
     /// native client's `HttpClientFactory` never reached them: the same request
-    /// that Responses refused went out through a bridged wire. Bridges call
+    /// that Responses refused went out through a bridged wire. The bridge calls
     /// `NetworkPolicy::acquire` for the resolved endpoint before sending.
     pub network_policy: Option<codex_http_client::NetworkPolicy>,
 }
@@ -79,7 +79,7 @@ pub struct ModelBridgeOptions {
 /// turn loop expects (item-added before deltas, reasoning before message,
 /// exactly one terminal `Completed`, HTTP statuses on start errors).
 pub trait ModelBridge: std::fmt::Debug + Send + Sync {
-    /// Stable identifier for logs and error messages ("genai", "rig").
+    /// Stable identifier for logs and error messages ("rig").
     fn name(&self) -> &'static str;
 
     /// Starts one streaming turn. Boxed future keeps the trait

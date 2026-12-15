@@ -164,13 +164,10 @@ impl<'de> Deserialize<'de> for WireApi {
 /// Model bridge implementation backing this provider (fork extension).
 /// `Rig` is the default for third-party providers and supports the explicitly
 /// selected Responses, Chat Completions, or Anthropic wire. `Native` selects
-/// the upstream Responses transport. The legacy `Genai` bridge only supports
-/// Chat Completions and Anthropic.
+/// the upstream Responses transport.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ChatBridge {
-    /// The `codex-rust-genai-bridge` crate.
-    Genai,
     /// The `codex-rust-rig-bridge` crate (fork default).
     #[default]
     Rig,
@@ -183,7 +180,6 @@ pub enum ChatBridge {
 impl fmt::Display for ChatBridge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = match self {
-            Self::Genai => "genai",
             Self::Rig => "rig",
             Self::Native => "native",
         };
@@ -198,12 +194,11 @@ impl<'de> Deserialize<'de> for ChatBridge {
     {
         let value = String::deserialize(deserializer)?;
         match value.as_str() {
-            "genai" => Ok(Self::Genai),
             "rig" => Ok(Self::Rig),
             "native" => Ok(Self::Native),
             _ => Err(serde::de::Error::unknown_variant(
                 &value,
-                &["genai", "rig", "native"],
+                &["rig", "native"],
             )),
         }
     }
@@ -272,8 +267,7 @@ pub struct ModelProviderInfo {
     pub wire_api: WireApi,
     /// Which model bridge serves this provider (fork extension). Unset uses
     /// Rig for third-party providers and the native transport for first-party
-    /// providers. `native` requires the Responses wire; the legacy `genai`
-    /// bridge only supports Chat Completions and Anthropic.
+    /// providers. `native` requires the Responses wire.
     #[serde(default)]
     pub experimental_bridge: Option<ChatBridge>,
     /// Fork (nuwax-codex): the `model_providers.<id>` config key this entry
@@ -1272,7 +1266,7 @@ other non-default provider fields are not supported"
             WireApi::Chat | WireApi::Anthropic => true,
             WireApi::Responses => match self.experimental_bridge {
                 Some(ChatBridge::Native) => false,
-                Some(ChatBridge::Rig | ChatBridge::Genai) => true,
+                Some(ChatBridge::Rig) => true,
                 None => !(self.is_first_party() || self.requires_workspace_routing()),
             },
         }

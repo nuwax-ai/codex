@@ -1,11 +1,8 @@
-//! Bridge-level live matrix: scenarios run through the rig bridge (the fork
-//! default) against EVERY configured vendor (`LIVE_VENDORS`, default mimo),
-//! asserting codex's protocol invariants on real model streams. Tests are
-//! generated per vendor × bridge so nextest reports each combination
-//! separately; vendors without an Anthropic gateway skip that scenario.
-//!
-//! The genai bridge is shelved: its variants only run when
-//! `LIVE_INCLUDE_GENAI=1` is set (re-validation / A/B comparison runs).
+//! Bridge-level live matrix: scenarios run through the rig bridge against
+//! EVERY configured vendor (`LIVE_VENDORS`, default mimo), asserting codex's
+//! protocol invariants on real model streams. Tests are generated per vendor
+//! so nextest reports each combination separately; vendors without an
+//! Anthropic gateway skip that scenario.
 //!
 //! Adding a vendor: add it to the `matrix!` list below + set its
 //! `LIVE_<NAME>_*` variables in `.env.local` — nothing else.
@@ -44,7 +41,7 @@ use responses_cross_protocol::scenario_responses_cross_protocol;
 use std::sync::Arc;
 
 // ================================================================
-// Scenario bodies (shared by every vendor × bridge combination)
+// Scenario bodies (shared by every vendor)
 // ================================================================
 
 async fn scenario_chat(cfg: &LiveConfig, bridge: Bridge) {
@@ -53,7 +50,7 @@ async fn scenario_chat(cfg: &LiveConfig, bridge: Bridge) {
         "You are a helpful assistant. Answer in Chinese.",
         "用一句话解释什么是斐波那契数列。",
     );
-    let events = run_turn(cfg, &cfg.base_url, LiveWire::Chat, bridge, &request, "chat").await;
+    let events = run_turn(cfg, &cfg.base_url, LiveWire::Chat, &request, "chat").await;
 
     assert!(
         codex_live_tests::text_len(&events) > 0,
@@ -90,7 +87,6 @@ async fn scenario_responses(cfg: &LiveConfig) {
         cfg,
         &responses_url,
         LiveWire::Responses,
-        Bridge::Rig,
         &request,
         "responses",
     )
@@ -129,7 +125,6 @@ async fn scenario_responses_tool_round_trip(cfg: &LiveConfig) {
         cfg,
         &responses_url,
         LiveWire::Responses,
-        Bridge::Rig,
         &request,
         "responses-tool-t1",
     )
@@ -167,7 +162,6 @@ async fn scenario_responses_tool_round_trip(cfg: &LiveConfig) {
         cfg,
         &responses_url,
         LiveWire::Responses,
-        Bridge::Rig,
         &request,
         "responses-tool-t2",
     )
@@ -190,15 +184,7 @@ async fn scenario_effort_low(cfg: &LiveConfig, bridge: Bridge) {
         summary: None,
         context: None,
     });
-    let events = run_turn(
-        cfg,
-        &cfg.base_url,
-        LiveWire::Chat,
-        bridge,
-        &request,
-        "effort",
-    )
-    .await;
+    let events = run_turn(cfg, &cfg.base_url, LiveWire::Chat, &request, "effort").await;
     assert!(
         codex_live_tests::text_len(&events) > 0,
         "expected an answer to the question"
@@ -219,15 +205,7 @@ async fn scenario_tool_round_trip(cfg: &LiveConfig, bridge: Bridge) {
     request.tools = Some(weather_tools());
     request.parallel_tool_calls = false;
 
-    let turn1 = run_turn(
-        cfg,
-        &cfg.base_url,
-        LiveWire::Chat,
-        bridge,
-        &request,
-        "tool-t1",
-    )
-    .await;
+    let turn1 = run_turn(cfg, &cfg.base_url, LiveWire::Chat, &request, "tool-t1").await;
     codex_live_tests::assert_completed_with_usage(&turn1, &ctx);
     codex_live_tests::assert_reasoning_before_message(&turn1, &ctx);
     codex_live_tests::assert_tool_deltas_reassemble(&turn1, &ctx);
@@ -271,15 +249,7 @@ async fn scenario_tool_round_trip(cfg: &LiveConfig, bridge: Bridge) {
     });
     request.input = input;
 
-    let turn2 = run_turn(
-        cfg,
-        &cfg.base_url,
-        LiveWire::Chat,
-        bridge,
-        &request,
-        "tool-t2",
-    )
-    .await;
+    let turn2 = run_turn(cfg, &cfg.base_url, LiveWire::Chat, &request, "tool-t2").await;
     assert!(
         codex_live_tests::text_len(&turn2) > 0,
         "{ctx}: expected the model to answer with text after the tool result"
@@ -304,7 +274,6 @@ async fn scenario_anthropic(cfg: &LiveConfig, bridge: Bridge) {
         cfg,
         &anthropic_url,
         LiveWire::Anthropic,
-        bridge,
         &request,
         "anthropic",
     )
@@ -350,15 +319,7 @@ async fn scenario_chat_output_schema(cfg: &LiveConfig, bridge: Bridge) {
             }),
         }),
     });
-    let events = run_turn(
-        cfg,
-        &cfg.base_url,
-        LiveWire::Chat,
-        bridge,
-        &request,
-        "chat-schema",
-    )
-    .await;
+    let events = run_turn(cfg, &cfg.base_url, LiveWire::Chat, &request, "chat-schema").await;
 
     let ctx = format!("{}/{} chat-schema", cfg.vendor, bridge.name());
     assert!(
@@ -404,7 +365,6 @@ async fn scenario_anthropic_effort(cfg: &LiveConfig, bridge: Bridge) {
         cfg,
         &anthropic_url,
         LiveWire::Anthropic,
-        bridge,
         &request,
         "anthropic-effort",
     )
@@ -424,8 +384,7 @@ async fn scenario_anthropic_effort(cfg: &LiveConfig, bridge: Bridge) {
 
 /// Error path: an invalid key must surface as an HTTP 401 transport error
 /// — the rig bridge preserves the status so codex-core's re-login loop can
-/// trigger. The genai bridge historically flattens errors to a network
-/// string, so only the string content is asserted there.
+/// trigger.
 async fn scenario_auth_rejected(cfg: &LiveConfig, bridge: Bridge) {
     // Auth testing is inherently live: it sends an invalid key to a real
     // endpoint to verify the 401 mapping. No fixture can represent this.
@@ -439,7 +398,7 @@ async fn scenario_auth_rejected(cfg: &LiveConfig, bridge: Bridge) {
     }
     use codex_live_tests::turn_start_error;
     let request = base_request(cfg, "You are a helpful assistant.", "hi");
-    let error = turn_start_error(cfg, &cfg.base_url, bridge, &request)
+    let error = turn_start_error(cfg, &cfg.base_url, &request)
         .await
         .unwrap_or_else(|| {
             panic!(
@@ -459,15 +418,13 @@ async fn scenario_auth_rejected(cfg: &LiveConfig, bridge: Bridge) {
         cfg.vendor,
         bridge.name()
     );
-    if bridge == Bridge::Rig {
-        // Strict for rig: the status code survives mapping (Http{401}).
-        assert!(
-            error.to_lowercase().contains("http"),
-            "{}/{} auth: rig errors should surface as HTTP transport errors, got: {error}",
-            cfg.vendor,
-            bridge.name()
-        );
-    }
+    // The status code survives mapping (Http{401}).
+    assert!(
+        error.to_lowercase().contains("http"),
+        "{}/{} auth: rig errors should surface as HTTP transport errors, got: {error}",
+        cfg.vendor,
+        bridge.name()
+    );
 }
 
 /// Anthropic wire with a tool round trip — the classic breakage point is
@@ -489,7 +446,6 @@ async fn scenario_anthropic_tool_round_trip(cfg: &LiveConfig, bridge: Bridge) {
         cfg,
         &anthropic_url,
         LiveWire::Anthropic,
-        bridge,
         &request,
         "anthropic-tool-t1",
     )
@@ -525,7 +481,6 @@ async fn scenario_anthropic_tool_round_trip(cfg: &LiveConfig, bridge: Bridge) {
         cfg,
         &anthropic_url,
         LiveWire::Anthropic,
-        bridge,
         &request,
         "anthropic-tool-t2",
     )
@@ -554,7 +509,6 @@ async fn scenario_parallel_tools(cfg: &LiveConfig, bridge: Bridge) {
         cfg,
         &cfg.base_url,
         LiveWire::Chat,
-        bridge,
         &request,
         "parallel-tools",
     )
@@ -577,25 +531,13 @@ async fn scenario_parallel_tools(cfg: &LiveConfig, bridge: Bridge) {
 // Matrix generation
 // ================================================================
 
-/// Generates one test per (vendor, scenario) for each bridge. The genai
-/// variants are gated behind `LIVE_INCLUDE_GENAI=1` (bridge shelved; rig is
-/// the fork default). Vendors listed here skip at runtime when unconfigured
-/// — keep this list in sync with `LIVE_VENDORS` in `.env.local`.
+/// Generates one test per (vendor, scenario) through the rig bridge. Vendors
+/// listed here skip at runtime when unconfigured — keep this list in sync
+/// with `LIVE_VENDORS` in `.env.local`.
 macro_rules! bridge_matrix {
     ($suffix:ident, $scenario:ident, [$($vendor:literal),*]) => {
         paste::paste! {
             $(
-                #[tokio::test]
-                async fn [<$vendor _genai_ $suffix>]() {
-                    if !codex_live_tests::genai_bridge_enabled() {
-                        println!("genai bridge shelved (rig is the fork default) — set LIVE_INCLUDE_GENAI=1 to include");
-                        return;
-                    }
-                    match codex_live_tests::vendor($vendor) {
-                        Some(cfg) => $scenario(&cfg, Bridge::Genai).await,
-                        None => println!("vendor `{}` not configured — skipping", $vendor),
-                    }
-                }
                 #[tokio::test]
                 async fn [<$vendor _rig_ $suffix>]() {
                     match codex_live_tests::vendor($vendor) {
@@ -610,7 +552,8 @@ macro_rules! bridge_matrix {
 
 bridge_matrix!(chat, scenario_chat, ["mimo", "glm", "step"]);
 
-/// Responses-wire scenarios are rig-only (genai does not speak the wire).
+/// Responses-wire scenarios (same-protocol passthrough); generated test names
+/// keep the `_rig_` infix the bridge matrix uses.
 macro_rules! responses_matrix {
     ($suffix:ident, $scenario:ident, [$($vendor:literal),*]) => {
         paste::paste! {
@@ -685,102 +628,6 @@ bridge_matrix!(
     scenario_auth_rejected,
     ["mimo", "glm", "step"]
 );
-
-/// Scenario families where the MODEL legitimately varies per call whether
-/// it emits thinking or a text preamble before/around tool calls. Two live
-/// recordings (one per bridge) of these can differ in collapsed kind
-/// sequences while the bridges remain structurally equivalent — structural
-/// parity for them is enforced by the scenario invariants themselves
-/// (ordering, delta reassembly, end_turn, usage).
-///
-/// The strict scenarios (chat, effort, anthropic, auth) stay fully diffed —
-/// the two real bridge bugs this diff caught (missing `Created` event,
-/// OpenAI-only params flattened onto the Anthropic wire) surfaced there.
-const MODEL_NONDETERMINISTIC_TAG_FAMILIES: &[&str] = &[
-    "tool-t1",
-    "tool-t2",
-    "parallel-tools",
-    "anthropic-tool-t1",
-    "anthropic-tool-t2",
-];
-
-fn is_model_nondeterministic(tag: &str) -> bool {
-    MODEL_NONDETERMINISTIC_TAG_FAMILIES.contains(&tag)
-}
-
-/// A/B diff (offline): when cassette fixtures exist for both bridges of the
-/// same vendor+tag, their event-kind sequences must match — an automatic
-/// structural equivalence check between the genai and rig bridges. Inactive
-/// while genai is shelved (no `LIVE_INCLUDE_GENAI=1`): rig is allowed to
-/// evolve past genai's shape.
-#[test]
-fn ab_diff_fixtures() {
-    if !codex_live_tests::genai_bridge_enabled() {
-        println!("genai shelved — A/B bridge diff inactive (set LIVE_INCLUDE_GENAI=1 to enable)");
-        return;
-    }
-    let vendors = codex_live_tests::vendors();
-    if vendors.is_empty() {
-        println!("no vendors configured — skipping");
-        return;
-    }
-    let mut checked = 0;
-    for cfg in &vendors {
-        let Ok(entries) = std::fs::read_dir(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures")
-                .join(&cfg.vendor),
-        ) else {
-            continue;
-        };
-        let mut tags: Vec<String> = entries
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().into_string().ok()?;
-                name.strip_prefix("genai-")?
-                    .strip_suffix(".json")
-                    .map(str::to_string)
-            })
-            .collect();
-        tags.sort();
-        for tag in tags {
-            let (Some(g), Some(r)) = (
-                codex_live_tests::load_fixture(&cfg.vendor, "genai", &tag),
-                codex_live_tests::load_fixture(&cfg.vendor, "rig", &tag),
-            ) else {
-                continue;
-            };
-            // Compare COLLAPSED kind sequences: consecutive duplicate kinds
-            // (delta granularity) are provider-stream internals, not a
-            // semantic difference between the bridges.
-            fn collapse(kinds: Vec<&str>) -> Vec<&str> {
-                let mut out: Vec<&str> = Vec::new();
-                for kind in kinds {
-                    if out.last() != Some(&kind) {
-                        out.push(kind);
-                    }
-                }
-                out
-            }
-            let gk = collapse(g.events.iter().map(codex_live_tests::event_kind).collect());
-            let rk = collapse(r.events.iter().map(codex_live_tests::event_kind).collect());
-            if gk != rk && is_model_nondeterministic(&tag) {
-                println!(
-                    "[ab-diff] {}/{}: model-nondeterministic family, structural                      invariants enforced by the scenario itself — skipping kind diff",
-                    cfg.vendor, tag
-                );
-                continue;
-            }
-            assert_eq!(
-                gk, rk,
-                "{}/{}: collapsed event-kind sequences differ between genai and rig fixtures",
-                cfg.vendor, tag
-            );
-            checked += 1;
-        }
-    }
-    println!("[summary] ab_diff checked {checked} fixture pair(s)");
-}
 
 // ================================================================
 // Helpers

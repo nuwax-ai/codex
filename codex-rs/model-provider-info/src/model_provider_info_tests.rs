@@ -1571,12 +1571,12 @@ fn thinking_effort_style_is_parsed_and_gated_to_the_anthropic_rig_wire() {
         .expect_err("the chat wire does not read the style");
     assert!(error.contains("anthropic wire only"), "{error}");
 
-    // So is the genai bridge on the anthropic wire.
+    // So is a non-rig bridge on the anthropic wire.
     info.wire_api = WireApi::Anthropic;
-    info.experimental_bridge = Some(ChatBridge::Genai);
+    info.experimental_bridge = Some(ChatBridge::Native);
     let error = info
         .validate()
-        .expect_err("genai does not implement the style");
+        .expect_err("the native transport does not implement the style");
     assert!(error.contains("rig bridge only"), "{error}");
 }
 
@@ -1625,10 +1625,10 @@ fn thinking_off_requires_the_chat_wire_and_the_rig_bridge() {
     info.validate()
         .expect("chat with the default (rig) bridge applies the map");
 
-    info.experimental_bridge = Some(ChatBridge::Genai);
+    info.experimental_bridge = Some(ChatBridge::Native);
     let error = info
         .validate()
-        .expect_err("the genai bridge does not read thinking_off");
+        .expect_err("the native transport does not read thinking_off");
     assert!(
         error.contains("rig"),
         "the refusal must name the bridge requirement: {error}"
@@ -1742,8 +1742,8 @@ fn thinking_inline_is_gated_to_the_rig_chat_wire() {
     );
 
     info.wire_api = WireApi::Chat;
-    info.experimental_bridge = Some(ChatBridge::Genai);
-    let error = info.validate().expect_err("genai bridge");
+    info.experimental_bridge = Some(ChatBridge::Native);
+    let error = info.validate().expect_err("native transport");
     assert!(
         error.contains("thinking_inline is implemented by the rig bridge only"),
         "{error}"

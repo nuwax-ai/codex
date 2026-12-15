@@ -4,10 +4,9 @@
 //! - `wire_api = "chat"` / `"anthropic"` → Chat-Completions / Anthropic-Messages
 //!   conversion (`convert_request.rs` & co).
 //!
-//! Sibling of `codex-rust-genai-bridge` with an identical public surface; the
-//! active bridge is selected per provider via `experimental_bridge` in config.
-//! See `my-docs/rig-bridge-implementation-plan.md` and
-//! `my-docs/rig-responses-phase1/` for the designs.
+//! Serves every provider that does not select `experimental_bridge = "native"`;
+//! the fork's only model bridge. See `my-docs/rig-bridge-implementation-plan.md`
+//! and `my-docs/rig-responses-phase1/` for the designs.
 
 mod bridge_impl;
 mod client;

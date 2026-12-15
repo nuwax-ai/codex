@@ -161,8 +161,9 @@ pub struct ModelOutputProvenance {
     /// Wire protocol of the producing request: `responses`, `chat`, or
     /// `anthropic` (the `wire_api` vocabulary).
     pub wire_protocol: String,
-    /// Bridge that produced the output (`rig`, `genai`); absent for the
-    /// native transport.
+    /// Bridge that produced the output (`rig`; rollouts written before the
+    /// legacy genai bridge was removed may say `genai`); absent for the native
+    /// transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge: Option<String>,
     /// Configured provider name, when recorded.

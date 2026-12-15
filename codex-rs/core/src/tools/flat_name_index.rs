@@ -7,7 +7,7 @@
 //!
 //! Background: codex models every tool (including MCP) as a Responses-API
 //! `namespace` tool. When a provider uses `wire_api = "chat"`,
-//! `codex-rust-genai-bridge` flattens each namespaced tool
+//! the model bridge flattens each namespaced tool
 //! (`ToolName::namespaced("mcp__memory", "create_entities")`) into a single
 //! function name (`mcp__memory__create_entities`) because Chat Completions has
 //! no namespace concept. The model then calls back with that flat string and

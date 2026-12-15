@@ -327,7 +327,7 @@ fn environment_bridge_selection_is_legal_but_foreign_layers_cannot_override_it()
         ],
         vec![
             env_seed_layer(&bridged),
-            session_layer("[model_providers.nuwax_env]\nexperimental_bridge = \"genai\""),
+            session_layer("[model_providers.nuwax_env]\nexperimental_bridge = \"rig\""),
         ],
         vec![
             user_layer("[model_providers.nuwax_env]\nexperimental_bridge = \"native\""),
@@ -338,7 +338,7 @@ fn environment_bridge_selection_is_legal_but_foreign_layers_cannot_override_it()
             .expect_err("a whitelisted key name still needs seed provenance");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("experimental_bridge"));
-        for value in ["native", "rig", "genai"] {
+        for value in ["native", "rig"] {
             assert!(
                 !error.to_string().contains(value),
                 "only field names belong in diagnostics: {error}"

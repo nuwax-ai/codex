@@ -157,6 +157,8 @@ fn every_source_boundary_and_legacy_unknown_drops_only_opaque_payloads() {
         let mut target = source();
         match dimension {
             "wire" => target.wire_protocol = "anthropic".into(),
+            // Rollouts written while the legacy genai bridge existed still
+            // carry `bridge: "genai"`; it must differ from today's rig output.
             "bridge" => target.bridge = Some("genai".into()),
             "provider" => target.provider = Some("other-config-key".into()),
             "model" => target.model = Some("other-model".into()),

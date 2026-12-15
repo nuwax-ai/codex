@@ -3,9 +3,6 @@
 //! unforgeable-marker technique (see `codex_live_tests::run_marker_turn`).
 //! Tests are generated per vendor so nextest reports each vendor separately.
 //!
-//! The genai bridge is shelved: its scenarios (`chat-genai`,
-//! `anthropic-genai`) only run when `LIVE_INCLUDE_GENAI=1` is set.
-//!
 //! Build the binary once before running:
 //!
 //! ```text
@@ -52,25 +49,6 @@ macro_rules! exec_matrix {
     };
 }
 
-async fn chat_genai_scenario(cfg: &codex_live_tests::LiveConfig) -> anyhow::Result<()> {
-    if !codex_live_tests::genai_bridge_enabled() {
-        println!(
-            "genai bridge shelved (rig is the fork default) — set LIVE_INCLUDE_GENAI=1 to include"
-        );
-        return Ok(());
-    }
-    run_marker_turn(
-        "chat-genai",
-        cfg,
-        &cfg.base_url,
-        "chat",
-        Some("genai"),
-        "",
-        Some("via genai"),
-    )
-    .await
-}
-
 /// Fork default for third-party Responses providers: `wire_api = "responses"`
 /// with no `experimental_bridge` routes through the rig bridge, which now
 /// speaks the SAME Responses wire (same-protocol passthrough). The endpoint
@@ -112,28 +90,6 @@ async fn responses_native_scenario(cfg: &codex_live_tests::LiveConfig) -> anyhow
         Some("native"),
         "web_search = \"disabled\"\n",
         Some("event.kind=response.completed"),
-    )
-    .await
-}
-
-async fn anthropic_genai_scenario(cfg: &codex_live_tests::LiveConfig) -> anyhow::Result<()> {
-    if !codex_live_tests::genai_bridge_enabled() {
-        println!(
-            "genai bridge shelved (rig is the fork default) — set LIVE_INCLUDE_GENAI=1 to include"
-        );
-        return Ok(());
-    }
-    let Some(anthropic_url) = codex_live_tests::anthropic_url_or_skip(cfg) else {
-        return Ok(());
-    };
-    run_marker_turn(
-        "anthropic-genai",
-        cfg,
-        &anthropic_url,
-        "anthropic",
-        Some("genai"),
-        "",
-        Some("via genai"),
     )
     .await
 }
@@ -300,12 +256,10 @@ async fn anthropic_rig_cap_exhausted_scenario(
     .await
 }
 
-exec_matrix!(chat_genai, ["mimo", "glm", "step"]);
 exec_matrix!(chat_rig, ["mimo", "glm", "step"]);
 exec_matrix!(chat_default, ["mimo", "glm", "step"]);
 exec_matrix!(responses_rig_default, ["mimo", "glm", "step"]);
 exec_matrix!(responses_native, ["mimo", "glm", "step"]);
-exec_matrix!(anthropic_genai, ["mimo", "glm", "step"]);
 exec_matrix!(anthropic_rig, ["mimo", "glm", "step"]);
 exec_matrix!(chat_rig_capped, ["mimo", "glm"]);
 exec_matrix!(anthropic_rig_capped, ["mimo", "glm"]);
