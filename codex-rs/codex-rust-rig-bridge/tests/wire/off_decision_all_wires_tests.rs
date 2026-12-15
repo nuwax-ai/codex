@@ -134,7 +134,7 @@ async fn positive_tiers_are_untouched_on_both_wires() {
                     }
                     _ => assert_eq!(
                         body,
-                        serde_json::to_value(&request(UNKNOWN, Some(effort.clone())))
+                        serde_json::to_value(request(UNKNOWN, Some(effort.clone())))
                             .expect("serialize request"),
                         "{can_disable:?}: the passthrough stays verbatim"
                     ),
@@ -233,7 +233,7 @@ async fn a_declared_capability_sends_the_standard_spelling() {
     assert!(error.is_none(), "{error:?}");
     assert_eq!(
         body,
-        serde_json::to_value(&off(UNKNOWN)).expect("serialize request"),
+        serde_json::to_value(off(UNKNOWN)).expect("serialize request"),
         "verbatim"
     );
     assert_eq!(body["reasoning"]["effort"], "none");

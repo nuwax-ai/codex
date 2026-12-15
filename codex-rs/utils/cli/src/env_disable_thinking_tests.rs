@@ -196,7 +196,9 @@ fn disable_thinking_conflicts_name_both_sources() {
 #[test]
 fn disable_thinking_reaches_every_entry_point() {
     let exe = std::env::current_exe().expect("test binary");
-    let cases: [(Option<&str>, Option<&str>, Option<&str>, bool); 7] = [
+    // (NUWAX switch, CODEX switch, thinking config JSON, whether it parses)
+    type Case<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>, bool);
+    let cases: [Case; 7] = [
         (Some("1"), None, None, true),
         (None, Some("true"), None, true),
         (Some("on"), Some("on"), None, true),
