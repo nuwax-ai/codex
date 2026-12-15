@@ -153,13 +153,14 @@ pub fn parse_thinking_config(raw: &str) -> Result<ThinkingConfig, String> {
             }
         }
     }
+    // `{}` in `thinking_off` is a deliberate "no off mechanism on this
+    // deployment": it clears a map a lower layer declared (the config merge
+    // replaces the whole map). Anything else empty-shaped was already refused
+    // by the parser. It clears the map and nothing else: the loop is a no-op
+    // for it, and every rule after this point still runs. (Fork fix,
+    // 2026-12-14: the empty map used to return early and skip them, so
+    // `{"force_off":true,"default_effort":"high","thinking_off":{}}` parsed.)
     if let Some(styles) = &config.thinking_off {
-        // `{}` is a deliberate "no off mechanism on this deployment": it clears
-        // a map a lower layer declared (the config merge replaces the whole
-        // map). Anything else empty-shaped was already refused by the parser.
-        if styles.is_empty() {
-            return Ok(config);
-        }
         for (model, mechanism) in styles {
             if model.trim().is_empty() || model != model.trim() {
                 return Err(bad(

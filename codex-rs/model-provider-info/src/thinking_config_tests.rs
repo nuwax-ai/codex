@@ -301,3 +301,49 @@ fn an_empty_thinking_off_map_is_a_deliberate_clear() {
     )
     .expect("an empty map is not a mechanism");
 }
+
+/// Fork fix (2026-12-14): `{}` in `thinking_off` clears the map and nothing
+/// else. It used to return early, so every rule after it was skipped and a
+/// contradictory object parsed where the ACP adapter refuses the same input.
+#[test]
+fn an_empty_thinking_off_map_no_longer_skips_the_cross_field_rules() {
+    for (raw, path, detail) in [
+        // force_off pins the intent; a positive default contradicts it.
+        (
+            r#"{"force_off":true,"default_effort":"high","thinking_off":{}}"#,
+            ".default_effort",
+            "pinned to off",
+        ),
+        // `false` contradicts every way of asking for off.
+        (
+            r#"{"reasoning_can_disable":false,"reasoning_effort_levels":["low"],"force_off":true,"thinking_off":{}}"#,
+            ".force_off",
+            "cannot be turned off",
+        ),
+        (
+            r#"{"reasoning_can_disable":false,"reasoning_effort_levels":["low"],"default_effort":"none","thinking_off":{}}"#,
+            ".default_effort",
+            "cannot be turned off",
+        ),
+        // A positive default must be an allowed tier.
+        (
+            r#"{"default_effort":"high","reasoning_effort_levels":["low"],"thinking_off":{}}"#,
+            ".default_effort",
+            "not in reasoning_effort_levels",
+        ),
+        // The style is validated too.
+        (
+            r#"{"thinking_off":{},"thinking_effort_style":"budget"}"#,
+            ".thinking_effort_style",
+            "expected `adaptive` or `output_config`",
+        ),
+    ] {
+        let error = parse_thinking_config(raw).expect_err("must fail fast");
+        assert!(
+            error.contains("NUWAX_THINKING_CONFIG")
+                && error.contains(path)
+                && error.contains(detail),
+            "{raw:?}: {error}"
+        );
+    }
+}
