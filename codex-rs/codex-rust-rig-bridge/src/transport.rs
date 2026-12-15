@@ -234,7 +234,15 @@ impl ChatFamilyRewrite<'_> {
                     crate::RigProtocol::Responses => None,
                 };
                 if let Some(target) = target {
-                    target.insert("strict".into(), (*value).into());
+                    // Fork (2026-12-15): an explicit false is the default on
+                    // both Chat and Anthropic, and some gateways render tool
+                    // definitions into the model-visible prompt. Write the
+                    // field only for strict mode; never expose a false.
+                    if *value {
+                        target.insert("strict".into(), true.into());
+                    } else {
+                        target.remove("strict");
+                    }
                 }
             }
         }

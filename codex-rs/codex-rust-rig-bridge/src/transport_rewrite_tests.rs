@@ -29,6 +29,50 @@ fn rewrite<'a>(
 }
 
 #[test]
+fn strict_false_is_omitted_on_chat_and_anthropic_but_true_is_kept() {
+    let strict = HashMap::from([("shell".to_string(), true), ("lookup".to_string(), false)]);
+    let errors = HashMap::new();
+
+    let mut chat = json!({
+        "model": "m",
+        "messages": [],
+        "tools": [
+            {"type": "function", "function": {"name": "shell", "description": "", "parameters": {}}},
+            {"type": "function", "function": {"name": "lookup", "description": "", "parameters": {}, "strict": false}},
+        ],
+    });
+    rewrite(RigProtocol::Chat, &strict, &errors, &[], None).apply(&mut chat);
+    assert_eq!(
+        chat["tools"][0]["function"]["strict"],
+        json!(true),
+        "strict:true still reaches the wire"
+    );
+    assert!(
+        chat["tools"][1]["function"].get("strict").is_none(),
+        "strict:false is removed from Chat tools: {chat}"
+    );
+
+    let mut anthropic = json!({
+        "model": "m",
+        "messages": [],
+        "tools": [
+            {"name": "shell", "input_schema": {}},
+            {"name": "lookup", "input_schema": {}, "strict": false},
+        ],
+    });
+    rewrite(RigProtocol::Anthropic, &strict, &errors, &[], None).apply(&mut anthropic);
+    assert_eq!(
+        anthropic["tools"][0]["strict"],
+        json!(true),
+        "strict:true still reaches the wire"
+    );
+    assert!(
+        anthropic["tools"][1].get("strict").is_none(),
+        "strict:false is removed from Anthropic tools: {anthropic}"
+    );
+}
+
+#[test]
 fn hosted_only_anthropic_restores_tool_choice_with_parallel_flag() {
     let server_tool = json!({
         "type": "web_search_20250305",

@@ -137,7 +137,10 @@ async fn output_schema_survives_first_tool_turn_on_both_protocols() {
                 // scoped to the converting wires below.
             }
             RigProtocol::Chat => {
-                assert_eq!(wire["body"]["tools"][0]["function"]["strict"], false);
+                assert!(
+                    wire["body"]["tools"][0]["function"].get("strict").is_none(),
+                    "Chat must not expose strict:false in a model-visible tool: {wire}"
+                );
                 assert_eq!(wire["body"]["store"], false);
                 assert_eq!(
                     wire["body"]["response_format"],
@@ -146,7 +149,10 @@ async fn output_schema_survives_first_tool_turn_on_both_protocols() {
             }
             RigProtocol::Anthropic => {
                 assert_eq!(wire["body"]["output_config"]["format"]["schema"], schema);
-                assert_eq!(wire["body"]["tools"][0]["strict"], false);
+                assert!(
+                    wire["body"]["tools"][0].get("strict").is_none(),
+                    "Anthropic must not expose strict:false in a model-visible tool: {wire}"
+                );
                 assert_eq!(
                     wire["body"]["tool_choice"]["disable_parallel_tool_use"],
                     true

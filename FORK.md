@@ -878,6 +878,15 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   残余风险：不思考的模型在回答里
   单独写出一个裸 `</think>`（非行内代码）会被当作证据，其后的一个请求可能整段显示为思考，该请求结束即撤销
   并作废该键；这种部署可声明 `thinking_inline = false`。
+- **工具定义里的 `strict:false` 不回填到 Chat/Anthropic（2026-12-15）**：Codex 的工具声明带
+  `strict: false`，桥的 `transport.rs` 原本按协议把它写回 `tools[]`；vLLM 会把工具定义原样渲染进
+  模型可见的 prompt（[vLLM #52741](https://github.com/vllm-project/vllm/issues/52741)、
+  [SGLang #29061](https://github.com/sgl-project/sglang/issues/29061)），m10092 的 Qwen4(vLLM) 因此
+  更频繁地把无标签推理写进 `content`。现在 Chat 的 `tools[].function` 与 Anthropic 的 `tools[]` 只在
+  `strict == true` 时写该字段，`false` 省略（已有则删除）；Responses 透传线保留原始字段（其 `strict`
+  省略的语义不同）。实测：harness 抓包重放带 false 8 次中 5 次正文混思考，去掉后 4 次全干净；同一
+  Qwen4 的 llama.cpp 部署（`ggml-org/Qwen4-35B-A3B-GGUF:Q8_0`）两者都正常，思考在 `reasoning_content`。
+  证据见 `my-docs/rig-chat-strict-false-plan-2026-12-15.md`。
 - **回退通知**：桥 → `ResponseEvent::ReasoningControl` → core 每轮**只发一次**
   （`TurnContext::reasoning_control_emitted`，重试与工具续步合并）→ `EventMsg::ReasoningControl`
   → app-server `reasoningControl` 通知（`threadId/turnId/requested/effective/reason`）。它是
@@ -2405,6 +2414,7 @@ NUWAX_PATH="$HOME/.nuwax-cargo/bin/codex" NUWAX_IMAGE_ENTRY_MAX_TOTAL_BYTES=5033
 | 显式 `:danger-full-access` 命令曾被同 profile ID 的 Ask preset 抢先匹配，跳过确认 | `tui/src/chatwidget/permissions_menu.rs`；`15283cc98` | 已修：profile-id 入口选 canonical full-access，显式 on-request 与两 reviewer 仍先确认；Ask 菜单既有语义保留，权限模块 49/49 |
 | Windows legacy 沙箱 workspace-write **不约束既有文件删除**（内核 WRITE_RESTRICTED 不覆盖 DELETE 权位，diag1-7 证据链见台账 §6.57；显式 deny-write 路径有 DENY ACE、删除受保护）。运行时降级有 WARNING 日志；完整删除约束需 elevated 后端 | `windows-sandbox-rs/src/unified_exec/backends/legacy.rs`、台账 §6.57 | 用户决策 B+警告（2026-10-22），上游继承问题不再扩fork补丁面 |
 | **Windows 沙箱：引擎从 SSH/服务/会话 0 启动时，沙箱内 PowerShell、whoami 等会初始化 USER32 的进程以 `0xC0000142`（STATUS_DLL_INIT_FAILED）退出，cmd.exe 正常**。根因（上游同样存在，`6b3d82daca` #14400 起）：私有桌面用 `CreateDesktopW` 建在引擎进程自己的窗口站（非交互会话是 `Service-0x0-<LUID>$`），`lpDesktop` 却写死 `Winsta0\<name>` | `windows-sandbox-rs/src/desktop.rs`（`open_private`、`prepare`） | **已修（2026-12-13，v0.18.88）**：`lpDesktop` 用调用进程实际所在的窗口站名拼（`GetProcessWindowStation` + `UOI_NAME`），读不到时退回 `WinSta0`。交互会话下拼出来就是 `WinSta0`，行为不变。验收与证据见 §8 第 6 条。**查询加固（2026-12-14，未发版）**：0.18.88 的查询固定 256 个 u16、任何失败都静默变成 `WinSta0`；现改为带阶段的 `Result`，仅当错误码为 `ERROR_INSUFFICIENT_BUFFER` 且所报长度合法时按所需字节扩容重读一次（上限 64 KiB，其他错误与异常长度不重试、不无界分配），校验末单元为唯一 NUL、非空、UTF-16，失败只记一条警告（`stage=… error=… provided=… needed=…` 与回退目标，写进沙箱日志 `<NUWAX_HOME>\.sandbox\sandbox.<日期>.log`；elevated 路径由 runner 记到其 `codex_home`）。单测 7 个新增场景（一次读取、扩容重读、各阶段失败与最多两次读取、非缓冲不足不重试、异常长度、非法返回值含 `W\0X`、错误文案、回退仅一条警告）；Windows 11 26300 原生 `cargo nextest -p codex-windows-sandbox --lib` 282/284，2 个失败与基线 `dac48eacf2` 同红同位置（elevated 用例在 SSH 下、legacy 删除用例为上游继承限制）。真机对照 0.18.88：Windows 11 26300.10251（SSH/会话 0 与交互桌面 WinSta0）、Windows 10 19045.6466（SSH/会话 0），候选 debug 构建 SHA-256 `ce1733d9…2b65`，unelevated + read-only 下 PowerShell/cmd/whoami 退出码 0、读成功、新建与覆盖被拒、日志无窗口站警告——与 0.18.88 结果一致。**未覆盖**：真实触发回退的场景（无法在真机上让 `GetProcessWindowStation`/`UOI_NAME` 失败），回退可见性只由注入失败的单元测试证明；elevated 后端在 SSH 下仍不可用，本次未动 |
+| **Chat/Anthropic 工具定义曾把 `strict:false` 回填进模型可见的 prompt**（2026-12-15，未发版）：Codex 工具声明带 `strict:false`，`request_tools.rs` 收进 `ToolMeta.strict`，`transport.rs` 对 Chat/Anthropic 原样写回；vLLM 会把工具定义渲染进 chat template，m10092 的 Qwen4 因此更频繁地把无标签推理直接写进 `content`，同模型通过 nuwaxcode（opencode/AI SDK，不写 `strict` 字段）不会 | `codex-rust-rig-bridge/src/transport.rs`（Chat/Anthropic 只在 `strict == true` 时写该字段，false 省略/删除；Responses 透传不动）；[vLLM #52741](https://github.com/vllm-project/vllm/issues/52741) 同类报告 | **已修（2026-12-15，未发版）**：tests/wire 断言 false 不再出现在 `tools[].function`/Anthropic tool 上、true 保留；真网关 m10092 重放 8 次带 false 的 harness 请求 5 次混思考，去掉后 4 次全干净；llama.cpp 部署同模型两种都干净；证据见 `my-docs/rig-chat-strict-false-plan-2026-12-15.md` |
 | Chat/Anthropic 输出预算可通过 provider.max_output_tokens 配置；Anthropic 未配置时仍默认 16384，Responses typed HTTP/WS、Rig passthrough 与预算已采用该字段 | `codex-rust-rig-bridge/src/stream.rs`、`client.rs` | 三协议已接线；验收见 `provider-request-controls-2026-10-03/tasks.md` |
 | 无 Anthropic prompt caching（`cache_control`） | 已实施（2026-10-26）：provider 级 `anthropic_prompt_caching` opt-in；rig 0.45 手动断点（末工具/system 尾/末消息，ephemeral 5m）+ 桥的 agent 断点（多轮时标记上一轮结束处，`CachePoint::Messages(倒数第二)`）；默认关、字节不变 | **GLM 实网已验证**：两轮会话 turn2 命中 11,008 cached tokens（修复 agent 断点前为 0）；其他网关按矩阵待验 |
 | 普通 TLS 客户端复用且请求头按轮注入；自定义 CA 仍专用构建 | `codex-rust-rig-bridge/src/client.rs`、`transport.rs` | 取消与连续工作流已有定向/实网证据；本次 main 合并后重新验收受影响部分 |
