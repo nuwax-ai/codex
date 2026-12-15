@@ -6,6 +6,21 @@ use codex_core::config::Config;
 use codex_exec_server::BoundOutput;
 use codex_protocol::protocol::SessionConfiguredEvent;
 
+/// Fork (2026-12-14): the one line `codex exec` prints when the user asked to
+/// turn thinking off and the request went out with no parameter — the
+/// deployment default decides. Without it the user believes thinking is off.
+pub(crate) const REASONING_OFF_FALLBACK_NOTICE: &str = "thinking off was requested for this turn, but this model declares no way to turn it off; the model's default applies. To send a parameter instead, declare model_providers.<id>.reasoning_can_disable = true or a thinking_off entry for the model";
+
+/// The diagnostic for a reasoning-control notice, when it reports that the
+/// off request was not encoded. An encoded off request is reported by the
+/// engine only as `Mechanism`/`EffortNone` and prints nothing.
+pub(crate) fn reasoning_control_notice(
+    notification: &codex_app_server_protocol::ReasoningControlNotification,
+) -> Option<String> {
+    (notification.effective == codex_protocol::protocol::ReasoningControlEffective::VendorDefault)
+        .then(|| REASONING_OFF_FALLBACK_NOTICE.to_owned())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexStatus {
     Running,

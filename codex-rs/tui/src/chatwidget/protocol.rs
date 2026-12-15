@@ -247,9 +247,13 @@ impl ChatWidget {
             ServerNotification::ModelVerification(notification) => {
                 self.on_app_server_model_verification(&notification.verifications)
             }
-            // Fork (2026-12-04): informational; the TUI shows nothing for it
-            // in this pass. Electron renders it as a non-assistant notice.
-            ServerNotification::ReasoningControl(_) => {}
+            // Fork (2026-12-14): the user asked to turn thinking off and the
+            // request went out with no parameter — the deployment default
+            // decides. One informational line, or they believe thinking is
+            // off when it is not. Electron renders it as a non-assistant notice.
+            ServerNotification::ReasoningControl(notification) => {
+                self.on_reasoning_control(notification);
+            }
             ServerNotification::ModelSafetyBufferingUpdated(notification) => {
                 self.on_model_safety_buffering_updated(notification, replay_kind)
             }

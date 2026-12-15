@@ -98,6 +98,7 @@ use codex_app_server_protocol::McpServerStatusDetail;
 use codex_app_server_protocol::ModelVerification as AppServerModelVerification;
 use codex_app_server_protocol::RateLimitReachedType;
 use codex_app_server_protocol::RateLimitSnapshot;
+use codex_app_server_protocol::ReasoningControlNotification as AppServerReasoningControl;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
 use codex_app_server_protocol::ReviewTarget;
 use codex_app_server_protocol::ServerNotification;
@@ -172,6 +173,11 @@ use tracing::warn;
 const DEFAULT_MODEL_DISPLAY_NAME: &str = "loading";
 const TRUSTED_ACCESS_FOR_CYBER_VERIFICATION_WARNING: &str = "Your conversations have multiple flags for possible cybersecurity risk. Responses may take longer because extra safety checks are on. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber";
 const MEMORIES_ENABLE_NOTICE: &str = "Memories will be enabled in the next session.";
+/// Fork (2026-12-14): the engine sent no thinking parameter although the
+/// user asked to turn thinking off — the deployment default decides.
+const REASONING_OFF_FALLBACK_NOTICE: &str = "Thinking off was requested for this turn, but this model declares no way to turn it off; the model's default applies.";
+const REASONING_OFF_FALLBACK_HINT: &str =
+    "declare reasoning_can_disable = true or a thinking_off entry to send a parameter";
 const MEMORIES_DOC_URL: &str = "https://developers.openai.com/codex/memories";
 const PLAN_MODE_REASONING_SCOPE_TITLE: &str = "Apply reasoning change";
 const PLAN_MODE_REASONING_SCOPE_PLAN_ONLY: &str = "Apply to Plan mode override";

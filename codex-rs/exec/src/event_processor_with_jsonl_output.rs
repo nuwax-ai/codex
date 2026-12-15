@@ -616,6 +616,11 @@ impl EventProcessor for EventProcessorWithJsonOutput {
     }
 
     fn process_server_notification(&mut self, notification: ServerNotification) -> CodexStatus {
+        if let ServerNotification::ReasoningControl(ref control) = notification
+            && let Some(message) = crate::event_processor::reasoning_control_notice(control)
+        {
+            return self.process_warning(message);
+        }
         let collected = self.collect_thread_events(notification);
         for event in collected.events {
             self.emit(event);

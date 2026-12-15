@@ -92,6 +92,59 @@ fn runtime_warning_emits_a_non_fatal_error_item() {
     );
 }
 
+/// Fork (2026-12-14): an off request the bridge could not encode is reported
+/// once, as the same non-fatal item every other runtime warning uses; an off
+/// request that was encoded is nothing to warn about.
+#[test]
+fn an_unencoded_off_request_is_reported_as_a_non_fatal_warning_item() {
+    use crate::event_processor::REASONING_OFF_FALLBACK_NOTICE;
+    use crate::event_processor::reasoning_control_notice;
+    use codex_app_server_protocol::ReasoningControlNotification;
+    use codex_protocol::protocol::ReasoningControlEffective;
+    use codex_protocol::protocol::ReasoningControlFallbackReason;
+
+    let notice = |effective| ReasoningControlNotification {
+        thread_id: "thread-1".to_string(),
+        turn_id: "turn-1".to_string(),
+        requested: codex_protocol::openai_models::ReasoningEffort::None,
+        effective,
+        reason: Some(ReasoningControlFallbackReason::OffEncodingUnknown),
+    };
+    assert_eq!(
+        reasoning_control_notice(&notice(ReasoningControlEffective::VendorDefault)).as_deref(),
+        Some(REASONING_OFF_FALLBACK_NOTICE)
+    );
+    for encoded in [
+        ReasoningControlEffective::Mechanism,
+        ReasoningControlEffective::EffortNone,
+    ] {
+        assert!(
+            reasoning_control_notice(&notice(encoded)).is_none(),
+            "{encoded:?}"
+        );
+    }
+
+    let mut processor = EventProcessorWithJsonOutput::new(/*last_message_path*/ None);
+    let collected = processor.collect_warning(
+        reasoning_control_notice(&notice(ReasoningControlEffective::VendorDefault))
+            .expect("the fallback is reported"),
+    );
+    assert_eq!(
+        collected,
+        CollectedThreadEvents {
+            events: vec![ThreadEvent::ItemCompleted(ItemCompletedEvent {
+                item: ExecThreadItem {
+                    id: "item_0".to_string(),
+                    details: ThreadItemDetails::Error(ErrorItem {
+                        message: REASONING_OFF_FALLBACK_NOTICE.to_string(),
+                    }),
+                },
+            })],
+            status: CodexStatus::Running,
+        }
+    );
+}
+
 #[test]
 fn mcp_tool_call_result_preserves_meta_in_jsonl_event() {
     let mut processor = EventProcessorWithJsonOutput::new(/*last_message_path*/ None);

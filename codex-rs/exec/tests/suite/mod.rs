@@ -17,6 +17,7 @@ mod memory_exit_contract;
 mod nuwax_cross_process_scope;
 mod nuwax_env;
 mod nuwax_env_controls;
+mod nuwax_env_disable_thinking;
 mod nuwax_env_stream_wait;
 mod originator;
 mod output_last_message;

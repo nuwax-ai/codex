@@ -25,6 +25,15 @@ filter = 'package(codex-cli) & binary(daemon_startup) & test(requires_confirmati
 slow-timeout = { period = "1m", terminate-after = 2 }
 
 [[profile.default.overrides]]
+# Each case runs the real `codex-exec` against a loopback server, and the
+# three-wire one does it three times in a row. ~7s per process standalone; 25s+
+# each when four cases start child processes at once on a memory-starved
+# machine, where the three-wire case crossed the default 60s kill (2026-12-14)
+# and passed its retry in 21.7s. CI runs with --retries 0, so give it room.
+filter = 'package(codex-exec) & test(nuwax_disable_thinking)'
+slow-timeout = { period = "2m", terminate-after = 2 }
+
+[[profile.default.overrides]]
 # macOS only, and it has to sit above the two packaged_daemon_ rules below: for
 # slow-timeout the FIRST matching override wins, so a mac window appended after
 # them is inert. Verified against this file — with this window set to 1s in a

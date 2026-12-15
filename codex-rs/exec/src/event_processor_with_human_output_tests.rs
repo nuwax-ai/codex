@@ -132,6 +132,73 @@ fn turn_diff_notifications_render_only_changes() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Fork (2026-12-14): the user asked to turn thinking off and nothing was
+/// encoded — one warning line on stderr says the model default applies. An off
+/// request that was encoded prints nothing.
+#[test]
+fn an_unencoded_off_request_prints_one_warning_line() -> anyhow::Result<()> {
+    const CHILD: &str = "CODEX_EXEC_REASONING_CONTROL_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // Capture stderr in a child so other tests cannot interfere with it.
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "event_processor_with_human_output::tests::an_unencoded_off_request_prints_one_warning_line",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr)?;
+        let notice = crate::event_processor::REASONING_OFF_FALLBACK_NOTICE;
+        assert!(
+            stderr.contains(&format!("warning: {notice}")),
+            "the notice is one recognizable line: {stderr}"
+        );
+        assert_eq!(stderr.matches("warning:").count(), 1, "{stderr}");
+        assert!(stderr.contains("encoded: quiet"), "{stderr}");
+        return Ok(());
+    }
+
+    let mut processor = EventProcessorWithHumanOutput {
+        bold: Style::new(),
+        cyan: Style::new(),
+        dimmed: Style::new(),
+        green: Style::new(),
+        italic: Style::new(),
+        magenta: Style::new(),
+        red: Style::new(),
+        yellow: Style::new(),
+        show_agent_reasoning: true,
+        show_raw_agent_reasoning: false,
+        last_message_path: None,
+        final_message: None,
+        final_message_rendered: false,
+        emit_final_message_on_shutdown: false,
+        last_total_token_usage: None,
+        last_turn_diff: String::new(),
+    };
+    for effective in [
+        codex_protocol::protocol::ReasoningControlEffective::VendorDefault,
+        codex_protocol::protocol::ReasoningControlEffective::Mechanism,
+    ] {
+        assert_eq!(
+            processor.process_server_notification(ServerNotification::ReasoningControl(
+                codex_app_server_protocol::ReasoningControlNotification {
+                    thread_id: "thread-1".to_string(),
+                    turn_id: "turn-1".to_string(),
+                    requested: codex_protocol::openai_models::ReasoningEffort::None,
+                    effective,
+                    reason: None,
+                },
+            )),
+            crate::event_processor::CodexStatus::Running
+        );
+    }
+    eprintln!("encoded: quiet");
+    Ok(())
+}
+
 #[test]
 fn suppresses_final_stdout_message_when_both_streams_are_terminals() {
     assert!(!should_print_final_message_to_stdout(

@@ -601,6 +601,20 @@ impl ChatWidget {
         }
     }
 
+    /// Fork (2026-12-14): say when an off request was not encoded. The engine
+    /// sends the notice once per turn and only for a request that fell back to
+    /// the deployment default; one that was encoded is silent.
+    pub(super) fn on_reasoning_control(&mut self, notification: AppServerReasoningControl) {
+        use codex_protocol::protocol::ReasoningControlEffective;
+        if notification.effective != ReasoningControlEffective::VendorDefault {
+            return;
+        }
+        self.add_info_message(
+            REASONING_OFF_FALLBACK_NOTICE.to_string(),
+            Some(REASONING_OFF_FALLBACK_HINT.to_string()),
+        );
+    }
+
     pub(super) fn on_plan_update(&mut self, update: UpdatePlanArgs) {
         self.transcript.saw_plan_update_this_turn = true;
         let total = update.plan.len();

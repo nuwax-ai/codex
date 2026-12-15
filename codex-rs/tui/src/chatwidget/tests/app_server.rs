@@ -2113,6 +2113,57 @@ async fn live_app_server_model_verification_renders_warning() {
     assert!(rendered.contains("https://chatgpt.com/cyber"));
 }
 
+/// Fork (2026-12-14): an off request that fell back to the deployment default
+/// is one informational line, never an assistant message; an off request that
+/// was encoded adds nothing.
+#[tokio::test]
+async fn live_app_server_reasoning_control_renders_the_fallback_notice() {
+    use codex_app_server_protocol::ReasoningControlNotification;
+    use codex_protocol::protocol::ReasoningControlEffective;
+
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let notice = |effective| ReasoningControlNotification {
+        thread_id: "thread-1".to_string(),
+        turn_id: "turn-1".to_string(),
+        requested: codex_protocol::openai_models::ReasoningEffort::None,
+        effective,
+        reason: Some(codex_protocol::protocol::ReasoningControlFallbackReason::OffEncodingUnknown),
+    };
+    for encoded in [
+        ReasoningControlEffective::Mechanism,
+        ReasoningControlEffective::EffortNone,
+    ] {
+        chat.handle_server_notification(
+            ServerNotification::ReasoningControl(notice(encoded)),
+            /*replay_kind*/ None,
+        );
+        assert!(
+            drain_insert_history_transcript(&mut rx).is_empty(),
+            "{encoded:?}: an encoded off request is silent"
+        );
+    }
+
+    chat.handle_server_notification(
+        ServerNotification::ReasoningControl(notice(ReasoningControlEffective::VendorDefault)),
+        /*replay_kind*/ None,
+    );
+    let cells = drain_insert_history_transcript(&mut rx);
+    assert_eq!(cells.len(), 1);
+    let rendered = lines_to_single_string(&cells[0]);
+    assert!(
+        rendered.contains("Thinking off was requested for this turn"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("the model's default applies"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("reasoning_can_disable = true"),
+        "{rendered}"
+    );
+}
+
 #[tokio::test]
 async fn live_app_server_invalid_thread_name_update_is_ignored() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;

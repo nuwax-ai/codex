@@ -243,6 +243,12 @@ impl EventProcessor for EventProcessorWithHumanOutput {
                 CodexStatus::Running
             }
             ServerNotification::Warning(notification) => self.process_warning(notification.message),
+            ServerNotification::ReasoningControl(notification) => {
+                match crate::event_processor::reasoning_control_notice(&notification) {
+                    Some(message) => self.process_warning(message),
+                    None => CodexStatus::Running,
+                }
+            }
             ServerNotification::AuthRecoveryStarted(notification) => {
                 eprintln!("{}", notification.message);
                 CodexStatus::Running
