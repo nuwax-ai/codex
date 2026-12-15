@@ -55,10 +55,12 @@ case "${TARGET}" in
     ;;
 esac
 
-libcap_version="2.75"
-libcap_sha256="de4e7e064c9ba451d5234dd46e897d7c71c96a9ebf9a0c445bc04f4742d83632"
+# 2.75 was removed from the kernel.org mirrors (404 during the v0.18.89 musl
+# builds); 2.78 is the current cdn.kernel.org tarball.
+libcap_version="2.78"
+libcap_sha256="0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11"
 libcap_tarball_name="libcap-${libcap_version}.tar.xz"
-libcap_download_url="https://mirrors.edge.kernel.org/pub/linux/libs/security/linux-privs/libcap2/${libcap_tarball_name}"
+libcap_download_url="https://cdn.kernel.org/pub/linux/libs/security/linux-privs/libcap2/${libcap_tarball_name}"
 
 # Use the musl toolchain as the Rust linker to avoid Zig injecting its own CRT.
 if command -v "${arch}-linux-musl-gcc" >/dev/null; then
