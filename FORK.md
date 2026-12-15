@@ -145,9 +145,10 @@ hook 都执行，包括用户层与未审阅项目的。优先级为显式调用
 **备用 `genai` 桥已删除（2026-12-15）**：crate `codex-rust-genai-bridge`、工作区依赖 `genai`、
 cargo 特性 `rust-genai`、`ChatBridge::Genai`，以及 live-tests 的 genai 矩阵、A/B 对比和 24 个
 `genai-*` 夹具一并移除，rig 是唯一的桥。三个入口写 `genai` 都在加载期报错，不静默换成别的桥：
-config.toml 的 `experimental_bridge` 由 serde 报未知变体；`NUWAX_BRIDGE`/`CODEX_BRIDGE` 报
-`Invalid NUWAX_BRIDGE value; expected one of rig or native`；远端线程配置报
-`unknown experimental_bridge: genai`。没写 `genai` 的配置行为不变。旧 rollout 的溯源里可能
+config.toml 的 `experimental_bridge` 由 serde 报未知变体；`NUWAX_BRIDGE` 报
+`Invalid NUWAX_BRIDGE value; expected one of rig or native`（引擎只读 `NUWAX_BRIDGE`；ACP 适配器
+的 `CODEX_BRIDGE`/`NUWAX_BRIDGE` 由适配器在启动时拒绝，报 `Invalid …; expected "rig" or "native"`，
+不传给引擎）；远端线程配置报 `unknown experimental_bridge: genai`。没写 `genai` 的配置行为不变。旧 rollout 的溯源里可能
 留着 `bridge: "genai"`，它只是一个字符串，与当前的 `rig` 不同，跨桥复用时不透明载荷照旧丢弃。
 方案与执行记录：[my-docs/remove-genai-bridge-plan-2026-12-15.md](my-docs/remove-genai-bridge-plan-2026-12-15.md)。
 

@@ -11,8 +11,9 @@
 
 **它现在的地位。** fork 自己加的旧桥，2026-07-30 入库，8 个源文件约 2850 行。rig 桥早已是
 所有 provider 的默认桥（`ChatBridge::Rig` 带 `#[default]`）。genai 只在显式选择时才用：
-provider 的 `experimental_bridge = "genai"`、环境变量 `NUWAX_BRIDGE`（别名 `CODEX_BRIDGE`）
-取 `genai`、远端线程配置、适配器的 `_meta.bridge`。live-tests 里它早已"搁置"，只有设了
+provider 的 `experimental_bridge = "genai"`、环境变量 `NUWAX_BRIDGE`（引擎只读这一个名字；ACP
+适配器一侧拼作 `CODEX_BRIDGE`，由适配器自己拒绝，不传给引擎）取 `genai`、远端线程配置、适配器的
+`_meta.bridge`。live-tests 里它早已"搁置"，只有设了
 `LIVE_INCLUDE_GENAI=1` 才跑。
 
 **所以没有显式写 `genai` 的用户，删后感知不到变化。**
@@ -248,3 +249,36 @@ provider 的 `experimental_bridge = "genai"`、环境变量 `NUWAX_BRIDGE`（别
   live-tests 各有一个），见 §7，没有动。
 - NW-566 方案（`my-docs/tool-call-start-state-plan-2026-12-14.md`）删掉了"Gemini 线的早发信号"一条，
   文件仍未入库，等作者对那五处决策表态。
+
+### 9.5 复查（2026-12-15，提交之后）
+
+作者要求复查后再合并。复查分两路：自己逐段过一遍，加一个只读的独立子代理审一遍。结论是没有阻塞项。
+
+**据此改的三处（`refactor(bridge)` 复查跟进一笔）：**
+
+- `FORK.md` §3.2 把引擎的报错文案说成 `NUWAX_BRIDGE`/`CODEX_BRIDGE` 两个变量共用。引擎源码里
+  没有任何地方读 `CODEX_BRIDGE`（`git grep` 0 处）；那是适配器一侧的拼写，由适配器自己拒绝。
+  已改为按仓库分别说明。`dbbe02b58d` 的提交说明里也有同样的不精确，已入库的说明不改写。
+- `codex-rust-rig-bridge` 的 `pub use client::protocol_for_base_url` 是 genai 时代给 live-tests
+  用的别名，唯一的外部使用者随 genai 删除消失，成了死导出；连同函数和它的断言一并删除。
+  剩下的 `RigProtocol::from_base_url` 仍在使用。
+- `live-tests/src/binary_turns.rs` 一处注释仍写复数 "bridges"，改掉。
+
+**两处发现只在既有代码里，没有改（保持本次范围）：**
+
+- `.github/workflows/README.md:40-42` 说 fork 的 crate 不带 `BUILD.bazel`，与事实不符（§7 已记）。
+- 适配器 `checkWireBridgeCombination` 的 `source.wire?: string` 从没被读过，属既有代码。
+
+**验证补充：** 改动后用 `cargo check --locked --tests` 检查 `codex-rust-rig-bridge`、`codex-live-tests`、
+`codex-utils-cli` 通过；nextest 跑 9 例通过；`cargo clippy --no-deps -p codex-live-tests --all-targets`
+零发现；本工作区文件的 `rustfmt --check` 无差异。
+
+**发现：CI 的 Format 与 Clippy 两步在这次改动之前就是红的。** `fork-cargo-pr.yml` 的
+`cargo fmt --all --check` 在 5 个未触及文件上失败（11-24 至 12-06 的提交）；`cargo clippy -p
+codex-rust-rig-bridge -p codex-live-tests -p codex-config -p codex-utils-cli --all-targets -- -D warnings`
+在二十来处既有代码上失败（`rig-bridge` 的测试里 `redundant_clone`、`clone_on_copy`、`unused_parens`；
+`utils-cli/src/nuwax_env.rs` 的两处；`config/src/loader/tests.rs` 一处；`models-manager/src/manager.rs`
+两行文档注释；`model-provider-info/src/thinking_config.rs` 一处），全部来自 9 月至 12 月初已推送的
+提交。今天两批提交新引入的 Clippy 告警有三处（`off_decision_all_wires_tests.rs:137,236` 的
+`needless_borrows_for_generic_args`，`env_disable_thinking_tests.rs:199` 的 `type_complexity`），
+另起一笔 `chore(lint)` 修掉。既有那批没有处理，等作者定；试跑时顺手改过的既有格式与 lint 已撤回。

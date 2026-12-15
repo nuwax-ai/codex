@@ -54,11 +54,6 @@ impl RigProtocol {
     }
 }
 
-/// Back-compat alias for [`RigProtocol::from_base_url`].
-pub fn protocol_for_base_url(base_url: &str) -> RigProtocol {
-    RigProtocol::from_base_url(base_url)
-}
-
 pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
     value

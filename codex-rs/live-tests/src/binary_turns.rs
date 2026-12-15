@@ -22,8 +22,8 @@ mod scenarios;
 /// directories (honoring `CARGO_TARGET_DIR`); callers fail fast with build
 /// instructions when the binary has not been built yet.
 ///
-/// Warns loudly when the binary is older than the sources that feed the
-/// bridges — a stale binary silently testing old code burned us once
+/// Warns loudly when the binary is older than the sources that feed it — a
+/// stale binary silently testing old code burned us once
 /// (unknown config variant), so the mtime check makes it visible.
 pub fn codex_exec_binary() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("CARGO_BIN_EXE_codex-exec") {

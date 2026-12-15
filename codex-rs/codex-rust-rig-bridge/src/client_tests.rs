@@ -55,7 +55,6 @@ fn legacy_protocol_detection_uses_only_the_url_path() {
         ("https://anthropic:token@api.example/v1", RigProtocol::Chat),
     ] {
         assert_eq!(RigProtocol::from_base_url(url), expected, "{url}");
-        assert_eq!(protocol_for_base_url(url), expected, "{url}");
     }
 }
 

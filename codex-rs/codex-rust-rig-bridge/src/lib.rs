@@ -41,7 +41,6 @@ mod wire_images;
 pub use bridge_impl::RigModelBridge;
 pub use client::DEFAULT_ANTHROPIC_MAX_TOKENS;
 pub use client::RigProtocol;
-pub use client::protocol_for_base_url;
 pub use client::reasoning_source;
 pub use client::reasoning_source_with_auth_domain;
 pub use reasoning::REPLAY_PREFIX;
