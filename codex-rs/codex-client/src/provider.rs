@@ -179,13 +179,15 @@ pub struct Provider {
     /// extension). See `ModelProviderInfo::reasoning_effort_levels`.
     pub reasoning_effort_levels: Option<Vec<String>>,
     /// The Chat wire's way to turn reasoning off, by model id (fork
-    /// extension). Empty or unset leaves the pre-existing behavior: an
-    /// explicit off request still goes out as `reasoning_effort: "none"`.
-    /// See `ThinkingOff`.
+    /// extension). Unset, nothing is inferred from the model name: an
+    /// explicit off request goes out with no reasoning field, unless the
+    /// provider declares `reasoning_can_disable = false`, which refuses it.
+    /// See `ThinkingOff` and `ModelProviderInfo::thinking_off`.
     pub thinking_off: Option<HashMap<String, ThinkingOff>>,
     /// Whether a request may turn this provider's models' reasoning off
-    /// (fork extension). `None` keeps the pre-existing inference: a model
-    /// with declared tiers always thinks. See
+    /// (fork extension). `None`: a `thinking_off` entry still applies on
+    /// Chat; otherwise no off parameter goes out and the deployment default
+    /// decides. A declared tier list alone never refuses an off request. See
     /// `ModelProviderInfo::reasoning_can_disable`.
     pub reasoning_can_disable: Option<bool>,
     /// How a positive effort is spelled on the Anthropic wire (fork

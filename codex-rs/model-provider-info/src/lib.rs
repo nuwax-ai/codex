@@ -337,7 +337,7 @@ pub struct ModelProviderInfo {
     /// vocabulary is rig's and is never a copy kept in step by hand; a word rig
     /// does not spell fails naming the variable and rig's own list. `none` and
     /// `off` are not tiers — they say whether thinking can be turned off,
-    /// which these always-thinking gateways refuse. Unset leaves the wire
+    /// which is `reasoning_can_disable`'s axis. Unset leaves the wire
     /// permissive; a list that is set but names no tier is refused rather than
     /// read as "takes none", which would refuse every effort.
     ///
@@ -374,18 +374,24 @@ pub struct ModelProviderInfo {
     /// their effort levels); the pre-existing rule inferred "always thinks"
     /// from "declares tiers", which could not express that.
     ///
-    /// Provider-wide: it overrides the per-model catalog inference for every
-    /// model this provider serves, so `true` to let one toggle model through
-    /// also lets an always-thinking model's off request through. Declare it
-    /// on a provider that serves one model family, or leave it unset and let
-    /// the catalog decide per model.
+    /// Provider-wide: it speaks for every model this provider serves, so
+    /// declare it on a provider that serves one model family. It stands alone
+    /// — no tier list is needed beside it — and a declared tier list never
+    /// refuses an off request on its own (fork 2026-12-14).
     ///
-    /// Three states. `Some(true)`: an explicit off request is legal. `Some(false)`:
-    /// refused before anything is sent, and a `thinking_off` map is a
-    /// configuration error (it would never be used). Unset: a `thinking_off`
-    /// map implies `true`; otherwise the vendor catalog's `reasoning_options`
-    /// is consulted for a `toggle` when the model has a row; otherwise the
-    /// pre-existing rule stands — declared tiers mean always thinking.
+    /// Three states. `Some(false)`: an explicit off request is refused before
+    /// anything is sent, on every wire the `rig` bridge serves, naming this
+    /// field and the switch to unset; a `thinking_off` map beside it is a
+    /// configuration error (it would never be used). `Some(true)`: Anthropic
+    /// and Responses send their standard off spelling; Chat has none of its
+    /// own, so without a `thinking_off` entry for the model it sends nothing
+    /// and reports that the capability was declared without an encoding.
+    /// Unset: a `thinking_off` entry for the model still applies on Chat;
+    /// otherwise nothing is sent on any wire and the deployment default
+    /// decides — silently when the vendor catalog states the model never
+    /// thinks, otherwise with a notice. Nothing is inferred from the endpoint
+    /// or the model name: the catalog decides whether a notice is sent, never
+    /// what goes on the wire.
     pub reasoning_can_disable: Option<bool>,
     /// Fork (nuwax-codex, 2026-12-06): how a positive effort is spelled on
     /// the Anthropic wire — `adaptive` (`thinking: {"type": "adaptive"}` beside
@@ -634,23 +640,6 @@ other non-default provider fields are not supported"
             return Err(
                 "reasoning_can_disable = false contradicts a non-empty thinking_off map: \
                  the mechanism would never be used"
-                    .to_string(),
-            );
-        }
-        // The off gate only runs where tiers are declared (an undeclared wire
-        // is permissive), so `reasoning_can_disable = false` on its own would
-        // be accepted and then never consulted — the request would still go out
-        // with `none`. Refuse it here, naming both fields.
-        if self.reasoning_can_disable == Some(false)
-            && self
-                .reasoning_effort_levels
-                .as_ref()
-                .is_none_or(|tiers| tiers.is_empty())
-        {
-            return Err(
-                "reasoning_can_disable = false needs reasoning_effort_levels: the gate that \
-                 refuses an explicit off request only runs where tiers are declared, so \
-                 without them this setting would never be consulted"
                     .to_string(),
             );
         }

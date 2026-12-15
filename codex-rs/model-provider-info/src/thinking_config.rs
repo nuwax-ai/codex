@@ -213,14 +213,6 @@ pub fn parse_thinking_config(raw: &str) -> Result<ThinkingConfig, String> {
                     .to_owned(),
             ));
         }
-        if config.reasoning_effort_levels.is_none() {
-            return Err(bad(
-                ".reasoning_can_disable",
-                "false needs reasoning_effort_levels: the gate that consults it runs only when \
-                 tiers are declared"
-                    .to_owned(),
-            ));
-        }
     }
     if config
         .default_effort

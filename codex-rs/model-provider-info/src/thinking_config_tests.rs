@@ -164,12 +164,6 @@ fn cross_field_conflicts_are_refused_with_both_paths() {
             ".thinking_off",
             "cannot be turned off",
         ),
-        // `false` still needs the tier list it always did.
-        (
-            r#"{"reasoning_can_disable":false}"#,
-            ".reasoning_can_disable",
-            "needs reasoning_effort_levels",
-        ),
         // A positive default must be an allowed tier.
         (
             r#"{"default_effort":"high","reasoning_effort_levels":["low"]}"#,
@@ -197,6 +191,10 @@ fn cross_field_conflicts_are_refused_with_both_paths() {
         r#"{"force_off":true,"default_effort":"vendor_default"}"#,
         r#"{"force_off":true}"#,
         r#"{"reasoning_can_disable":false,"reasoning_effort_levels":["low","high"]}"#,
+        // `false` stands alone (fork 2026-12-14): the off decision reads it on
+        // every wire, tiers or not, so no tier list is needed beside it.
+        r#"{"reasoning_can_disable":false}"#,
+        r#"{"reasoning_can_disable":false,"thinking_off":{}}"#,
         r#"{"default_effort":"none","reasoning_effort_levels":["low"]}"#,
     ] {
         parse_thinking_config(raw).unwrap_or_else(|error| panic!("{raw:?}: {error}"));

@@ -1694,27 +1694,27 @@ fn reasoning_can_disable_and_thinking_off_must_agree() {
 }
 
 #[test]
-fn reasoning_can_disable_false_needs_declared_tiers() {
-    // Fork (2026-12-04): the off gate only runs where tiers are declared, so
-    // a bare `false` would be accepted and never consulted — the request
-    // would still go out with `none`. Refused at load, naming both fields.
+fn reasoning_can_disable_false_stands_alone() {
+    // Fork (2026-12-14): `false` used to need a tier list beside it, because
+    // the off gate only ran where tiers were declared and a bare `false`
+    // would never be consulted. The off decision now reads `false` first on
+    // every rig wire, tiers or not, so the pairing would only make the
+    // operator declare tiers they may not know — a wrong list then refuses
+    // real efforts.
     let mut info = ModelProviderInfo::create_openai_provider(/*base_url*/ Some(
         "https://example.test/v1".to_string(),
     ));
-    info.wire_api = WireApi::Chat;
     info.api_key = Some("sk-test".to_owned().into());
     info.reasoning_can_disable = Some(false);
-    let error = info
-        .validate()
-        .expect_err("a bare false would never be consulted");
-    assert!(
-        error.contains("reasoning_can_disable") && error.contains("reasoning_effort_levels"),
-        "the refusal must name both fields: {error}"
-    );
-    // `true` alone is fine: it only ever widens what the gate lets through.
+    for wire in [WireApi::Chat, WireApi::Anthropic, WireApi::Responses] {
+        info.wire_api = wire;
+        info.validate()
+            .expect("false alone is a complete declaration on every wire");
+    }
+    // `true` alone is fine too: it only ever widens what is sent.
     info.reasoning_can_disable = Some(true);
     info.validate().expect("true alone is harmless");
-    // And `false` beside tiers is the meaningful declaration.
+    // And `false` beside tiers stays the declaration it always was.
     info.reasoning_can_disable = Some(false);
     info.reasoning_effort_levels = Some(vec!["low".to_owned(), "high".to_owned()]);
     info.validate().expect("false beside tiers is consistent");
