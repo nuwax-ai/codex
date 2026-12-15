@@ -51,13 +51,20 @@ pub(super) async fn scenario_anthropic_output_schema(cfg: &LiveConfig, bridge: B
     );
 }
 
-/// R10 live gate: explicit effort none injects thinking:{type:"disabled"}.
-/// A gateway that rejects the field must surface an error (fail-fast), and
-/// visible reasoning is recorded separately from gateway acceptance.
+/// R10 live gate: an explicit off request on the Anthropic wire sends
+/// `thinking: {type: "disabled"}` when the operator states the capability
+/// (`reasoning_can_disable = true`). Since 2026-12-14 that statement is what
+/// puts the field on the wire: with nothing declared the bridge sends no
+/// parameter and reports the fallback instead (the bridge's loopback suite
+/// covers that), so an undeclared scenario would pass without exercising
+/// anything. A gateway that rejects the field must surface an error
+/// (fail-fast), and visible reasoning is recorded separately from gateway
+/// acceptance.
 pub(super) async fn scenario_anthropic_effort_none(cfg: &LiveConfig, bridge: Bridge) {
     let Some(anthropic_url) = anthropic_url_or_skip(cfg) else {
         return;
     };
+    let tag = "anthropic-effort-none";
     let mut request = base_request(
         cfg,
         "You are a helpful assistant. Answer in Chinese.",
@@ -68,17 +75,42 @@ pub(super) async fn scenario_anthropic_effort_none(cfg: &LiveConfig, bridge: Bri
         summary: None,
         context: None,
     });
-    let events = run_turn(
-        cfg,
-        &anthropic_url,
-        LiveWire::Anthropic,
-        bridge,
-        &request,
-        "anthropic-effort-none",
-    )
-    .await;
+    let ctx = format!("{}/{} {tag}", cfg.vendor, bridge.name());
+    let events = if bridge == Bridge::Rig && cassette_mode() != CassetteMode::Replay {
+        let (events, sent) = run_turn_rig_with_provider(
+            cfg,
+            &anthropic_url,
+            codex_rust_rig_bridge::RigProtocol::Anthropic,
+            &request,
+            tag,
+            |provider| provider.reasoning_can_disable = Some(true),
+        )
+        .await;
+        assert_eq!(
+            sent["thinking"],
+            serde_json::json!({"type": "disabled"}),
+            "{ctx}: the declared capability must reach the wire"
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, ResponseEvent::ReasoningControl(_))),
+            "{ctx}: an encoded off request is no fallback"
+        );
+        events
+    } else {
+        // Genai keeps its own encoding; a replay has no request to observe.
+        run_turn(
+            cfg,
+            &anthropic_url,
+            LiveWire::Anthropic,
+            bridge,
+            &request,
+            tag,
+        )
+        .await
+    };
 
-    let ctx = format!("{}/{} anthropic-effort-none", cfg.vendor, bridge.name());
     assert!(
         codex_live_tests::text_len(&events) > 0,
         "{ctx}: expected an answer with thinking disabled"

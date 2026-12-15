@@ -25,9 +25,11 @@ pub(crate) fn responses_request_to_completion_request(
     responses_request_to_completion_request_with_off_decision(request, protocol, source, None)
 }
 
-/// `off_decision` is the Chat wire's resolved response to an explicit "reasoning
-/// off" intent ([`crate::reasoning_effort::resolve_off_decision`]); `None` on
-/// the Anthropic wire and in tests that predate it.
+/// `off_decision` is the wires' resolved response to an explicit "reasoning
+/// off" intent ([`crate::reasoning_effort::resolve_off_decision`]); `None`
+/// when the request is not that intent. An off intent without a decision is
+/// refused: the encoder never decides for itself, so no path sends an effort
+/// word for "off" that nobody declared.
 pub(crate) fn responses_request_to_completion_request_with_off_decision(
     request: &ResponsesApiRequest,
     protocol: RigProtocol,
@@ -110,6 +112,19 @@ pub(crate) fn responses_request_to_completion_request_with_off_decision(
         .map(|tool| tool.name.as_str())
         .collect();
     validate_tool_choice(&request.tool_choice, &advertised)?;
+    let effort = request
+        .reasoning
+        .as_ref()
+        .and_then(|reasoning| reasoning.effort.as_ref());
+    if matches!(
+        effort,
+        Some(codex_protocol::openai_models::ReasoningEffort::None)
+    ) && off_decision.is_none()
+    {
+        return Err(ApiError::InvalidRequest {
+            message: "an explicit off request reached the encoder without an off decision".into(),
+        });
+    }
     let mut params = serde_json::Map::new();
     // Hosted server tools ride as raw `additional_params["tools"]`: rig 0.44's
     // encoder serializes them verbatim into the Anthropic tools array, and
@@ -152,19 +167,14 @@ pub(crate) fn responses_request_to_completion_request_with_off_decision(
             // The off intent is encoded from the resolved decision, never from
             // the raw effort: a mechanism goes out as its own field and never
             // beside `reasoning_effort` (a vLLM that validates the field twice
-            // 400s on the pair), a verified `none` route keeps the old word,
-            // and an unknown route sends nothing so the deployment default
-            // decides. Positive tiers are unchanged.
-            let effort = request
-                .reasoning
-                .as_ref()
-                .and_then(|reasoning| reasoning.effort.as_ref());
+            // 400s on the pair), a declared `none` keeps the old word, and an
+            // omission sends nothing so the deployment default decides.
+            // Positive tiers are unchanged.
+            use crate::reasoning_effort::OffDecision;
             match (effort, off_decision) {
                 (
                     Some(codex_protocol::openai_models::ReasoningEffort::None),
-                    Some(crate::reasoning_effort::OffDecision::Mechanism(
-                        codex_client::ThinkingOff::ChatTemplateKwargs,
-                    )),
+                    Some(OffDecision::Mechanism(codex_client::ThinkingOff::ChatTemplateKwargs)),
                 ) => {
                     params.insert(
                         "chat_template_kwargs".into(),
@@ -175,17 +185,18 @@ pub(crate) fn responses_request_to_completion_request_with_off_decision(
                 // model on this deployment; it is sent as that word alone.
                 (
                     Some(codex_protocol::openai_models::ReasoningEffort::None),
-                    Some(crate::reasoning_effort::OffDecision::Mechanism(
-                        codex_client::ThinkingOff::EffortNone,
-                    )),
+                    Some(OffDecision::Mechanism(codex_client::ThinkingOff::EffortNone)),
                 ) => {
                     params.insert("reasoning_effort".into(), json!("none"));
                 }
+                // Chat has no standard off spelling (`ProtocolDefault` is
+                // never decided for it), and `Refuse` is refused upstream.
                 (
                     Some(codex_protocol::openai_models::ReasoningEffort::None),
                     Some(
-                        crate::reasoning_effort::OffDecision::VendorDefault(_)
-                        | crate::reasoning_effort::OffDecision::Refuse,
+                        OffDecision::Omit { .. }
+                        | OffDecision::ProtocolDefault
+                        | OffDecision::Refuse,
                     ),
                 ) => {}
                 (Some(effort), _) => {
@@ -259,18 +270,29 @@ pub(crate) fn responses_request_to_completion_request_with_off_decision(
         (protocol == RigProtocol::Anthropic).then_some(crate::client::DEFAULT_ANTHROPIC_MAX_TOKENS);
     // Reasoning rides rig's typed channel on the Anthropic wire, never a body
     // injection: rig answers it from the model's declared tiers
-    // (`reasoning_effort`), so a level the model does not take — or turning
-    // thinking off on one that cannot — fails the request build here rather
-    // than reaching the gateway, which accepts anything and may apply a
-    // different tier than the one asked for. Chat cannot take the same route;
-    // see the note where its raw key is set.
+    // (`reasoning_effort`), so a level the model does not take fails the
+    // request build here rather than reaching the gateway, which accepts
+    // anything and may apply a different tier than the one asked for. Chat
+    // cannot take the same route; see the note where its raw key is set.
+    //
+    // Fork (2026-12-14): an explicit off request reaches rig as `Off` only as
+    // the wire's standard spelling, when the operator declared the capability
+    // (`ProtocolDefault`). An omission sends nothing, so no `thinking` appears
+    // in the request, and rig's own "this model cannot be turned off" refusal
+    // no longer decides anything.
     if protocol == RigProtocol::Anthropic {
-        completion.options.reasoning = crate::reasoning_effort::rig_reasoning(
-            request
-                .reasoning
-                .as_ref()
-                .and_then(|reasoning| reasoning.effort.as_ref()),
-        );
+        completion.options.reasoning = match off_decision {
+            Some(crate::reasoning_effort::OffDecision::ProtocolDefault) => {
+                Some(rig_core::completion::Reasoning::Off)
+            }
+            Some(
+                crate::reasoning_effort::OffDecision::Omit { .. }
+                | crate::reasoning_effort::OffDecision::Refuse
+                | crate::reasoning_effort::OffDecision::Mechanism(_),
+            ) => None,
+            // Not an off intent: the effort as rig spells it.
+            None => crate::reasoning_effort::rig_reasoning(effort),
+        };
     }
     completion.tool_choice = map_tool_choice(&request.tool_choice)?;
     completion.additional_params = (!params.is_empty()).then_some(Value::Object(params));

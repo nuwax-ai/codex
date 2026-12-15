@@ -90,6 +90,7 @@ pub use bridge_turns::genai_bridge_enabled;
 pub use bridge_turns::run_responses_turn_rig;
 pub use bridge_turns::run_turn;
 pub use bridge_turns::run_turn_rig;
+pub use bridge_turns::run_turn_rig_with_provider;
 pub use env::StaticBearerAuth;
 pub use env::anthropic_url_or_skip;
 pub use env::developer_message;

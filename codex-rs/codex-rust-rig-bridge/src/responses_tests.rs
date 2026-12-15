@@ -251,6 +251,380 @@ async fn idle_timeout_errors_instead_of_hanging() {
     assert!(matches_timeout, "unexpected event: {event:?}");
 }
 
+// ---------------------------------------------------------------------
+// Wire projection (fork 2026-12-14)
+// ---------------------------------------------------------------------
+
+/// An omitted off request leaves the whole `reasoning` field out of the body.
+/// The projection that does it must be invisible in every other case.
+#[cfg(test)]
+mod wire_projection_tests {
+    use super::super::serialize_wire_request;
+    use super::super::stream_responses_via_rig_inner;
+    use crate::wire_budget::RigCallContext;
+    use codex_api::AccessPrograms;
+    use codex_api::OpenAiVerbosity;
+    use codex_api::Reasoning;
+    use codex_api::ReasoningSummaryDelivery;
+    use codex_api::ResponsesApiRequest;
+    use codex_api::StreamOptions;
+    use codex_api::TextControls;
+    use codex_api::TextFormat;
+    use codex_api::TextFormatType;
+    use codex_protocol::config_types::ReasoningSummary;
+    use codex_protocol::models::ContentItem;
+    use codex_protocol::models::ResponseItem;
+    use codex_protocol::openai_models::ReasoningEffort;
+    use codex_protocol::turn_input::CyberAccessProgram;
+    use pretty_assertions::assert_eq;
+    use serde_json::Value;
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    fn user_text(text: &str) -> ResponseItem {
+        ResponseItem::Message {
+            id: None,
+            role: "user".into(),
+            content: vec![ContentItem::InputText {
+                text: text.to_string(),
+            }],
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+            encrypted_content: None,
+            status: None,
+        }
+    }
+
+    fn base_request(input: Vec<ResponseItem>) -> ResponsesApiRequest {
+        ResponsesApiRequest {
+            model: "m".into(),
+            input,
+            tools: None,
+            tool_choice: "auto".into(),
+            parallel_tool_calls: true,
+            max_output_tokens: None,
+            reasoning: None,
+            store: false,
+            stream: true,
+            stream_options: None,
+            include: vec![],
+            service_tier: None,
+            prompt_cache_key: None,
+            text: None,
+            client_metadata: None,
+            access_programs: None,
+        }
+    }
+
+    /// Every optional field set, `reasoning` with all of its parts.
+    fn full_request() -> ResponsesApiRequest {
+        let mut request = base_request(vec![user_text("hi")]);
+        request.service_tier = Some("priority".into());
+        let tools: Arc<serde_json::value::RawValue> = Arc::from(
+            serde_json::value::to_raw_value(&json!([
+                {"type":"function","name":"lookup","parameters":{"type":"object"}}
+            ]))
+            .expect("raw tools"),
+        );
+        request.tools = Some(tools.into());
+        request.max_output_tokens = Some(4096);
+        request.reasoning = Some(Reasoning {
+            effort: Some(ReasoningEffort::None),
+            summary: Some(ReasoningSummary::Auto),
+            context: None,
+        });
+        request.store = true;
+        request.stream_options = Some(StreamOptions {
+            reasoning_summary_delivery: ReasoningSummaryDelivery::SequentialCutoff,
+        });
+        request.include = vec!["reasoning.encrypted_content".into()];
+        request.prompt_cache_key = Some("thread-cache-key".into());
+        request.text = Some(TextControls {
+            verbosity: Some(OpenAiVerbosity::Low),
+            format: Some(TextFormat {
+                r#type: TextFormatType::JsonSchema,
+                strict: true,
+                schema: json!({"type":"object"}),
+                name: "answer_shape".into(),
+            }),
+        });
+        request.client_metadata = Some(HashMap::from([("traceparent".into(), "00-1-2-01".into())]));
+        request.access_programs = Some(AccessPrograms::from(CyberAccessProgram::Standard));
+        request
+    }
+
+    fn body_bytes(request: &ResponsesApiRequest, omit_reasoning: bool) -> Vec<u8> {
+        serialize_wire_request(request, omit_reasoning).expect("serialize")
+    }
+
+    fn projected(request: &ResponsesApiRequest) -> Value {
+        serde_json::from_slice(&body_bytes(request, true)).expect("json")
+    }
+
+    /// What the owned struct sends, with `reasoning` taken out.
+    fn owned_without_reasoning(request: &ResponsesApiRequest) -> Value {
+        let mut value = serde_json::to_value(request).expect("serialize");
+        value
+            .as_object_mut()
+            .expect("an object")
+            .remove("reasoning");
+        value
+    }
+
+    /// `owned` with its `"reasoning":{…},` segment cut out, byte for byte.
+    fn owned_minus_reasoning_segment(owned: &str) -> String {
+        let start = owned
+            .find("\"reasoning\":")
+            .expect("the owned body carries the field");
+        let mut depth = 0usize;
+        let mut end = None;
+        for (index, ch) in owned[start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(start + index + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let end = end.expect("the reasoning object closes");
+        assert_eq!(
+            owned.as_bytes()[end],
+            b',',
+            "`reasoning` is followed by `store` in the declaration order"
+        );
+        format!("{}{}", &owned[..start], &owned[end + 1..])
+    }
+
+    #[test]
+    fn with_reasoning_kept_the_projection_is_the_owned_serialization() {
+        for request in [base_request(vec![user_text("hi")]), full_request()] {
+            assert_eq!(
+                body_bytes(&request, false),
+                serde_json::to_vec(&request).expect("serialize"),
+                "byte for byte, the owned struct's own path"
+            );
+        }
+    }
+
+    #[test]
+    fn omitting_drops_the_whole_field_and_nothing_else() {
+        let request = full_request();
+        assert_eq!(projected(&request), owned_without_reasoning(&request));
+        assert_eq!(
+            String::from_utf8(body_bytes(&request, true)).expect("utf8"),
+            owned_minus_reasoning_segment(
+                &String::from_utf8(serde_json::to_vec(&request).expect("serialize")).expect("utf8")
+            ),
+            "same order, same bytes, one segment gone"
+        );
+    }
+
+    #[test]
+    fn an_absent_reasoning_is_absent_rather_than_null() {
+        // The owned struct has no `skip_serializing_if` on the field, so it
+        // sends `null`; the projection sends nothing.
+        let request = base_request(vec![user_text("hi")]);
+        let owned = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(owned["reasoning"], Value::Null, "the fixture says why");
+        assert!(projected(&request).get("reasoning").is_none());
+        assert_eq!(projected(&request), owned_without_reasoning(&request));
+    }
+
+    /// The boundary of the three-wire decision (plan 2026-12-14 §8): native
+    /// transport and the WebSocket serialize the owned struct, so an off
+    /// request keeps reaching the wire as `effort: "none"`. Only the rig
+    /// bridge's passthrough can omit it.
+    #[test]
+    fn the_owned_struct_keeps_the_off_request_for_native() {
+        let mut request = base_request(vec![user_text("hi")]);
+        request.reasoning = Some(Reasoning {
+            effort: Some(ReasoningEffort::None),
+            summary: None,
+            context: None,
+        });
+        let owned = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(owned["reasoning"], json!({"effort": "none"}));
+    }
+
+    #[test]
+    fn the_raw_tool_json_is_sent_as_written() {
+        // An integer past what a JSON number tree round-trips exactly: the
+        // projection borrows the raw tools value and never re-encodes it.
+        let raw = r#"[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"n":{"type":"integer","maximum":12345678901234567890123,"minimum":-9223372036854775808}}}}]"#;
+        let mut request = base_request(vec![user_text("hi")]);
+        let tools: Arc<serde_json::value::RawValue> =
+            Arc::from(serde_json::value::RawValue::from_string(raw.to_owned()).expect("raw tools"));
+        request.tools = Some(tools.into());
+        request.reasoning = Some(Reasoning {
+            effort: Some(ReasoningEffort::None),
+            summary: None,
+            context: None,
+        });
+        for omit_reasoning in [false, true] {
+            let body = String::from_utf8(body_bytes(&request, omit_reasoning)).expect("utf8");
+            assert!(body.contains(raw), "{omit_reasoning}: {body}");
+        }
+    }
+
+    /// A loopback that records the one request it gets and answers a canned
+    /// Responses stream; returns the body exactly as it arrived.
+    async fn serve_one(listener: tokio::net::TcpListener) -> String {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let split = loop {
+            let read = socket.read(&mut chunk).await.expect("read");
+            assert_ne!(read, 0);
+            data.extend_from_slice(&chunk[..read]);
+            if let Some(index) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                break index + 4;
+            }
+        };
+        let headers = String::from_utf8(data[..split].to_vec()).expect("headers");
+        let length: usize = headers
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().expect("length"))
+            })
+            .expect("content length");
+        while data.len() < split + length {
+            let read = socket.read(&mut chunk).await.expect("body");
+            assert_ne!(read, 0);
+            data.extend_from_slice(&chunk[..read]);
+        }
+        let payload =
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}\n\n";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        socket.write_all(response.as_bytes()).await.expect("write");
+        String::from_utf8(data[split..split + length].to_vec()).expect("body utf8")
+    }
+
+    struct DummyAuth;
+
+    impl codex_api::AuthProvider for DummyAuth {
+        fn add_auth_headers(
+            &self,
+            headers: &mut http::HeaderMap,
+        ) -> Result<(), codex_api::AuthError> {
+            headers.insert(
+                http::header::AUTHORIZATION,
+                http::HeaderValue::from_static("Bearer local-test-dummy"),
+            );
+            Ok(())
+        }
+    }
+
+    fn loopback_provider(address: std::net::SocketAddr) -> codex_api::Provider {
+        codex_api::Provider {
+            name: "loopback".into(),
+            base_url: format!("http://{address}/v1"),
+            query_params: None,
+            headers: http::HeaderMap::new(),
+            retry: codex_api::RetryConfig {
+                max_attempts: 1,
+                base_delay: Duration::ZERO,
+                retry_429: false,
+                retry_5xx: false,
+                retry_transport: false,
+            },
+            stream_idle_timeout: Duration::from_secs(1),
+            max_output_tokens: None,
+            hosted_results_replay: None,
+            anthropic_prompt_caching: None,
+            trailing_tool_result_user_turn: None,
+            reasoning_effort_levels: None,
+            thinking_off: None,
+            reasoning_can_disable: None,
+            thinking_effort_style: None,
+            thinking_inline: false,
+            thinking_inline_declared: false,
+        }
+    }
+
+    /// The output cap is tightened after the body is measured, which
+    /// serializes the request a second time. The omission must survive it:
+    /// both bodies the wire can see leave `reasoning` out.
+    #[tokio::test]
+    async fn the_omission_survives_the_second_serialization() {
+        for (window, text_len, expect_tightened) in
+            [(4000_i64, 12_000_usize, true), (1 << 20, 12_000, false)]
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let provider = loopback_provider(listener.local_addr().expect("address"));
+            let server = tokio::spawn(serve_one(listener));
+            let mut request = base_request(vec![user_text(&"x".repeat(text_len))]);
+            request.max_output_tokens = Some(2000);
+            request.reasoning = Some(Reasoning {
+                effort: Some(ReasoningEffort::None),
+                summary: None,
+                context: None,
+            });
+            let auth: codex_api::SharedAuthProvider = Arc::new(DummyAuth);
+
+            let stream = stream_responses_via_rig_inner(
+                &request,
+                &provider,
+                &auth,
+                http::HeaderMap::new(),
+                Duration::from_secs(5),
+                /*sse_recorder*/ None,
+                /*turn_state*/ None,
+                /*final_request_recorder*/ None,
+                RigCallContext {
+                    context_window_tokens: Some(window),
+                    ..Default::default()
+                },
+            )
+            .await;
+            let body_raw = server.await.expect("server task");
+            let body: Value = serde_json::from_str(&body_raw).expect("json");
+            assert!(
+                body.get("reasoning").is_none(),
+                "window {window}: the whole field, not a null: {body_raw}"
+            );
+            assert!(
+                !body_raw.contains("reasoning\""),
+                "window {window}: {body_raw}"
+            );
+            if expect_tightened {
+                // 4 000 window: the 12 000-byte prompt is about 3 000 tokens,
+                // so the 2 000-token cap is cut to the room that is left.
+                let sent = body["max_output_tokens"].as_u64().expect("a cap was sent");
+                assert!(
+                    sent < 2000 && sent > 0,
+                    "window {window}: the second serialization happened: {sent}"
+                );
+            } else {
+                assert!(
+                    stream.is_ok(),
+                    "window {window}: {}",
+                    stream
+                        .err()
+                        .map(|error| error.to_string())
+                        .unwrap_or_default()
+                );
+                assert_eq!(body["max_output_tokens"], json!(2000));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod trailing_tool_result_shim_tests {
     use codex_api::ResponsesApiRequest;

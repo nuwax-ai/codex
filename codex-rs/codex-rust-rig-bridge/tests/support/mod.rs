@@ -273,6 +273,73 @@ pub async fn capture_refusal(
     (refusal, saw_request)
 }
 
+/// One request on `protocol` against a loopback that answers the wire's canned
+/// SSE, with the provider knobs `tweak` sets. Returns the body the server saw
+/// — null when nothing reached it, because the turn was refused before the
+/// wire — every event, and the error the turn failed with.
+pub async fn run_with_provider(
+    protocol: RigProtocol,
+    request: &ResponsesApiRequest,
+    tweak: impl FnOnce(&mut Provider),
+) -> (
+    Value,
+    Vec<codex_api::ResponseEvent>,
+    Option<codex_api::ApiError>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let mut provider = super::error_tests::provider(listener.local_addr().expect("address"));
+    tweak(&mut provider);
+    let payload = match protocol {
+        RigProtocol::Responses => RESPONSES_SSE,
+        RigProtocol::Chat => CHAT_SSE,
+        RigProtocol::Anthropic => ANTHROPIC_SSE,
+    };
+    let server = tokio::spawn(async move { serve_payload(&listener, payload).await });
+    let auth: SharedAuthProvider = Arc::new(DummyAuth);
+    let mut events = Vec::new();
+    let mut failure = None;
+    match stream_via_rig(
+        request,
+        &provider,
+        &auth,
+        http::HeaderMap::new(),
+        protocol,
+        Duration::from_secs(5),
+    )
+    .await
+    {
+        Err(error) => failure = Some(error),
+        Ok(mut stream) => {
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(event) => events.push(event),
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let wire = if failure.is_some() && events.is_empty() {
+        // A local refusal never reaches the wire; the server task still waits
+        // for a connection, so time it out rather than block.
+        match tokio::time::timeout(Duration::from_millis(300), server).await {
+            Ok(Ok(body)) => body,
+            _ => Value::Null,
+        }
+    } else {
+        server.await.expect("server task")
+    };
+    let body = match wire {
+        Value::Null => Value::Null,
+        wrapper => wrapper["body"].clone(),
+    };
+    (body, events, failure)
+}
+
 /// Capture one actual SDK request and reply with scripted provider SSE.
 pub async fn serve_payload(listener: &tokio::net::TcpListener, payload: &str) -> Value {
     serve_payload_with_headers(listener, payload, &[("x-request-id", "req-local")]).await

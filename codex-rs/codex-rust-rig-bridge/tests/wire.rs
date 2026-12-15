@@ -23,6 +23,8 @@ mod identity_replay_tests;
 mod max_tokens_tests;
 #[path = "wire/mcp_structured_media_tests.rs"]
 mod mcp_structured_media_tests;
+#[path = "wire/off_decision_all_wires_tests.rs"]
+mod off_decision_all_wires_tests;
 #[path = "wire/off_decision_tests.rs"]
 mod off_decision_tests;
 #[path = "wire/pause_turn_tests.rs"]
@@ -309,8 +311,9 @@ async fn a_declared_tier_list_gates_the_chat_wire() {
         .unwrap()
         .unwrap();
     assert!(
-        refusal.contains("always think") && refusal.contains("reasoning_can_disable"),
-        "turning thinking off must be refused saying why and naming the knob: {refusal}"
+        refusal.contains("reasoning_can_disable = false")
+            && refusal.contains("NUWAX_DISABLE_THINKING"),
+        "turning thinking off must be refused naming the declaration and the switch: {refusal}"
     );
     assert!(!saw_request, "the refusal must happen before sending");
 }
@@ -353,9 +356,10 @@ async fn an_undeclared_tier_word_is_refused_on_both_wires() {
 }
 
 /// GLM-5.3-Flash takes `low`, `high` and `max` and nothing else, per Zhipu's
-/// own tier table. Declaring that must stop `medium` and a disabled-thinking
-/// request *before* the wire is built — the failure that used to surface only
-/// as low-effort output after the gateway silently remapped the level.
+/// own tier table. Declaring that must stop `medium` *before* the wire is
+/// built — the failure that used to surface only as low-effort output after
+/// the gateway silently remapped the level. A request that turns thinking off
+/// is refused on the same wire only when the provider says it cannot be.
 #[tokio::test]
 async fn a_declared_tier_list_gates_effort_before_the_request_is_sent() {
     let declared = Some(vec!["low".to_owned(), "high".to_owned(), "max".to_owned()]);
@@ -402,23 +406,32 @@ async fn a_declared_tier_list_gates_effort_before_the_request_is_sent() {
             "{effort:?} must be refused before anything is sent: {refusal}"
         );
     }
-    // An always-thinking model refuses a request that turns reasoning off.
+    // Turning reasoning off is refused before anything is sent only when the
+    // provider says so. A bare tier list no longer implies "always thinks"
+    // (2026-12-14, every wire): the declaration-less case is omitted with a
+    // notice instead — see `off_decision_all_wires_tests.rs`.
     let mut req = request(vec![user()]);
     req.reasoning = Some(Reasoning {
         effort: Some(ReasoningEffort::None),
         summary: None,
         context: None,
     });
-    let (refusal, saw_request) =
-        capture_refusal(&req, RigProtocol::Anthropic, declared.clone()).await;
+    let (body, events, error) =
+        support::run_with_provider(RigProtocol::Anthropic, &req, |provider| {
+            provider.reasoning_effort_levels = declared.clone();
+            provider.reasoning_can_disable = Some(false);
+        })
+        .await;
+    let refusal = error.expect("refused locally").to_string();
     assert!(
-        refusal.contains("cannot be turned off") || refusal.contains("cannot be disabled"),
-        "turning thinking off must be refused: {refusal}"
+        refusal.contains("reasoning_can_disable") && refusal.contains("NUWAX_DISABLE_THINKING"),
+        "turning thinking off must be refused naming the knob and the switch: {refusal}"
     );
     assert!(
-        !saw_request,
-        "turning thinking off must be refused before anything is sent: {refusal}"
+        body.is_null(),
+        "the refusal must happen before anything is sent: {body}"
     );
+    assert!(events.is_empty(), "{events:?}");
 }
 
 /// Binding a spec for its effort tiers must not cost the request anything

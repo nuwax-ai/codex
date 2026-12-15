@@ -775,11 +775,89 @@ mod mapping {
         );
     }
 
-    /// The same off request on a route that declares nothing keeps the exact
-    /// pre-2026-12-04 shape: `reasoning_effort: "none"` and no template switch.
-    /// This is the regression guard for every other gateway.
+    /// An off intent that reaches the encoder without a decision is refused
+    /// (2026-12-14): the encoder never decides for itself, so no path sends an
+    /// effort word for "off" that nobody declared. Before 2026-12-04 the shape
+    /// below was what every gateway got — `reasoning_effort: "none"` — and the
+    /// decision now sits between the two.
     #[test]
-    fn an_unconfigured_route_still_sends_none() {
+    fn an_off_request_without_a_decision_is_refused() {
+        let mut request = base_request(vec![user_text("hi")]);
+        request.reasoning = Some(codex_api::Reasoning {
+            effort: Some(ReasoningEffort::None),
+            summary: None,
+            context: None,
+        });
+        for protocol in [RigProtocol::Chat, RigProtocol::Anthropic] {
+            let error = super::responses_request_to_completion_request_with_off_decision(
+                &request, protocol, "test", None,
+            )
+            .err()
+            .expect("no decision, no encoding");
+            assert!(
+                matches!(error, ApiError::InvalidRequest { .. }),
+                "{protocol:?}: {error:?}"
+            );
+        }
+    }
+
+    /// An omitted off request carries nothing on either converting wire: no
+    /// effort word and no template switch on Chat, no `Off` for rig on
+    /// Anthropic — silently or with a notice, the body is the same.
+    #[test]
+    fn an_omitted_off_request_sends_nothing_on_either_wire() {
+        let mut request = base_request(vec![user_text("hi")]);
+        request.reasoning = Some(codex_api::Reasoning {
+            effort: Some(ReasoningEffort::None),
+            summary: None,
+            context: None,
+        });
+        use crate::reasoning_effort::OffDecision;
+        for decision in [
+            OffDecision::Omit { notice: None },
+            OffDecision::Omit {
+                notice: Some(
+                    codex_protocol::protocol::ReasoningControlFallbackReason::OffEncodingUnknown,
+                ),
+            },
+        ] {
+            let (req, _) = super::responses_request_to_completion_request_with_off_decision(
+                &request,
+                RigProtocol::Chat,
+                "test",
+                Some(decision),
+            )
+            .expect("convertible");
+            if let Some(params) = &req.additional_params {
+                assert!(
+                    params.get("reasoning_effort").is_none()
+                        && params.get("chat_template_kwargs").is_none(),
+                    "{decision:?}: {params}"
+                );
+            }
+            assert!(req.options.reasoning.is_none(), "{decision:?}");
+
+            let (req, _) = super::responses_request_to_completion_request_with_off_decision(
+                &request,
+                RigProtocol::Anthropic,
+                "test",
+                Some(decision),
+            )
+            .expect("convertible");
+            assert!(
+                req.options.reasoning.is_none(),
+                "{decision:?}: rig is handed no `Off`"
+            );
+            if let Some(params) = &req.additional_params {
+                assert!(params.get("thinking").is_none(), "{decision:?}: {params}");
+            }
+        }
+    }
+
+    /// The wire's standard spelling reaches rig only as `ProtocolDefault`,
+    /// the operator's statement that it is accepted.
+    #[test]
+    fn a_declared_capability_reaches_rig_as_off() {
         let mut request = base_request(vec![user_text("hi")]);
         request.reasoning = Some(codex_api::Reasoning {
             effort: Some(ReasoningEffort::None),
@@ -788,16 +866,14 @@ mod mapping {
         });
         let (req, _) = super::responses_request_to_completion_request_with_off_decision(
             &request,
-            RigProtocol::Chat,
+            RigProtocol::Anthropic,
             "test",
-            None,
+            Some(crate::reasoning_effort::OffDecision::ProtocolDefault),
         )
         .expect("convertible");
-        let params = req.additional_params.expect("params present");
-        assert_eq!(params["reasoning_effort"], "none");
-        assert!(
-            params.get("chat_template_kwargs").is_none(),
-            "an unconfigured route must not learn a template switch: {params}"
+        assert_eq!(
+            req.options.reasoning,
+            Some(rig_core::completion::Reasoning::Off)
         );
     }
 

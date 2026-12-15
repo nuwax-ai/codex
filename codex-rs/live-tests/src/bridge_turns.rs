@@ -278,13 +278,43 @@ pub async fn run_turn_rig(
     request: &ResponsesApiRequest,
     tag: &str,
 ) -> Vec<ResponseEvent> {
+    run_turn_rig_inner(cfg, base_url, protocol, request, tag, |_| {}, false)
+        .await
+        .0
+}
+
+/// One rig turn with the provider knobs `tweak` sets — for scenarios about a
+/// declaration `vendor_provider` does not carry — returning the events and
+/// the final request body the wire saw (`Null` when none was observed: a
+/// cassette replay sends no request).
+pub async fn run_turn_rig_with_provider(
+    cfg: &LiveConfig,
+    base_url: &str,
+    protocol: codex_rust_rig_bridge::RigProtocol,
+    request: &ResponsesApiRequest,
+    tag: &str,
+    tweak: impl FnOnce(&mut Provider),
+) -> (Vec<ResponseEvent>, serde_json::Value) {
+    run_turn_rig_inner(cfg, base_url, protocol, request, tag, tweak, true).await
+}
+
+async fn run_turn_rig_inner(
+    cfg: &LiveConfig,
+    base_url: &str,
+    protocol: codex_rust_rig_bridge::RigProtocol,
+    request: &ResponsesApiRequest,
+    tag: &str,
+    tweak: impl FnOnce(&mut Provider),
+    capture_final_request: bool,
+) -> (Vec<ResponseEvent>, serde_json::Value) {
     // Replay recorded Rig events through the current conversion. Missing or
     // malformed fixtures must never fall through to a real provider request.
     if cassette_mode() == CassetteMode::Replay {
-        return replay_rig_turn(cfg, tag);
+        return (replay_rig_turn(cfg, tag), serde_json::Value::Null);
     }
 
-    let provider = vendor_provider(&cfg.vendor, base_url);
+    let mut provider = vendor_provider(&cfg.vendor, base_url);
+    tweak(&mut provider);
     let recording = cassette_mode() == CassetteMode::Record;
     let mut recorders = codex_rust_rig_bridge::RigTurnRecorders {
         events: recording.then(|| {
@@ -292,7 +322,7 @@ pub async fn run_turn_rig(
                 codex_rust_rig_bridge::RigRecording::default(),
             ))
         }),
-        final_request: recording.then(|| {
+        final_request: (recording || capture_final_request).then(|| {
             Arc::new(std::sync::Mutex::new(
                 codex_rust_rig_bridge::FinalRequestCapture::default(),
             ))
@@ -323,9 +353,16 @@ pub async fn run_turn_rig(
         save_rig_event_fixture(&cfg.vendor, tag, &recording, &custom_tools)
             .expect("record Rig events");
     }
+    let mut final_request = serde_json::Value::Null;
     if let Some(captured) = returned.final_request {
         let captured = captured.lock().expect("final-request lock").clone();
-        save_final_request_fixture(&cfg.vendor, tag, &captured).expect("record final request");
+        if recording {
+            save_final_request_fixture(&cfg.vendor, tag, &captured).expect("record final request");
+        }
+        // Read only after the stream has drained, as the capture requires.
+        if let Some(last) = captured.requests.last() {
+            final_request = last.body.clone();
+        }
     }
-    events
+    (events, final_request)
 }

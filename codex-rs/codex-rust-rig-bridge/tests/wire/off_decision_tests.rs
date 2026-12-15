@@ -183,10 +183,31 @@ async fn no_endpoint_or_model_name_inference() {
         let mut provider = provider("127.0.0.1:9".parse().expect("loopback"));
         provider.base_url = base.to_owned();
         assert_eq!(
-            resolve_off_decision(&provider, model),
-            OffDecision::VendorDefault(ReasoningControlFallbackReason::OffEncodingUnknown),
+            resolve_off_decision(&provider, model, RigProtocol::Chat),
+            OffDecision::Omit {
+                notice: Some(ReasoningControlFallbackReason::OffEncodingUnknown)
+            },
             "{base} {model}: no built-in knowledge of this route"
         );
+        // (2026-12-14) The other two wires, same route, nothing declared: no
+        // parameter either, and the user is told. Stating the capability is
+        // what makes their standard spelling go out.
+        for wire in [RigProtocol::Anthropic, RigProtocol::Responses] {
+            assert_eq!(
+                resolve_off_decision(&provider, model, wire),
+                OffDecision::Omit {
+                    notice: Some(ReasoningControlFallbackReason::OffEncodingUnknown)
+                },
+                "{base} {model} {wire:?}: the catalog decides nothing that is sent"
+            );
+            provider.reasoning_can_disable = Some(true);
+            assert_eq!(
+                resolve_off_decision(&provider, model, wire),
+                OffDecision::ProtocolDefault,
+                "{base} {model} {wire:?}"
+            );
+            provider.reasoning_can_disable = None;
+        }
     }
 }
 
@@ -350,7 +371,7 @@ async fn explicit_false_refuses_before_any_request() {
 
 /// The verified `none` route keeps the old word. The loopback address is not
 /// in the table, so this exercises the fallback instead; the table itself is
-/// covered by the unit tests (`off_decision_follows_the_five_steps`).
+/// covered by the unit tests (`off_decision_follows_the_steps_on_the_chat_wire`).
 #[tokio::test]
 async fn unknown_route_falls_back_to_vendor_default_and_reports_once() {
     let (body, events, error) = run(Some(ReasoningEffort::None), |p| {
@@ -384,6 +405,33 @@ async fn unknown_route_falls_back_to_vendor_default_and_reports_once() {
         }
         other => panic!("unexpected event: {other:?}"),
     }
+}
+
+/// Fork (2026-12-14): a model the catalog says never thinks is omitted
+/// silently. Nothing is sent for the off request, and no notice claims the
+/// request was not honoured — a warning there would mislead.
+#[tokio::test]
+async fn a_model_the_catalog_says_never_thinks_is_omitted_silently() {
+    let mut request = support::request(vec![support::user()]);
+    request.model = "MiniMaxAI/MiniMax-M2.5".to_owned();
+    request.reasoning = Some(codex_api::Reasoning {
+        effort: Some(ReasoningEffort::None),
+        summary: None,
+        context: None,
+    });
+    let (body, events, error) = support::run_with_provider(RigProtocol::Chat, &request, |p| {
+        // Declared tiers used to refuse `none` for such a model.
+        p.reasoning_effort_levels = Some(vec!["low".into(), "high".into()]);
+    })
+    .await;
+    assert!(error.is_none(), "{error:?}");
+    assert!(knobs(&body).is_empty(), "no effort word, no switch: {body}");
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, ResponseEvent::ReasoningControl(_))),
+        "a non-reasoning model is no fallback: {events:?}"
+    );
 }
 
 /// Positive tiers are untouched by the off decision: the tier gate still

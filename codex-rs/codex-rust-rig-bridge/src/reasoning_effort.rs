@@ -96,9 +96,9 @@ pub(crate) fn rig_reasoning(effort: Option<&ReasoningEffort>) -> Option<Reasonin
     })
 }
 
-/// Whether a request may turn `model`'s reasoning off on this provider — the
-/// second of three independent axes (which tiers, whether off is possible,
-/// how off is spelled), fork 2026-12-04.
+/// Whether a declared-tier model accepts turning reasoning off on this
+/// provider — the second of three independent axes (which tiers, whether off
+/// is possible, how off is spelled), fork 2026-12-04.
 ///
 /// Resolution, first match wins:
 /// 1. `reasoning_can_disable` on the provider — the operator said so. It is
@@ -109,12 +109,16 @@ pub(crate) fn rig_reasoning(effort: Option<&ReasoningEffort>) -> Option<Reasonin
 /// 3. The vendor catalog's `reasoning_options` records a `toggle` for the
 ///    model (DeepSeek-V4, Kimi K2.6 and MiMo do; Qwen4 has no catalog row
 ///    and reaches step 2 through `thinking_off` instead).
-/// 4. Otherwise `false`: declared tiers mean always thinking, the
-///    pre-existing rule, so GLM-5.3 and every self-hosted model without a
-///    catalog row keep refusing an explicit off request.
+/// 4. Otherwise `false`.
 ///
-/// The gate consults this axis only when tiers are declared and the request
-/// is an explicit off intent; an undeclared wire stays permissive as before.
+/// What the answer governs (2026-12-14): it becomes the model spec's
+/// `can_disable` on rig's typed Anthropic channel, where rig refuses an `Off`
+/// the spec does not take. The bridge no longer sends `Off` on this answer —
+/// [`resolve_off_decision`] decides what an explicit off request sends on
+/// every wire, and only its `ProtocolDefault` result reaches rig as `Off` —
+/// so a `false` here never refuses an explicit off request. That refusal is
+/// the decision's `Refuse`, which listens to the explicit
+/// `reasoning_can_disable` alone.
 pub(crate) fn resolve_can_disable(provider: &codex_api::Provider, model: &str) -> bool {
     if let Some(explicit) = provider.reasoning_can_disable {
         return explicit;
@@ -128,74 +132,158 @@ pub(crate) fn resolve_can_disable(provider: &codex_api::Provider, model: &str) -
     false
 }
 
-/// What the Chat wire does with an explicit "reasoning off" intent on one
-/// route, decided once per request and shared by the gate and the encoder
-/// (fork 2026-12-04, plan §2.0; revised 2026-12-05 after review). Resolution,
-/// first match wins:
+/// Whether the request asks to turn reasoning off: `reasoning.effort = none`,
+/// the only intent the off decision governs. A positive tier, or no effort at
+/// all, never consults it.
+pub(crate) fn is_explicit_off(request: &codex_api::ResponsesApiRequest) -> bool {
+    matches!(
+        request
+            .reasoning
+            .as_ref()
+            .and_then(|reasoning| reasoning.effort.as_ref()),
+        Some(ReasoningEffort::None)
+    )
+}
+
+/// What the three wires do with an explicit "reasoning off" intent on one
+/// route, decided once per request and shared by the gate, the encoder and
+/// the notice (fork 2026-12-04, plan §2.0; revised 2026-12-05 and
+/// 2026-12-14). Resolution, first match wins:
 ///
-/// 1. `reasoning_can_disable = false` → [`Self::Refuse`]: the operator said
-///    this route cannot be turned off; refuse before anything is sent.
-/// 2. A `thinking_off` entry for the exact model → [`Self::Mechanism`]: the
-///    operator declared how off is spelled here (`chat_template_kwargs`,
-///    `none`, …); send exactly that and nothing else.
-/// 3. `reasoning_can_disable = true` only states the capability. It names no
-///    encoding, so it does not stop the lookup — there is nothing else to
-///    look up, and the request falls through.
-/// 4. Otherwise [`Self::VendorDefault`]: send nothing, let the deployment
-///    default decide, and tell the user this request was not explicitly
-///    turned off.
+/// 1. `reasoning_can_disable = false` → [`Self::Refuse`], on every wire: the
+///    operator said this route cannot be turned off; refuse before anything
+///    is sent.
+/// 2. A `thinking_off` entry for the exact model, Chat wire →
+///    [`Self::Mechanism`]: the operator declared how off is spelled there
+///    (`chat_template_kwargs`, `none`, …); send exactly that and nothing
+///    else.
+/// 3. `reasoning_can_disable = true`, Anthropic and Responses wires →
+///    [`Self::ProtocolDefault`]: each has one standard off spelling, so
+///    stating the capability is stating that spelling is accepted. Chat has
+///    none and falls through with the reason that says so.
+/// 4. The vendor catalog states `reasoning: false` for the model under a
+///    single vendor → [`Self::Omit`] with no notice: the model never thought,
+///    and a warning would mislead.
+/// 5. Otherwise [`Self::Omit`] with a notice: send nothing, let the
+///    deployment default decide, and tell the user this request was not
+///    explicitly turned off.
 ///
 /// There is deliberately no built-in table of endpoints or model names. What
 /// a self-hosted vLLM/sglang deployment accepts for "off" is a property of
 /// its template and startup flags, not of the model, and it changes when the
 /// deployment does; the only evidence the engine acts on is the operator's
-/// own declaration. Real-gateway probes live in the plan document as a
+/// own declaration. The catalog is read for the notice alone and never
+/// decides what is sent. Real-gateway probes live in the plan document as a
 /// record, not in code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OffDecision {
     Refuse,
     Mechanism(codex_client::ThinkingOff),
-    VendorDefault(ReasoningControlFallbackReason),
+    ProtocolDefault,
+    /// Send nothing. `notice` is the reason to report, or `None` to stay
+    /// silent.
+    Omit {
+        notice: Option<ReasoningControlFallbackReason>,
+    },
 }
 
 impl OffDecision {
-    /// The refusal text for [`Self::Refuse`], naming the knob to change.
+    /// The switch and settings that can produce an off request, for a refusal
+    /// to name: the operator looking at the error needs to know what to unset.
+    const OFF_REQUEST_SOURCES: &'static str = "NUWAX_DISABLE_THINKING (alias \
+        CODEX_DISABLE_THINKING), a `none` reasoning effort such as \
+        model_reasoning_effort = none, or force_off in NUWAX_THINKING_CONFIG";
+
+    /// The refusal text for [`Self::Refuse`] on a wire with declared tiers:
+    /// the tiers, the provider's declaration that caused the refusal, the
+    /// requests to stop making and the knob to change.
+    ///
+    /// `Refuse` only follows an explicit `reasoning_can_disable = false`, so
+    /// the text says that rather than suggesting a `thinking_off` entry — that
+    /// cannot coexist with `false`, the loader refuses the pair.
     pub(crate) fn refusal_message(source: &str, declared: &[Effort], model: &str) -> String {
         format!(
-            "{source} say this gateway's models always think, so reasoning cannot be \
-             turned off for `{model}`; this model takes {}. Set \
-             model_providers.<id>.reasoning_can_disable = true if this model can be \
-             turned off, or declare a thinking_off entry for it",
-            tier_list(declared)
+            "{source} say this gateway's models take {}, and this provider declares \
+             reasoning_can_disable = false, so reasoning cannot be turned off for \
+             `{model}`. To stop asking, unset {}. To allow it, set \
+             model_providers.<id>.reasoning_can_disable = true",
+            tier_list(declared),
+            Self::OFF_REQUEST_SOURCES
         )
+    }
+
+    /// The refusal text for [`Self::Refuse`] on a wire without declared tiers
+    /// (Responses).
+    pub(crate) fn declared_false_message(model: &str) -> String {
+        format!(
+            "reasoning cannot be turned off for `{model}`: this provider declares \
+             model_providers.<id>.reasoning_can_disable = false. To stop asking, \
+             unset {}. To allow it, set reasoning_can_disable = true",
+            Self::OFF_REQUEST_SOURCES
+        )
+    }
+
+    /// The event that reports an omitted off request, when this decision
+    /// reports one. Sent once the request has been accepted, before the first
+    /// model event; core dedupes it per turn.
+    pub(crate) fn omission_notice(self) -> Option<codex_api::ResponseEvent> {
+        let Self::Omit {
+            notice: Some(reason),
+        } = self
+        else {
+            return None;
+        };
+        Some(codex_api::ResponseEvent::ReasoningControl(
+            codex_api::ReasoningControlEvent {
+                requested: ReasoningEffort::None,
+                effective: codex_protocol::protocol::ReasoningControlEffective::VendorDefault,
+                reason: Some(reason),
+            },
+        ))
     }
 }
 
-/// Resolve the Chat wire's response to an explicit off intent. `model` is the
-/// exact request model.
-pub fn resolve_off_decision(provider: &codex_api::Provider, model: &str) -> OffDecision {
+/// Resolve the wires' response to an explicit off intent. `model` is the exact
+/// request model; `wire` is the protocol it is about to travel on. Only call
+/// it for a request that [`is_explicit_off`].
+pub fn resolve_off_decision(
+    provider: &codex_api::Provider,
+    model: &str,
+    wire: crate::client::RigProtocol,
+) -> OffDecision {
     if provider.reasoning_can_disable == Some(false) {
         return OffDecision::Refuse;
     }
-    if let Some(mechanism) = thinking_off_for(provider, model) {
+    if wire == crate::client::RigProtocol::Chat
+        && let Some(mechanism) = thinking_off_for(provider, model)
+    {
         return OffDecision::Mechanism(mechanism);
     }
-    OffDecision::VendorDefault(if provider.reasoning_can_disable == Some(true) {
-        ReasoningControlFallbackReason::CapabilityWithoutEncoding
-    } else {
-        ReasoningControlFallbackReason::OffEncodingUnknown
-    })
+    if provider.reasoning_can_disable == Some(true) {
+        return if wire == crate::client::RigProtocol::Chat {
+            OffDecision::Omit {
+                notice: Some(ReasoningControlFallbackReason::CapabilityWithoutEncoding),
+            }
+        } else {
+            OffDecision::ProtocolDefault
+        };
+    }
+    // Step 4 silences the notice; step 5 keeps it.
+    let notice = (!codex_models_manager::vendor_catalog::states_no_reasoning(model))
+        .then_some(ReasoningControlFallbackReason::OffEncodingUnknown);
+    OffDecision::Omit { notice }
 }
 
 /// The Chat wire's way to turn reasoning off for `model`, as this provider
 /// declares it (`model_providers.<id>.thinking_off`).
 ///
 /// Keyed by the exact model id sent on the wire: a provider serving several
-/// models must not apply one model's mechanism to another. `None` keeps the
-/// pre-existing behavior — an explicit off request still goes out as
-/// `reasoning_effort: "none"`. The Chat wire is the only one that reads it;
-/// Anthropic answers "off" through rig's typed channel and Responses is a
-/// verbatim passthrough.
+/// models must not apply one model's mechanism to another. `None` — no entry
+/// for the model — leaves the request to the remaining steps of
+/// [`resolve_off_decision`], which send nothing unless the operator declared
+/// the capability. The Chat wire is the only one that reads it; Anthropic
+/// answers "off" through rig's typed channel and Responses passes the request
+/// through.
 pub(crate) fn thinking_off_for(
     provider: &codex_api::Provider,
     model: &str,
@@ -260,32 +348,17 @@ pub(crate) fn parse_levels(
 /// instead, in rig's vocabulary: the list is our configuration, so the rule
 /// that governs it is ours to state — only the words are rig's.
 ///
-/// `declared` empty means nothing is declared, which stays permissive.
+/// `declared` empty means nothing is declared, which stays permissive. The
+/// off intent is never this gate's to refuse: [`resolve_off_decision`] answers
+/// it first on every wire, so a tier list alone cannot turn "always thinks"
+/// back on (fork 2026-12-14).
 pub(crate) fn check_declared(
     source: &str,
     declared: &[Effort],
     requested: Option<&ReasoningEffort>,
-    can_disable: bool,
 ) -> Result<(), ApiError> {
     if declared.is_empty() {
         return Ok(());
-    }
-    // Only an explicit off intent is governed by the "can it be turned off"
-    // axis. `persistent` and an unknown custom name also carry no tier, but
-    // they are not "off" and stay refused below.
-    if matches!(requested, Some(ReasoningEffort::None)) {
-        if can_disable {
-            return Ok(());
-        }
-        return Err(ApiError::InvalidRequest {
-            message: format!(
-                "{source} say this gateway's models always think, so reasoning cannot be \
-                 turned off; this model takes {}. Set \
-                 model_providers.<id>.reasoning_can_disable = true if this model can be \
-                 turned off",
-                tier_list(declared)
-            ),
-        });
     }
     let Some(effort) = requested else {
         return Ok(());
@@ -299,9 +372,11 @@ pub(crate) fn check_declared(
                 tier_list(declared)
             ),
         }),
-        // `persistent` and an unknown custom name carry no level and are not
-        // the off intent; on the Anthropic wire rig answers from the model's
-        // tiers, here the same answer is stated once.
+        // The off intent carries no level and is not refused here; see above.
+        None if matches!(effort, ReasoningEffort::None) => Ok(()),
+        // `persistent` and an unknown custom name carry no level either. On
+        // the Anthropic wire rig answers from the model's tiers, here the same
+        // answer is stated once.
         None => Err(ApiError::InvalidRequest {
             message: format!(
                 "{source} do not name `{effort}` as a tier; this model takes {}",
@@ -325,15 +400,14 @@ fn tier_list(declared: &[Effort]) -> String {
 fn rig_level(source: &str, word: &str) -> Result<Effort, ApiError> {
     // Answered apart from the deserializer: rig reads a `none` in a vendor's
     // effort list as "thinking can be turned off", a different axis from the
-    // tiers themselves, and the gateways this bridge serves are
-    // always-thinking. Silently dropping the word would leave the operator
+    // tiers themselves. Silently dropping the word would leave the operator
     // believing they configured something.
     if matches!(word, "none" | "off") {
         return Err(ApiError::InvalidRequest {
             message: format!(
                 "{source} lists `{word}`, which is not an effort tier: it says whether \
-                 thinking can be turned off, and these gateways are always-thinking. \
-                 List the tiers the model takes, such as `low,high,max`."
+                 thinking can be turned off. That is declared by reasoning_can_disable \
+                 instead. List the tiers the model takes, such as `low,high,max`."
             ),
         });
     }
@@ -641,8 +715,9 @@ mod tests {
             let error = levels(&["low", word]).expect_err("`none` is not a tier");
             let message = message_of(&error);
             assert!(
-                message.contains("turned off") && message.contains("always-thinking"),
-                "the message must name the axis it belongs to: {message}"
+                message.contains("turned off") && message.contains("reasoning_can_disable"),
+                "the message must name the axis it belongs to and where it is declared: \
+                 {message}"
             );
         }
     }
@@ -687,19 +762,13 @@ mod tests {
             ReasoningEffort::High,
             ReasoningEffort::Max,
         ] {
-            check_declared(
-                "NUWAX_REASONING_EFFORT_LEVELS",
-                &declared,
-                Some(&taken),
-                false,
-            )
-            .expect("a declared tier is sent");
+            check_declared("NUWAX_REASONING_EFFORT_LEVELS", &declared, Some(&taken))
+                .expect("a declared tier is sent");
         }
         let error = check_declared(
             "NUWAX_REASONING_EFFORT_LEVELS",
             &declared,
             Some(&ReasoningEffort::Medium),
-            false,
         )
         .expect_err("medium is not a GLM-5.3-Flash tier");
         let message = message_of(&error);
@@ -712,34 +781,23 @@ mod tests {
             "NUWAX_REASONING_EFFORT_LEVELS",
             &declared,
             Some(&ReasoningEffort::Ultra),
-            false,
         )
         .expect("ultra clamps onto a declared tier");
     }
 
+    /// A tier list is about tiers alone (fork 2026-12-14). It never refuses
+    /// the off intent — the off decision answers that first, whatever the
+    /// tiers — and still refuses `persistent` and an unknown custom name,
+    /// which are not the off intent and not a tier either.
     #[test]
-    fn the_chat_gate_refuses_turning_reasoning_off() {
+    fn a_tier_list_never_refuses_the_off_intent_and_still_refuses_an_unnamed_tier() {
         let declared = levels(&["low", "high", "max"]).expect("GLM-5.3-Flash's tiers");
-        // An explicit off intent is refused by the "can it be turned off"
-        // axis, naming the knob that declares otherwise.
-        let error = check_declared(
+        check_declared(
             "the effort tiers declared for model `glm-5.3-flash` (vendor catalog overlay)",
             &declared,
             Some(&ReasoningEffort::None),
-            false,
         )
-        .expect_err("these gateways always think");
-        let message = message_of(&error);
-        assert!(
-            message.contains("glm-5.3-flash"),
-            "the refusal must name the model: {message}"
-        );
-        assert!(
-            message.contains("always think") && message.contains("reasoning_can_disable"),
-            "the refusal must say why and name the knob: {message}"
-        );
-        // `persistent` and an unknown custom name are not the off intent and
-        // not a tier either.
+        .expect("a declared tier list must not turn `always thinks` back on");
         for effort in [
             ReasoningEffort::Persistent,
             ReasoningEffort::Custom("deep".into()),
@@ -748,9 +806,8 @@ mod tests {
                 "the effort tiers declared for model `glm-5.3-flash` (vendor catalog overlay)",
                 &declared,
                 Some(&effort),
-                true,
             )
-            .expect_err("not a tier, and not off either");
+            .expect_err("not a tier");
             assert!(
                 message_of(&error).contains("as a tier"),
                 "{effort:?} must be refused as an unnamed tier: {}",
@@ -759,50 +816,9 @@ mod tests {
         }
     }
 
-    /// The "can it be turned off" axis lets exactly the explicit off intent
-    /// through. It does not make `persistent`, a custom name, or an
-    /// undeclared tier legal.
-    #[test]
-    fn the_can_disable_axis_exempts_only_the_explicit_off_intent() {
-        let declared = levels(&["low", "high", "max"]).expect("a tier list");
-        check_declared(
-            "NUWAX_REASONING_EFFORT_LEVELS",
-            &declared,
-            Some(&ReasoningEffort::None),
-            true,
-        )
-        .expect("the axis says this model can be turned off");
-        check_declared(
-            "NUWAX_REASONING_EFFORT_LEVELS",
-            &declared,
-            Some(&ReasoningEffort::None),
-            false,
-        )
-        .expect_err("the axis says this model always thinks");
-        for effort in [
-            ReasoningEffort::Persistent,
-            ReasoningEffort::Custom("deep".into()),
-        ] {
-            check_declared(
-                "NUWAX_REASONING_EFFORT_LEVELS",
-                &declared,
-                Some(&effort),
-                true,
-            )
-            .expect_err("only an explicit off intent is governed by the axis");
-        }
-        check_declared(
-            "NUWAX_REASONING_EFFORT_LEVELS",
-            &declared,
-            Some(&ReasoningEffort::Medium),
-            true,
-        )
-        .expect_err("the axis does not make an undeclared tier legal");
-    }
-
     /// Resolution order of the axis: an explicit provider setting wins; a
     /// `thinking_off` mechanism implies true; the vendor catalog's `toggle` is
-    /// consulted for a listed model; everything else is always-thinking.
+    /// consulted for a listed model; everything else answers `false`.
     #[test]
     fn resolve_can_disable_follows_explicit_then_mechanism_then_catalog() {
         let mut provider = codex_api::Provider {
@@ -863,13 +879,8 @@ mod tests {
             ReasoningEffort::Medium,
             ReasoningEffort::Ultra,
         ] {
-            check_declared(
-                "NUWAX_REASONING_EFFORT_LEVELS",
-                &undeclared,
-                Some(&effort),
-                false,
-            )
-            .expect("an undeclared provider checks nothing");
+            check_declared("NUWAX_REASONING_EFFORT_LEVELS", &undeclared, Some(&effort))
+                .expect("an undeclared provider checks nothing");
         }
     }
 
@@ -922,10 +933,19 @@ mod tests {
         }
     }
 
+    const CHAT: crate::client::RigProtocol = crate::client::RigProtocol::Chat;
+
+    fn omit(reason: ReasoningControlFallbackReason) -> OffDecision {
+        OffDecision::Omit {
+            notice: Some(reason),
+        }
+    }
+
     /// The Chat wire's response to an explicit off intent, in decision order.
-    /// No endpoint or model-name inference: only what the operator declared.
+    /// No endpoint or model-name inference: only what the operator declared,
+    /// plus the catalog's "does not reason" fact for the notice alone.
     #[test]
-    fn off_decision_follows_the_four_steps() {
+    fn off_decision_follows_the_steps_on_the_chat_wire() {
         // 1. Explicit `false` refuses, whatever else is declared.
         let mut provider = test_provider("https://gw.example/v1");
         provider.reasoning_can_disable = Some(false);
@@ -937,7 +957,10 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        assert_eq!(resolve_off_decision(&provider, "m"), OffDecision::Refuse);
+        assert_eq!(
+            resolve_off_decision(&provider, "m", CHAT),
+            OffDecision::Refuse
+        );
         // 2. An exact-model mechanism is encoded as that mechanism — any of them.
         let mut provider = test_provider("https://gw.example/v1");
         provider.thinking_off = Some(
@@ -952,17 +975,17 @@ mod tests {
             .collect(),
         );
         assert_eq!(
-            resolve_off_decision(&provider, "template"),
+            resolve_off_decision(&provider, "template", CHAT),
             OffDecision::Mechanism(codex_client::ThinkingOff::ChatTemplateKwargs)
         );
         assert_eq!(
-            resolve_off_decision(&provider, "word"),
+            resolve_off_decision(&provider, "word", CHAT),
             OffDecision::Mechanism(codex_client::ThinkingOff::EffortNone)
         );
         // The entry is bound to the exact model id.
         assert_eq!(
-            resolve_off_decision(&provider, "word-Other"),
-            OffDecision::VendorDefault(ReasoningControlFallbackReason::OffEncodingUnknown)
+            resolve_off_decision(&provider, "word-Other", CHAT),
+            omit(ReasoningControlFallbackReason::OffEncodingUnknown)
         );
         // 3. `true` states the capability but names no encoding: nothing is
         //    inferred from the endpoint or the model name, so it falls back
@@ -976,24 +999,154 @@ mod tests {
             "anything",
         ] {
             assert_eq!(
-                resolve_off_decision(&provider, model),
-                OffDecision::VendorDefault(
-                    ReasoningControlFallbackReason::CapabilityWithoutEncoding
-                ),
+                resolve_off_decision(&provider, model, CHAT),
+                omit(ReasoningControlFallbackReason::CapabilityWithoutEncoding),
                 "{model}: no built-in knowledge of endpoints or names"
             );
         }
-        // 4. Nothing declared: the vendor default decides, with the other reason.
+        // 4. Nothing declared and the catalog says the model never thinks:
+        //    nothing is sent and nothing is reported.
         let provider = test_provider("https://gw.example/v1");
         assert_eq!(
-            resolve_off_decision(&provider, "m"),
-            OffDecision::VendorDefault(ReasoningControlFallbackReason::OffEncodingUnknown)
+            resolve_off_decision(&provider, "MiniMaxAI/MiniMax-M2.5", CHAT),
+            OffDecision::Omit { notice: None }
+        );
+        // 5. Nothing declared: the deployment default decides, and the user
+        //    is told. A catalog `toggle` or tiers alone decide nothing.
+        for model in ["m", "deepseek-v4-pro", "glm-5.3", "qwen3-coder-plus"] {
+            assert_eq!(
+                resolve_off_decision(&provider, model, CHAT),
+                omit(ReasoningControlFallbackReason::OffEncodingUnknown),
+                "{model}"
+            );
+        }
+    }
+
+    /// The same decision on the two wires with one standard off spelling. A
+    /// `thinking_off` entry is not read there (the startup validation refuses
+    /// it on these wires), and a catalog `toggle` alone sends nothing.
+    #[test]
+    fn off_decision_on_the_anthropic_and_responses_wires() {
+        for wire in [
+            crate::client::RigProtocol::Anthropic,
+            crate::client::RigProtocol::Responses,
+        ] {
+            // 1. Explicit `false` refuses before anything is sent.
+            let mut provider = test_provider("https://gw.example/v1");
+            provider.reasoning_can_disable = Some(false);
+            assert_eq!(
+                resolve_off_decision(&provider, "m", wire),
+                OffDecision::Refuse
+            );
+            // 2 is Chat-only: an entry here is not a mechanism on this wire.
+            let mut provider = test_provider("https://gw.example/v1");
+            provider.thinking_off = Some(
+                [(
+                    "m".to_owned(),
+                    codex_client::ThinkingOff::ChatTemplateKwargs,
+                )]
+                .into_iter()
+                .collect(),
+            );
+            assert_eq!(
+                resolve_off_decision(&provider, "m", wire),
+                omit(ReasoningControlFallbackReason::OffEncodingUnknown)
+            );
+            // 3. Explicit `true`: the wire's standard spelling.
+            let mut provider = test_provider("https://gw.example/v1");
+            provider.reasoning_can_disable = Some(true);
+            for model in ["m", "glm-5.3", "MiniMaxAI/MiniMax-M2.5"] {
+                assert_eq!(
+                    resolve_off_decision(&provider, model, wire),
+                    OffDecision::ProtocolDefault,
+                    "{model}"
+                );
+            }
+            // 4 and 5 as on Chat.
+            let provider = test_provider("https://gw.example/v1");
+            assert_eq!(
+                resolve_off_decision(&provider, "MiniMaxAI/MiniMax-M2.5", wire),
+                OffDecision::Omit { notice: None }
+            );
+            for model in ["m", "deepseek-v4-pro", "glm-5.3"] {
+                assert_eq!(
+                    resolve_off_decision(&provider, model, wire),
+                    omit(ReasoningControlFallbackReason::OffEncodingUnknown),
+                    "{model}"
+                );
+            }
+        }
+    }
+
+    /// Only `effort = none` is an off intent: a positive tier, or no effort
+    /// at all, never reaches the decision.
+    #[test]
+    fn only_the_none_effort_is_an_explicit_off_request() {
+        let request = |effort: Option<ReasoningEffort>| codex_api::ResponsesApiRequest {
+            model: "m".into(),
+            stream: true,
+            service_tier: None,
+            input: vec![],
+            tools: None,
+            tool_choice: "auto".into(),
+            parallel_tool_calls: false,
+            max_output_tokens: None,
+            reasoning: effort.map(|effort| codex_api::Reasoning {
+                effort: Some(effort),
+                summary: None,
+                context: None,
+            }),
+            store: false,
+            stream_options: None,
+            include: vec![],
+            prompt_cache_key: None,
+            text: None,
+            client_metadata: None,
+            access_programs: None,
+        };
+        assert!(is_explicit_off(&request(Some(ReasoningEffort::None))));
+        assert!(!is_explicit_off(&request(Some(ReasoningEffort::High))));
+        assert!(!is_explicit_off(&request(Some(ReasoningEffort::Low))));
+        assert!(!is_explicit_off(&request(None)));
+    }
+
+    /// The notice exists only for an omission that carries a reason.
+    #[test]
+    fn the_notice_is_emitted_only_by_an_omission_that_has_one() {
+        for reason in [
+            ReasoningControlFallbackReason::OffEncodingUnknown,
+            ReasoningControlFallbackReason::CapabilityWithoutEncoding,
+        ] {
+            let Some(codex_api::ResponseEvent::ReasoningControl(event)) =
+                omit(reason).omission_notice()
+            else {
+                panic!("an omitted off request with a reason is reported");
+            };
+            assert_eq!(event.requested, ReasoningEffort::None);
+            assert_eq!(
+                event.effective,
+                codex_protocol::protocol::ReasoningControlEffective::VendorDefault
+            );
+            assert_eq!(event.reason, Some(reason));
+        }
+        assert!(
+            OffDecision::Omit { notice: None }
+                .omission_notice()
+                .is_none()
+        );
+        assert!(OffDecision::ProtocolDefault.omission_notice().is_none());
+        assert!(OffDecision::Refuse.omission_notice().is_none());
+        assert!(
+            OffDecision::Mechanism(codex_client::ThinkingOff::ChatTemplateKwargs)
+                .omission_notice()
+                .is_none()
         );
     }
 
-    /// The refusal names the model, the tiers and the knob to change.
+    /// The refusal names the model, the tiers, the knob to change and the
+    /// requests to stop making; the wire without tiers names the rest.
     #[test]
-    fn off_refusal_names_model_tiers_and_knob() {
+    fn off_refusal_names_model_tiers_knob_and_the_switch() {
         let declared = levels(&["low", "high", "max"]).expect("tiers");
         let message = OffDecision::refusal_message(
             "the effort tiers declared for model `GLM-5.3-Flash`",
@@ -1003,5 +1156,13 @@ mod tests {
         assert!(message.contains("GLM-5.3-Flash"));
         assert!(message.contains("`max`"));
         assert!(message.contains("reasoning_can_disable"));
+        assert!(message.contains("NUWAX_DISABLE_THINKING"));
+        assert!(message.contains("CODEX_DISABLE_THINKING"));
+
+        let message = OffDecision::declared_false_message("glm-5.3");
+        assert!(message.contains("`glm-5.3`"));
+        assert!(message.contains("reasoning_can_disable = false"));
+        assert!(message.contains("reasoning_can_disable = true"));
+        assert!(message.contains("NUWAX_DISABLE_THINKING"));
     }
 }

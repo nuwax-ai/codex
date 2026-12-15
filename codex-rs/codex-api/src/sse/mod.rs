@@ -11,3 +11,4 @@ pub use responses::ResponsesStreamEvent;
 pub use responses::process_responses_event;
 pub use responses::spawn_response_stream;
 pub use responses_policy::spawn_strict_response_stream;
+pub use responses_policy::spawn_strict_response_stream_with_lead;

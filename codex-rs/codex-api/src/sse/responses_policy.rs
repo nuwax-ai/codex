@@ -3,6 +3,7 @@
 use super::responses::ResponsesStreamEvent;
 use crate::ApiError;
 use crate::ResponseStream;
+use crate::common::ResponseEvent;
 use codex_client::StreamResponse;
 use serde_json::Value;
 use std::sync::Arc;
@@ -88,11 +89,25 @@ pub fn spawn_strict_response_stream(
     idle_timeout: Duration,
     turn_state: Option<Arc<OnceLock<String>>>,
 ) -> ResponseStream {
+    spawn_strict_response_stream_with_lead(response, idle_timeout, turn_state, None)
+}
+
+/// [`spawn_strict_response_stream`] with an event to emit before anything the
+/// body carries: a fact about the request the SSE cannot express, such as a
+/// control the bridge omitted on purpose (fork 2026-12-14). It is sent in the
+/// decoder's own task, so it is ordered ahead of every stream event.
+pub fn spawn_strict_response_stream_with_lead(
+    response: StreamResponse,
+    idle_timeout: Duration,
+    turn_state: Option<Arc<OnceLock<String>>>,
+    lead: Option<ResponseEvent>,
+) -> ResponseStream {
     super::responses::spawn_response_stream_with_policy(
         response,
         idle_timeout,
         /*telemetry*/ None,
         turn_state,
         ResponseStreamPolicy::Strict,
+        lead,
     )
 }

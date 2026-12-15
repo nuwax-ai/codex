@@ -51,15 +51,21 @@ pub fn spawn_response_stream(
         telemetry,
         turn_state,
         ResponseStreamPolicy::Native,
+        /*lead*/ None,
     )
 }
 
+/// `lead` is an event about the request that the body cannot carry — a control
+/// the caller decided and left out (fork 2026-12-14). It is sent in the
+/// decoder's own task before every header and body event, so it is ordered
+/// ahead of the stream and never lost between two channels.
 pub(super) fn spawn_response_stream_with_policy(
     stream_response: StreamResponse,
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     turn_state: Option<Arc<OnceLock<String>>>,
     policy: ResponseStreamPolicy,
+    lead: Option<ResponseEvent>,
 ) -> ResponseStream {
     let mut rate_limit_snapshots = parse_all_rate_limits(&stream_response.headers);
     if policy == ResponseStreamPolicy::Strict {
@@ -100,6 +106,9 @@ pub(super) fn spawn_response_stream_with_policy(
     }
     let (tx_event, rx_event) = mpsc::channel::<Result<ResponseEvent, ApiError>>(1600);
     tokio::spawn(async move {
+        if let Some(lead) = lead {
+            let _ = tx_event.send(Ok(lead)).await;
+        }
         if let Some(model) = server_model {
             let _ = tx_event.send(Ok(ResponseEvent::ServerModel(model))).await;
         }
@@ -1803,6 +1812,68 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, ResponseEvent::ModelVerifications(_)))
         );
+    }
+
+    /// Fork (2026-12-14): a lead event the caller decided — here the off
+    /// request the bridge omitted — is the first event of the stream, ahead
+    /// of the header events, and nothing else changes.
+    #[tokio::test]
+    async fn a_lead_event_is_emitted_before_the_header_events() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            OPENAI_MODEL_HEADER,
+            HeaderValue::from_static(CYBER_RESTRICTED_MODEL_FOR_TESTS),
+        );
+        let completed = json!({
+            "type": "response.completed",
+            "response": { "id": "resp-1" }
+        });
+        let sse = format!("event: response.completed\ndata: {completed}\n\n");
+        let stream_response = || StreamResponse {
+            status: StatusCode::OK,
+            headers: headers.clone(),
+            bytes: Box::pin(stream::iter(vec![Ok(Bytes::from(sse.clone()))])),
+        };
+        let control = crate::ReasoningControlEvent {
+            requested: codex_protocol::openai_models::ReasoningEffort::None,
+            effective: codex_protocol::protocol::ReasoningControlEffective::VendorDefault,
+            reason: Some(
+                codex_protocol::protocol::ReasoningControlFallbackReason::OffEncodingUnknown,
+            ),
+        };
+
+        let mut with_lead = crate::spawn_strict_response_stream_with_lead(
+            stream_response(),
+            idle_timeout(),
+            /*turn_state*/ None,
+            Some(ResponseEvent::ReasoningControl(control.clone())),
+        );
+        let first = with_lead
+            .rx_event
+            .recv()
+            .await
+            .expect("the lead event")
+            .expect("expected ok event");
+        let ResponseEvent::ReasoningControl(event) = first else {
+            panic!("expected the lead event, got {first:?}");
+        };
+        assert_eq!(event, control);
+        let second = with_lead.rx_event.recv().await.expect("a next event");
+        assert!(
+            matches!(second, Ok(ResponseEvent::ServerModel(_))),
+            "{second:?}"
+        );
+
+        // Without a lead the same response starts with its header events.
+        let mut without_lead =
+            crate::spawn_strict_response_stream(stream_response(), idle_timeout(), None);
+        let first = without_lead
+            .rx_event
+            .recv()
+            .await
+            .expect("a first event")
+            .expect("expected ok event");
+        assert!(matches!(first, ResponseEvent::ServerModel(_)), "{first:?}");
     }
 
     #[tokio::test]

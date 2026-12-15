@@ -7,22 +7,29 @@
 //! pipeline (role rewriting, message merging, tool filtering, reasoning
 //! envelopes) is never entered.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use codex_api::AccessPrograms;
 use codex_api::ApiError;
 use codex_api::Provider;
+use codex_api::Reasoning;
 use codex_api::ResponseEvent;
 use codex_api::ResponseStream;
 use codex_api::ResponsesApiRequest;
+use codex_api::ResponsesApiTools;
 use codex_api::SharedAuthProvider;
+use codex_api::StreamOptions;
 use codex_api::StreamResponse;
+use codex_api::TextControls;
 use codex_api::TransportError;
 use codex_protocol::models::{FunctionCallOutputBody, ResponseItem};
 use futures::StreamExt;
 use http::HeaderMap;
 use rig_core::http_client::HttpClientExt;
+use serde::Serialize;
 
 /// Cassette handle the stream pump fills with the raw wire SSE bytes when
 /// recording (same shape as the Chat/Anthropic event recorder). `None` = no
@@ -140,6 +147,31 @@ async fn stream_responses_via_rig_inner(
     final_request_recorder: crate::FinalRequestRecorder,
     context: crate::wire_budget::RigCallContext,
 ) -> Result<ResponseStream, ApiError> {
+    // Fork (2026-12-14): an explicit off request follows the same decision
+    // here as on the Chat and Anthropic wires. A declared `false` is refused
+    // before anything leaves; an omission leaves the whole `reasoning` field
+    // out of the body (`serialize_wire_request`) and is reported once the
+    // request is accepted. `ProtocolDefault` — the operator declared the
+    // capability — is the verbatim passthrough as before.
+    let off_decision = crate::reasoning_effort::is_explicit_off(request).then(|| {
+        crate::reasoning_effort::resolve_off_decision(
+            api_provider,
+            &request.model,
+            crate::RigProtocol::Responses,
+        )
+    });
+    if matches!(
+        off_decision,
+        Some(crate::reasoning_effort::OffDecision::Refuse)
+    ) {
+        return Err(ApiError::InvalidRequest {
+            message: crate::reasoning_effort::OffDecision::declared_false_message(&request.model),
+        });
+    }
+    let omit_reasoning = matches!(
+        off_decision,
+        Some(crate::reasoning_effort::OffDecision::Omit { .. })
+    );
     let network_permit = context.acquire_network_permit(api_provider.base_url.as_str())?;
     let (base_url, query) = crate::client::endpoint(&api_provider.base_url, api_provider)?;
     let mut headers = crate::client::with_identity_headers(api_provider.headers.clone());
@@ -233,8 +265,10 @@ async fn stream_responses_via_rig_inner(
     // request can pass the local check (which reserved `min(cap, room)`) while
     // the wire still declares `min(requested, window/2)` — a gateway validating
     // input+output then rejects it (window 1100 / input 875 / sent 550).
-    let mut body = serde_json::to_vec(&wire_request).map_err(|error| ApiError::InvalidRequest {
-        message: format!("failed to serialize responses request: {error}"),
+    let mut body = serialize_wire_request(&wire_request, omit_reasoning).map_err(|error| {
+        ApiError::InvalidRequest {
+            message: format!("failed to serialize responses request: {error}"),
+        }
     })?;
     if budget
         .context_window_tokens
@@ -245,8 +279,10 @@ async fn stream_responses_via_rig_inner(
             .map(|value| crate::wire_images::measure(crate::RigProtocol::Responses, &value));
         if let Some(tightened) = budget.tightened_output_tokens(body.len(), image_costs) {
             wire_request.max_output_tokens = Some(tightened);
-            body = serde_json::to_vec(&wire_request).map_err(|error| ApiError::InvalidRequest {
-                message: format!("failed to serialize responses request: {error}"),
+            body = serialize_wire_request(&wire_request, omit_reasoning).map_err(|error| {
+                ApiError::InvalidRequest {
+                    message: format!("failed to serialize responses request: {error}"),
+                }
             })?;
             budget.output_tokens = Some(tightened);
             tracing::debug!(
@@ -341,10 +377,110 @@ async fn stream_responses_via_rig_inner(
 
     // Use the complete Codex decoder: headers and metadata events carry
     // model selection, rate limits, and moderation state outside item events.
-    let mut stream =
-        codex_api::spawn_strict_response_stream(stream_response, idle_timeout, turn_state);
+    // An omitted off request is the stream's first event (fork 2026-12-14):
+    // the request has been accepted by now, and nothing in the body says it.
+    let mut stream = codex_api::spawn_strict_response_stream_with_lead(
+        stream_response,
+        idle_timeout,
+        turn_state,
+        off_decision.and_then(crate::reasoning_effort::OffDecision::omission_notice),
+    );
     stream.upstream_request_id = request_id.lock().ok().and_then(|slot| slot.clone());
     Ok(stream)
+}
+
+/// A Responses request as the passthrough serializes it: the same fields in
+/// `ResponsesApiRequest`'s declaration order, borrowed. It exists for one
+/// case — an omitted off request must leave the whole `reasoning` field out,
+/// and the owned struct has no `skip_serializing_if` on it, so `None` there
+/// would send `"reasoning": null`. Borrowing keeps the owned struct's
+/// byte-for-byte serialization (the raw tools JSON included); a
+/// `serde_json::Value` round-trip would reorder keys and re-encode numbers.
+#[derive(Serialize)]
+struct WireRequest<'a> {
+    model: &'a str,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service_tier: Option<&'a str>,
+    input: &'a [ResponseItem],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<&'a ResponsesApiTools>,
+    tool_choice: &'a str,
+    parallel_tool_calls: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<&'a Reasoning>,
+    store: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<&'a StreamOptions>,
+    include: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a TextControls>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_metadata: Option<&'a HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access_programs: Option<&'a AccessPrograms>,
+}
+
+impl<'a> From<&'a ResponsesApiRequest> for WireRequest<'a> {
+    fn from(request: &'a ResponsesApiRequest) -> Self {
+        // Exhaustive on purpose: a field added upstream fails to compile here
+        // instead of being dropped from the projected body.
+        let ResponsesApiRequest {
+            model,
+            stream,
+            service_tier,
+            input,
+            tools,
+            tool_choice,
+            parallel_tool_calls,
+            max_output_tokens,
+            reasoning,
+            store,
+            stream_options,
+            include,
+            prompt_cache_key,
+            text,
+            client_metadata,
+            access_programs,
+        } = request;
+        Self {
+            model,
+            stream: *stream,
+            service_tier: service_tier.as_deref(),
+            input,
+            tools: tools.as_ref(),
+            tool_choice,
+            parallel_tool_calls: *parallel_tool_calls,
+            max_output_tokens: *max_output_tokens,
+            reasoning: reasoning.as_ref(),
+            store: *store,
+            stream_options: stream_options.as_ref(),
+            include,
+            prompt_cache_key: prompt_cache_key.as_deref(),
+            text: text.as_ref(),
+            client_metadata: client_metadata.as_ref(),
+            access_programs: access_programs.as_ref(),
+        }
+    }
+}
+
+/// Serialize a Responses request for the wire in the owned struct's exact
+/// shape. `omit_reasoning` leaves the whole `reasoning` field out; every
+/// other case takes the owned struct's own serialization untouched.
+fn serialize_wire_request(
+    request: &ResponsesApiRequest,
+    omit_reasoning: bool,
+) -> Result<Vec<u8>, serde_json::Error> {
+    if !omit_reasoning {
+        return serde_json::to_vec(request);
+    }
+    let mut wire_request = WireRequest::from(request);
+    wire_request.reasoning = None;
+    serde_json::to_vec(&wire_request)
 }
 
 /// Request-time cross-protocol projection: history recorded on the

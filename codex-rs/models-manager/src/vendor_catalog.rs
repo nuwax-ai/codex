@@ -253,6 +253,29 @@ pub fn reasoning_toggle_for(slug: &str) -> Option<bool> {
     resolve(slug).map(|entry| entry.reasoning_toggle)
 }
 
+/// Whether the bundled catalog states, for a model name that belongs to
+/// exactly one vendor, that the model does not reason (`reasoning: false`).
+/// Fork (2026-12-14): an explicit "turn thinking off" request sends no
+/// parameter when the engine has no declared off encoding for the model, and
+/// this decides whether to tell the user — a model that never thought needs
+/// no warning.
+///
+/// Only an explicit `false` counts, and only under an unambiguous name: a slug
+/// listed by several vendors could be any of them. An unknown name, a missing
+/// or malformed flag and a catalog that failed to parse all answer `false`.
+/// Nothing is ever *sent* on this answer; it chooses between silence and a
+/// notice.
+pub fn states_no_reasoning(slug: &str) -> bool {
+    let Some(catalog) = bundled() else {
+        return false;
+    };
+    let mut entries = catalog.entries_for_slug(slug);
+    entries.len() == 1
+        && entries
+            .pop()
+            .is_some_and(|entry| entry.reasoning_declared == Some(false))
+}
+
 #[derive(Debug, Deserialize)]
 struct CatalogFile {
     // Present in every models.dev snapshot; retained for fidelity, not read.
@@ -278,6 +301,10 @@ pub struct VendorModel {
     /// models.dev's boolean "this model reasons" flag. Tier *lists* are the
     /// overlay's job — a bare boolean invents no tiers.
     pub reasons: bool,
+    /// The same flag before the `false` default is applied: `None` when the
+    /// row does not state it. Only an explicit `false` is evidence that a
+    /// model does not think (see `states_no_reasoning`).
+    pub reasoning_declared: Option<bool>,
     /// models.dev's `reasoning_options` carries a `toggle` entry: the model
     /// can be switched between thinking and not thinking, independently of
     /// whatever effort tiers it also takes (fork, 2026-12-04). Read as a fact
@@ -360,6 +387,7 @@ impl VendorCatalog {
             let Some(model) = payload.get("models").and_then(|m| m.get(original)) else {
                 continue;
             };
+            let reasoning_declared = model.get("reasoning").and_then(Value::as_bool);
             entries.push(VendorModel {
                 provider: provider.clone(),
                 slug: slug.to_string(),
@@ -398,10 +426,8 @@ impl VendorCatalog {
                     .and_then(|interleaved| interleaved.get("field"))
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                reasons: model
-                    .get("reasoning")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                reasons: reasoning_declared.unwrap_or(false),
+                reasoning_declared,
                 reasoning_toggle: model
                     .get("reasoning_options")
                     .and_then(Value::as_array)
@@ -650,5 +676,70 @@ mod reasoning_toggle_tests {
         assert_eq!(reasoning_toggle_for("glm-5.3-flash"), Some(false));
         // A self-hosted id has no row: no answer by name.
         assert_eq!(reasoning_toggle_for("qwen4-35b-a3b"), None);
+    }
+}
+
+#[cfg(test)]
+mod states_no_reasoning_tests {
+    use super::Value;
+    use super::{bundled, states_no_reasoning};
+
+    /// Only an explicit `reasoning: false` under a single vendor silences the
+    /// "not turned off" notice; everything else keeps it.
+    #[test]
+    fn only_an_explicit_false_under_one_vendor_counts() {
+        // Stated `false`, one vendor.
+        assert!(states_no_reasoning("MiniMaxAI/MiniMax-M2.5"));
+        assert!(states_no_reasoning("Qwen/Qwen2.5-7B-Instruct"));
+        // The operator's casing reads the same row.
+        assert!(states_no_reasoning("qwen/qwen2.5-7b-instruct"));
+        // A reasoning model.
+        assert!(!states_no_reasoning("glm-5.3"));
+        // No row at all.
+        assert!(!states_no_reasoning("qwen4-35b-a3b"));
+    }
+
+    /// A name several vendors share is not read, even when every row says
+    /// `false`: the request could be any of them.
+    #[test]
+    fn a_slug_shared_by_several_vendors_is_not_read() {
+        let catalog = bundled().expect("the bundled snapshot parses");
+        let entries = catalog.entries_for_slug("qwen3-coder-plus");
+        assert!(entries.len() > 1, "the anchor needs a shared slug");
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.reasoning_declared == Some(false))
+        );
+        assert!(!states_no_reasoning("qwen3-coder-plus"));
+    }
+
+    /// The flag is kept as stated: today every row carries it, and this anchor
+    /// fails if a refresh drops it — the `false` default must not hide the loss.
+    #[test]
+    fn every_row_states_whether_it_reasons() {
+        let catalog = bundled().expect("the bundled snapshot parses");
+        let mut rows = 0usize;
+        let mut non_reasoning = 0usize;
+        for models in catalog
+            .providers
+            .values()
+            .filter_map(|provider| provider.get("models").and_then(Value::as_object))
+        {
+            for (key, model) in models {
+                let stated = model.get("reasoning").and_then(Value::as_bool);
+                assert!(
+                    stated.is_some(),
+                    "{key}: the catalog no longer states whether this model reasons"
+                );
+                rows += 1;
+                non_reasoning += usize::from(stated == Some(false));
+            }
+        }
+        assert_eq!(
+            (rows, non_reasoning),
+            (257, 54),
+            "this snapshot's rows and its non-reasoning rows"
+        );
     }
 }

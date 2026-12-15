@@ -106,8 +106,35 @@ async fn output_config_wins_over_a_catalog_row_that_says_adaptive() {
 #[tokio::test]
 async fn an_explicit_off_is_untouched_by_the_style() {
     // The style is about positive tiers only; an off keeps rig's
-    // `thinking: disabled` spelling whatever the style says.
-    let body = run(Some(ReasoningEffort::None), None, Some("adaptive")).await;
+    // `thinking: disabled` spelling whatever the style says. Since
+    // 2026-12-14 that spelling goes out only when the operator states the
+    // capability; see `off_decision_all_wires_tests.rs` for the rest.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = provider(listener.local_addr().unwrap(), None, Some("adaptive"));
+    provider.reasoning_can_disable = Some(true);
+    let server =
+        tokio::spawn(
+            async move { support::serve_payload(&listener, support::ANTHROPIC_SSE).await },
+        );
+    let mut request = support::request(vec![support::user()]);
+    request.reasoning = Some(codex_api::Reasoning {
+        effort: Some(ReasoningEffort::None),
+        summary: None,
+        context: None,
+    });
+    let auth: SharedAuthProvider = Arc::new(support::DummyAuth);
+    let mut stream = stream_via_rig(
+        &request,
+        &provider,
+        &auth,
+        http::HeaderMap::new(),
+        RigProtocol::Anthropic,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("the request reaches the wire");
+    while futures::StreamExt::next(&mut stream).await.is_some() {}
+    let body = server.await.unwrap()["body"].clone();
     assert_eq!(body["thinking"], serde_json::json!({"type": "disabled"}));
     assert!(body.get("output_config").is_none(), "{body}");
 }

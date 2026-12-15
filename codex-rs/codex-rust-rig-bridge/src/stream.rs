@@ -284,18 +284,15 @@ fn stream_via_rig_attempt(
                 }
             }
         }
-        // Fork (2026-12-04, plan §2.0): the Chat wire's response to an explicit
-        // "reasoning off" intent, resolved once per request from the provider's
-        // declarations and the verified-route table, then shared by the gate
-        // (below) and the encoder so the two cannot disagree. Only an explicit
-        // `Some(ReasoningEffort::None)` consults it; positive tiers keep the
-        // tier gate and the `reasoning_effort` encoding.
-        let off_decision = (protocol == RigProtocol::Chat
-            && matches!(
-                request.reasoning.as_ref().and_then(|r| r.effort.as_ref()),
-                Some(codex_protocol::openai_models::ReasoningEffort::None)
-            ))
-        .then(|| crate::reasoning_effort::resolve_off_decision(api_provider, &request.model));
+        // Fork (2026-12-04, plan §2.0; every wire since 2026-12-14): the
+        // response to an explicit "reasoning off" intent, resolved once per
+        // request from the provider's declarations and shared by the gate
+        // (below), the encoder and the notice so the three cannot disagree.
+        // Only an explicit `Some(ReasoningEffort::None)` consults it;
+        // positive tiers keep the tier gate and their own encoding.
+        let off_decision = crate::reasoning_effort::is_explicit_off(request).then(|| {
+            crate::reasoning_effort::resolve_off_decision(api_provider, &request.model, protocol)
+        });
         let (mut completion_request, tool_meta) =
             crate::convert_request::responses_request_to_completion_request_with_off_decision(
                 &conversion_request,
@@ -607,34 +604,42 @@ fn stream_via_rig_attempt(
         };
         // The "can reasoning be turned off" axis (fork 2026-12-04): the
         // provider's explicit setting, else a `thinking_off` mechanism, else
-        // the vendor catalog's `toggle`, else false. Resolved once so the
-        // Anthropic typed channel and the Chat gate cannot disagree.
+        // the vendor catalog's `toggle`, else false. Resolved once for rig's
+        // typed Anthropic channel. An explicit off request never depends on
+        // it: the off decision above answers that, on every wire.
         let can_disable =
             crate::reasoning_effort::resolve_can_disable(api_provider, &request.model);
-        if protocol == RigProtocol::Chat {
-            match off_decision {
-                // An explicit off intent is governed by the Off decision: the
-                // decision already consulted `reasoning_can_disable`, the
-                // mechanism and the verified routes. Sending it through the
-                // tier gate would refuse an unknown model the moment tiers are
-                // declared, before any encoding could be chosen.
-                Some(crate::reasoning_effort::OffDecision::Refuse) => {
-                    return Err(ApiError::InvalidRequest {
-                        message: crate::reasoning_effort::OffDecision::refusal_message(
-                            &tiers_source,
-                            &declared_levels,
-                            &request.model,
-                        ),
-                    });
-                }
-                Some(_) => {}
-                // Positive tiers and an unset effort keep the tier gate.
-                None => {
+        match off_decision {
+            // An explicit off intent is governed by the off decision on every
+            // wire: the decision already consulted `reasoning_can_disable` and
+            // the mechanism (the catalog only decides whether a notice is
+            // sent). Sending it through the tier gate would refuse an unknown
+            // model the moment tiers are declared, before any encoding could
+            // be chosen. A declared `false` is refused here, before any bytes
+            // leave — on Anthropic too, where rig's typed channel used to
+            // refuse it while building the request.
+            Some(crate::reasoning_effort::OffDecision::Refuse) => {
+                // With no declared tiers there is no tier list to print.
+                let message = if tiers_source.is_empty() {
+                    crate::reasoning_effort::OffDecision::declared_false_message(&request.model)
+                } else {
+                    crate::reasoning_effort::OffDecision::refusal_message(
+                        &tiers_source,
+                        &declared_levels,
+                        &request.model,
+                    )
+                };
+                return Err(ApiError::InvalidRequest { message });
+            }
+            Some(_) => {}
+            // Positive tiers and an unset effort keep the Chat tier gate.
+            // Anthropic hands its tiers to rig's typed channel instead.
+            None => {
+                if protocol == RigProtocol::Chat {
                     crate::reasoning_effort::check_declared(
                         &tiers_source,
                         &declared_levels,
                         request.reasoning.as_ref().and_then(|r| r.effort.as_ref()),
-                        can_disable,
                     )?;
                 }
             }
@@ -695,22 +700,17 @@ fn stream_via_rig_attempt(
 
         let (tx, rx) = mpsc::channel(RESPONSE_STREAM_CHANNEL_CAPACITY);
 
-        // Fork (2026-12-04, plan §2.0): the request went out with the vendor
-        // default although the user explicitly turned reasoning off. Say so
-        // before the first model event; core turns this into a per-turn notice
-        // (never an assistant message) and dedupes per turn, so retries and
-        // tool continuations within one turn report it once.
-        if let Some(crate::reasoning_effort::OffDecision::VendorDefault(reason)) = off_decision {
-            let _ = tx
-                .send(Ok(codex_api::ResponseEvent::ReasoningControl(
-                    codex_api::ReasoningControlEvent {
-                        requested: codex_protocol::openai_models::ReasoningEffort::None,
-                        effective:
-                            codex_protocol::protocol::ReasoningControlEffective::VendorDefault,
-                        reason: Some(reason),
-                    },
-                )))
-                .await;
+        // Fork (2026-12-04, plan §2.0): the request went out with the
+        // deployment default although the user explicitly turned reasoning
+        // off. Say so before the first model event; core turns this into a
+        // per-turn notice (never an assistant message) and dedupes per turn,
+        // so retries and tool continuations within one turn report it once.
+        // An omission without a reason (the catalog says the model never
+        // thinks) and a decision that did encode the off send nothing.
+        if let Some(notice) =
+            off_decision.and_then(crate::reasoning_effort::OffDecision::omission_notice)
+        {
+            let _ = tx.send(Ok(notice)).await;
         }
 
         let custom_tool_names = std::sync::Arc::new(tool_meta.custom_names);

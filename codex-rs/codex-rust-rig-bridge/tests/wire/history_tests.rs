@@ -316,8 +316,11 @@ async fn standalone_external_output_is_attributed_user_content_on_both_wires() {
     }
 }
 
+/// `thinking: disabled` goes out only on the operator's statement that the
+/// model can be turned off (2026-12-14); with nothing declared the request
+/// carries no thinking field at all (`off_decision_all_wires_tests.rs`).
 #[tokio::test]
-async fn none_effort_disables_anthropic_thinking_and_default_tier_is_standard() {
+async fn a_declared_capability_disables_anthropic_thinking_and_default_tier_is_standard() {
     let mut request = support::request(vec![support::user()]);
     request.reasoning = Some(Reasoning {
         effort: Some(ReasoningEffort::None),
@@ -325,10 +328,21 @@ async fn none_effort_disables_anthropic_thinking_and_default_tier_is_standard() 
         context: None,
     });
     request.service_tier = Some("default".into());
-    let (wire, _, _) = support::capture(&request, RigProtocol::Anthropic).await;
-    assert_eq!(wire["body"]["thinking"], json!({"type":"disabled"}));
-    assert_eq!(wire["body"]["service_tier"], "standard_only");
-    assert_eq!(wire["body"].get("output_config"), None);
+    let (body, events, error) =
+        support::run_with_provider(RigProtocol::Anthropic, &request, |provider| {
+            provider.reasoning_can_disable = Some(true);
+        })
+        .await;
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(body["thinking"], json!({"type":"disabled"}));
+    assert_eq!(body["service_tier"], "standard_only");
+    assert_eq!(body.get("output_config"), None);
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, codex_api::ResponseEvent::ReasoningControl(_))),
+        "an encoded off request is no fallback"
+    );
 }
 
 #[tokio::test]
