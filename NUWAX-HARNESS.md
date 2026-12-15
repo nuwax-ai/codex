@@ -184,6 +184,7 @@ nuwax-harness doctor --json
 | `NUWAX_REQUEST_MAX_RETRIES` | 可选非负整数，HTTP 请求重试次数，`0` 表示本层仅发一次 |
 | `NUWAX_STREAM_MAX_RETRIES` | 可选非负整数，流恢复/采样重试预算，`0` 禁用本层重试 |
 | `NUWAX_STREAM_IDLE_TIMEOUT_MS` | 可选正整数，流空闲超时，单位毫秒；不是整轮总时限。rig 0.47 起（引擎 0.18.59 之后）Chat/Anthropic 线上大于 300000（5 分钟）的值完整生效——更早的引擎在完全没有字节的静默段里最多只等 5 分钟 |
+| `NUWAX_DISABLE_THINKING` | 可选，别名 `CODEX_DISABLE_THINKING`，不需要随启动组。`true`/`1`/`yes`/`on`（不分大小写）= 把整轮运行的思考钉在关闭（等价于 `NUWAX_THINKING_CONFIG` 的 `force_off = true`），`/model`、Plan 模式、轮内设置更新、子代理都打不开；`false`/`0`/`no`/`off` 不起作用，其他取值启动报错并点名变量。与显式 `-c model_reasoning_effort=…` 同时给时 `-c` 胜出；与正档位的 `NUWAX_MODEL_REASONING_EFFORT` 冲突时启动报错并点名两边（完整合并表见 §5 的同名行）。发出什么由 provider 的声明决定：Chat 线有 `thinking_off` 条目按声明发；没声明的**不传思考参数**，TUI 与 `codex exec` 会提示本轮使用模型默认；只有显式 `reasoning_can_disable = false` 才在发请求前拒绝 |
 | `NUWAX_HOME` | 会话、配置、状态目录；不设时为 `~/.nuwax-harness`，可覆盖为外接盘或持久化卷绝对路径。旧拼写 `CODEX_HOME` 永久兼容（同时设置且值相同视为迁移期写法；值不同则启动报错，两个变量名都会出现在错误里） |
 
 `NUWAX_BRIDGE`、输出上限和重试变量必须随完整启动组使用，孤立设置会报错。
@@ -273,8 +274,8 @@ provider 常用字段：
 | `request_max_retries` / `stream_max_retries` / `stream_idle_timeout_ms` | 可选；重试与流空闲超时 |
 | `reasoning_effort_levels` | 可选；该网关的模型真实接受的 effort 档位(如 `["low","high","max"]`)，见 §4 |
 | `thinking_off` | 可选；Chat 线上"关闭思考"的显式机制，**按精确模型 id** 配置，如 `thinking_off = { "qwen4-35b-a3b" = "chat_template_kwargs", "qwen3.8-27b" = "none" }`。机制取值：`chat_template_kwargs`（vLLM/sglang/Qwen 模板开关）→ 发 `chat_template_kwargs = { enable_thinking = false }` 并省略 `reasoning_effort`；`none`（OpenAI 写法）→ 只发 `reasoning_effort = "none"`。命中条目时按声明编码；**未配置时引擎不推断任何端点或模型名**，走"省略 + 提示本轮使用厂商默认"（见下面 `reasoning_can_disable` 行的决策顺序）。写哪种取决于你的部署（模板/启动参数），请用抓包或 `/tokenize` 确认后显式声明。仅 **chat wire + rig 桥**（其它 wire/桥在配置加载期拒绝，避免"配置了却没生效"）；未知机制值同样在加载期报错（2026-12-04 起，`none` 于 2026-12-05 加入） |
-| `reasoning_can_disable` | 可选，三态：`true` = 显式关闭合法；`false` = 关闭在发请求前拒绝（须与 `reasoning_effort_levels` 同配，且不得与非空 `thinking_off` 并存，否则加载期报错）；不设 = 有 `thinking_off` 机制 ⇒ true，否则厂商目录该模型有 `toggle` ⇒ true，否则沿用"声明档位即始终思考"。**provider 级**：会整体覆盖目录的按模型推断，只在单模型家族的 provider 上声明。与 `reasoning_effort_levels`（允许档位）、`thinking_off`（怎么编码关闭）三轴独立。**Chat 显式 Off 的决策顺序**：`false` → 本地拒绝；精确模型 `thinking_off` 条目 → 按声明编码；`true` → 只声明能力、不指明写法，落到下一步；其余 → 省略 + 提示"本轮使用厂商默认"。引擎不内置任何按端点/模型名的表（2026-12-05 起） |
-| `thinking_effort_style` | 可选（2026-12-06）：**Anthropic 线**上"正档位"的写法。`adaptive` = `thinking: {"type":"adaptive"}` 与 `output_config.effort` 并发（MiMo Token Plan、MiniMax M3 / M3.1-Flash 实测只认这种）；`output_config` = 只发 `output_config.effort`（GLM-5.3-Flash Coding Plan 实测只认这种；也是不设时的默认形状）。网关对两种写法都回 200 却只执行一种，所以写错不会报错、只是不生效——请用抓包或思考长度对照确认后声明。仅 **anthropic wire + rig 桥**读取；配在 chat/responses 或 genai provider 上在加载期报错点名；值不在词表同样加载期报错。不影响显式 Off（仍为 `thinking:disabled`），不影响档位校验 |
+| `reasoning_can_disable` | 可选，三态：`true` = 显式关闭合法，按当前协议的标准写法关（Anthropic 发 `thinking: {"type":"disabled"}`，Responses 原样发 `effort: "none"`；Chat 没有标准写法，落到下面的"不传参数"）；`false` = 关闭在发请求前拒绝，三条线都是，可以单独设置，不需要同时声明 `reasoning_effort_levels`；但不得与非空 `thinking_off` 并存，否则加载期报错）；不设 = 不声明任何事，显式关闭请求**不传参数**。**provider 级**：对同一 provider 的所有模型生效，只在单模型家族的 provider 上声明。与 `reasoning_effort_levels`（允许档位）、`thinking_off`（怎么编码关闭）三轴独立。**显式关闭的决策顺序（三条线共用，2026-12-14）**：`false` → 发请求前拒绝，文案点名 `NUWAX_DISABLE_THINKING`；Chat 线精确模型有 `thinking_off` 条目 → 按声明编码；Anthropic / Responses 线 `true` → 标准写法；其余 → **不传参数**，由部署默认决定，并提示"本轮使用模型默认"——模型在厂商目录里明确记着不思考、且模型名只属于一家时不提示。目录只决定发不发提示，不决定发什么；引擎不内置任何按端点/模型名的表 |
+| `thinking_effort_style` | 可选（2026-12-06）：**Anthropic 线**上"正档位"的写法。`adaptive` = `thinking: {"type":"adaptive"}` 与 `output_config.effort` 并发（MiMo Token Plan、MiniMax M3 / M3.1-Flash 实测只认这种）；`output_config` = 只发 `output_config.effort`（GLM-5.3-Flash Coding Plan 实测只认这种；也是不设时的默认形状）。网关对两种写法都回 200 却只执行一种，所以写错不会报错、只是不生效——请用抓包或思考长度对照确认后声明。仅 **anthropic wire + rig 桥**读取；配在 chat/responses 或 genai provider 上在加载期报错点名；值不在词表同样加载期报错。不影响显式 Off（它走 `reasoning_can_disable` 的决策顺序，见上） |
 | `thinking_inline` | 可选，**覆盖**（2026-12-12 起默认自动）：`true` 强制从首个响应起把开头到 `</think>` 的内容拆成 thinking；`false` 是总开关——预填拆分、显式 `<think>` 拆分、学习全部关闭，回到 12-11 之前的行为。**不填=自动**——引擎从同一部署+模型+思考设置的流里学习：首个响应原样显示，之后的响应自动把思考放进 thinking 块。无需用户配置；只有首个响应不符合预期或部署行为不稳定时才需要声明。仅 chat wire + rig 桥，其它线不受影响。**`true` 的作用域跟随本次实际发出的参数**（2026-12-14 起）：① 本次请求带了正档位 → 从首个响应起拆分；② 没选档位，或想关思考但写法未知、回退厂商默认 → 进入自动学习模式（通常一个有效响应后即可识别预填行为，学习状态在当前引擎进程内有效），与不填共用学习状态；③ 请求已把关闭编码发出（`thinking_off` 命中或 `none` 词）→ 不假设预填、不学习，网关遵守开关直接给出的答案保持为正文，显式 `<think>` 仍拆分。此前 `true` 对所有请求无条件拆分：关闭时或默认档位不预填的部署上，整段答案被当成思考、正文为空。排查：若拆分正确但正文仍为空、stderr 出现 `inline <think> span closed with no answer after it`，是网关只返回了思考没有正文（m10092 在 low/high/xhigh 下偶发），引擎不会把思考回填成答案。 |
 | `api_key` | **方式一（默认）**：直接保存的 API key（TUI 向导默认方式，输入框隐藏、配置文件 0600）。与 `env_key`/`experimental_bearer_token`/`auth`/`aws` 互斥，冲突启动即报错；错误、日志与 `config/read` 层视图均不回显该值 |
 | `models` | 可选；该 provider 服务的模型 slug 列表。声明后 `/model` 恰好列出这些模型（不再显示与本 provider 无关的内置 GPT 种子）；每个 slug 的窗口/档位元数据仍从内置厂商目录按 slug 解析，未知 slug 用占位元数据（272k 窗口）并告警。空列表、空串、重复 slug（不分大小写）启动即报错。`-m`/`NUWAX_MODEL` 选声明外的模型不受限制 |
@@ -400,8 +401,12 @@ export NUWAX_AUTO_COMPACT_RATIO='0.8'
   默认 `medium`）——不再由 harness 猜一个档位。要显式控制就用
   `NUWAX_MODEL_REASONING_EFFORT`（别名 `CODEX_MODEL_REASONING_EFFORT`，取值
   `low/medium/high/max` 等，非法值 fail-fast 点名）；关闭思考用
-  `NUWAX_DISABLE_THINKING=1`（遇"始终思考"的模型如 GLM-5.3 会 fail-fast 点名，
-  不会把请求发出去吃网关 400）。档位门（vendor 目录档位表）只校验 chat 线。
+  `NUWAX_DISABLE_THINKING=1`（**2026-12-14 起引擎原生读取**，等价于
+  `NUWAX_THINKING_CONFIG` 的 `force_off = true`，整轮运行锁在关闭）：发什么由
+  provider 的声明决定——Chat 线有 `thinking_off` 条目就按声明发；没声明的**不传任何
+  思考参数**，并提示"本轮使用模型默认"（目录里明确不思考的模型连提示也不发）；只有
+  provider 显式 `reasoning_can_disable = false` 才在发请求前拒绝并点名要关掉的开关。
+  取值见 §2 的直接入口变量表，合并规则见 §5 的同名行。档位门（vendor 目录档位表）只校验 chat 线。
   ACP 客户端 UI 会显示 "Vendor default" 表示当前走厂商默认。
 - **网关 413 自愈（2026-11-10 起）**：网关以 `413 Payload Too Large` 拒绝
   请求体时，引擎不再把它当未知失败——自动压缩摘要、按预算裁剪旧截图与工具
@@ -472,9 +477,11 @@ export NUWAX_REASONING_EFFORT_LEVELS='low,high,max'
   由厂商默认决定。此前会把表的首项当默认发出去——`["low","high"]` 发 `low`，`["medium","high"]`
   发 `medium`，而 m10092 的 Qwen4 对 `medium` 直接 400。唯一例外：模型自带目录默认（官方 gpt 系列
   经远程目录进来）且该默认被声明表剔除时，退到首个存活档位；厂商目录与未知模型没有自带默认，一律不发。
-- 声明之后：选了模型没有的档位(如对 GLM-5.3-Flash 用 `medium`)，以及
-  `NUWAX_MODEL_REASONING_EFFORT=none`(这些网关始终思考)，都会在**请求发出前**
+- 声明之后：选了模型没有的档位(如对 GLM-5.3-Flash 用 `medium`)，会在**请求发出前**
   失败，不会再出现"发了 medium、拿到 low 的输出"这种静默偏差。
+- `none`(关闭思考)**不走档位门**(2026-12-14 起)：声明了档位不再意味着拒绝关闭，
+  `NUWAX_MODEL_REASONING_EFFORT=none` 按上面 `reasoning_can_disable` 一行的决策顺序处理；
+  只有 provider 显式 `reasoning_can_disable = false` 才在请求发出前拒绝。
 - **不能写 `none`/`off`**：它们表示"能否关闭思考"，是另一个轴，不是档位；
   写进去会被拒绝并说明原因。
 - 不设置时保持宽松——沿用 rig 对未收录模型的默认，不校验档位(即修复前的行为)。
@@ -620,7 +627,7 @@ ACP 是 stdio 协议服务，由 ACP 宿主配置上述命令、工作目录和�
 | `NUWAX_MODEL_CONTEXT_WINDOW` | 活动网关的真实上下文窗口，正整数 token 数 |
 | `NUWAX_MODEL_REASONING_EFFORT` | 可选：Default 模式使用的 effort 档位；不设则请求里不带档位字段，由厂商默认决定（2026-12-14 起不再取档位表首项）。**不影响 Plan 模式**（见 §4） |
 | `NUWAX_REASONING_EFFORT_LEVELS` | 可选：逗号分隔的 rig 档位词，声明后选表外档位在请求发出前报错。**只有这一种拼写**；适配器只做形状解析，实际校验由引擎执行 |
-| `NUWAX_DISABLE_THINKING` | `true`/`1`/`yes`/`on` = 把 effort 固定为 `none`（关闭思考）；始终思考的模型会拒绝，这时改给显式档位 |
+| `NUWAX_DISABLE_THINKING` | 可选，别名 `CODEX_DISABLE_THINKING`（2026-12-14 起引擎原生读取，不再需要写 JSON）。`true`/`1`/`yes`/`on`（不分大小写）= 把整轮运行的思考钉在关闭，等价于 `NUWAX_THINKING_CONFIG` 的 `force_off = true`：`/model`、Plan 模式、轮内设置更新、子代理都不能把思考打开。`false`/`0`/`no`/`off` 不起作用，也不取消 JSON 里的 `force_off`；其他取值启动失败并点名变量。**与其他来源的合并**（引擎与 ACP 适配器同一张表）：显式 `-c model_reasoning_effort=…` 胜出；与 `NUWAX_MODEL_REASONING_EFFORT=none`、JSON 的 `force_off=true` 幂等；与正档位的 `NUWAX_MODEL_REASONING_EFFORT`、JSON 的 `force_off=false`、正档位的 `default_effort`、`reasoning_can_disable=false` 冲突，启动报错并点名两边。**发出什么**由 provider 的声明决定（见 [FORK.md §5.6](FORK.md)）：Chat 线有 `thinking_off` 条目按声明发；其余情况三条线都**不传思考参数**，只有 provider 显式 `reasoning_can_disable = true` 时才按协议标准写法关（Anthropic 发 `thinking: disabled`，Responses 发 `effort: none`）；显式 `false` 在发请求前拒绝 |
 | `NUWAX_THINKING_CONFIG` | **推荐（2026-12-06）**：一个 JSON 对象描述当前部署的思考行为。字段：`default_effort`（`"vendor_default"` 不设显式档位 / `"none"` / 档位词）、`force_off`（钉在关闭意图，用户不能改选）、`reasoning_effort_levels`（允许档位，只校验）、`reasoning_can_disable`、`thinking_off`（精确模型 → `chat_template_kwargs` / `none`，仅 Chat）、`thinking_effort_style`（`adaptive` / `output_config`，仅 Anthropic）、`thinking_inline`（`true` 强制从首个流起拆分 / `false` 关闭自动拆分与学习，仅 Chat + rig；2026-12-14 起引擎的 JSON 解析器接受它，此前只有 ACP 适配器映射、CLI 会报 unknown field）。与 `NUWAX_MODEL_REASONING_EFFORT`、`NUWAX_REASONING_EFFORT_LEVELS`、`NUWAX_THINKING_OFF_STYLE` 按字段合并：相同幂等，冲突点名两边。拒绝未知字段、`null`、类型错、空表、空白 id、非法词、跨字段冲突，启动期报错并点名变量与路径（如 `NUWAX_THINKING_CONFIG.thinking_off["m"]`）。provider 字段随完整启动组或 `-c model_provider=<自定义 id>` 附着；不推断端点或模型名。示例：`'{"default_effort":"none","thinking_off":{"qwen4-35b-a3b":"chat_template_kwargs"}}'`；`'{"default_effort":"high","thinking_effort_style":"adaptive"}'` |
 | `NUWAX_THINKING_OFF_STYLE` | 可选（原名 `NUWAX_THINKING_OFF`，ACP 1.2.72 用旧名发版，适配器保留旧名为别名并按解析后的 JSON 判冲突；**引擎只认新名**）：JSON `{ "<精确模型 id>": "<机制>" }`，声明该模型在 Chat 线上"关闭思考"的写法。机制：`chat_template_kwargs`（vLLM/sglang/Qwen 自建，发模板开关、不发 effort）或 `none`（OpenAI 写法，发 `reasoning_effort:"none"`）。显式 Off 命中条目时按声明编码；**未设置时引擎不推断端点或模型名**：省略并提示"本轮使用厂商默认"（省略后模型是否仍思考取决于部署的模板默认）。写哪种由你用抓包或 `/tokenize` 确认后显式声明。可随完整启动组或附着到 `-c model_provider=<自定义 id>`；附着内置 provider（openai 等）报错；机制值不在词表内在启动时报错点名变量（2026-12-04 起，`none` 于 2026-12-05 加入） |
 | `NUWAX_PROVIDER_ID` / `NUWAX_PROVIDER_NAME` | 可选 provider ID / 展示名，不需要时不设 |
@@ -1047,7 +1054,8 @@ bypass_hook_trust = true
   `NUWAX_MODEL_REASONING_EFFORT`、`NUWAX_TOOL_SEARCH`、`NUWAX_IMAGE_MAX_BYTES`、
   `NUWAX_IMAGE_MAX_COUNT`、`NUWAX_IMAGE_ENTRY_MAX_BYTES`、
   `NUWAX_IMAGE_ENTRY_MAX_TOTAL_BYTES`、`NUWAX_FREEFORM_TOOLS`、
-  `NUWAX_BYPASS_HOOK_TRUST`、`NUWAX_OPENAI_EGRESS`。
+  `NUWAX_BYPASS_HOOK_TRUST`、`NUWAX_OPENAI_EGRESS`、`NUWAX_DISABLE_THINKING`
+  （2026-12-14 起；不需要随启动组，单独设置即生效，见 §2）。
 - 安装期（npm 包装层 `bin/runtime.js` 读取，引擎不读）：`NUWAX_LIBC`——
   `gnu`/`glibc` 在 Linux x64 上改取 gnu 制品，缺省或 `musl` 取 musl（见 §1）。
 - ACP 适配层（fork-codex-acp-ts 读取）：`NUWAX_PATH`、`NUWAX_BASE_URL`、
@@ -1055,7 +1063,8 @@ bypass_hook_trust = true
   `NUWAX_MODEL`、`NUWAX_MODEL_CONTEXT_WINDOW`、`NUWAX_PROVIDER_ID`、
   `NUWAX_PROVIDER_NAME`、`NUWAX_CONFIG`、`NUWAX_LOG_DIR`、`NUWAX_DISABLE_THINKING`。注意
   `NUWAX_BASE_URL/WIRE_API/API_KEY/BRIDGE` 在两层语义相同（配置活动厂商），
-  ACP 消费后会从 app-server 子进程剥离，不会触发引擎侧的孤儿检测。
+  ACP 消费后会从 app-server 子进程剥离，不会触发引擎侧的孤儿检测；
+  `NUWAX_DISABLE_THINKING` 同样被 ACP 消费并剥离，取值与合并规则和引擎是同一张表。
 
 **不设别名**（非 codex 命名空间、行业标准名，或新增即只有一种拼写）：
 `OPENAI_API_KEY`、`MODEL_PROVIDER`、`INITIAL_AGENT_MODE`、`NO_BROWSER`、

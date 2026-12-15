@@ -175,6 +175,13 @@ MiMo freeform Responses lite mode`，请求根本没到模型）。Codex 把 `ap
 要保留逐字透传，设 `NUWAX_FREEFORM_TOOLS=1`（别名 `CODEX_FREEFORM_TOOLS`，
 两值不一致启动即报错点名两个变量）。只影响声明形状，不改任何其他字段。
 
+**两处对显式关闭意图的例外（2026-12-14）**：请求带 `reasoning.effort = none` 时，透传不再保证逐字。
+provider 显式 `reasoning_can_disable = false` → 发请求前拒绝，零请求；未声明 → **整个 `reasoning`
+字段缺失**（不是 `null`，`summary` 一并去掉），由部署默认决定，并在流的开头发一次
+`reasoningControl` 通知（模型在厂商目录里明确记着不思考时不发）。显式 `true` 才原样发
+`effort: "none"`。省略走借用型的序列化投影 `WireRequest`（16 个字段穷尽解构，上游加字段即
+编译失败），其余请求仍是原结构自己的序列化。决策与 §5.6 的五步表相同。
+
 备用genai0.7与主rig不承诺完全等价：Responses不支持；OpenAI端点的path/query已
 修正并有真实loopback合同；Anthropic endpoint携带query时明确拒绝，可改用rig，
 不能静默吞参数。主rig的严格usage presence与身份合同不能从备用桥编译通过推导。备用桥的header按名称
@@ -626,8 +633,9 @@ resume 在同一状态上再失败——永久原地打转。
   thread settings 写入路径，即事故路径）把哨兵映射为 `null`。
   ACP 显式切回 Vendor default 时，下一次默认档位的 `turn/start` 在同一请求内清除
   线程已有的 effort。顶层 `effort: null` 仍沿用引擎已有的继承语义。
-- **显式设置照发**，档位门校验；`none`（关闭思考）遇"始终思考"网关 fail-fast 并
-  点名模型与应设的变量（适配器 `applyModelAndEffort` + 引擎档位门双侧）。
+- **显式设置照发**，档位门校验；`none`（关闭思考）**不走档位门**（2026-12-14 起，见 §5.6
+  的关闭决策），声明了档位不再意味着拒绝关闭；只有 provider 显式 `reasoning_can_disable = false`
+  时才在发请求前拒绝，适配器与引擎双侧一致。
 - **后端/环境变量显式设置优先级最高**（`NUWAX_MODEL_REASONING_EFFORT` /
   `CODEX_MODEL_REASONING_EFFORT`）。
 - 客户端**不再按模型名播种**档位（删除两处 GLM-5.3→low 播种）；确需低成本默认由
@@ -665,15 +673,15 @@ resume 在同一状态上再失败——永久原地打转。
 default（省略）不在此机制内，也不把"省略后的 200"记成"已关闭"。schema 夹具
 `core/config.schema.json` 已随生成器更新（`just write-config-schema`）。
 
-ACP 在未显式配置时按**精确模型 id** 自动配置：网关服务 `qwen4-35b-a3b`（与部署地址
-无关）即写入 `chat_template_kwargs`；其它 Qwen4 id 不推导（用户决策 2026-12-04：不做
-`qwen4*` 家族推导）。会话档位校验读取实际写入 provider 的精确模型映射，因此换模型会按
-目标模型选择写法。用户和项目 `config.toml` 中的 provider 同样参与 ACP 的支持检查（读
-引擎有效配置里的 typed `thinking_off`）。**ACP 不按引擎版本号门禁**（用户决策
+**没有任何一端按模型名推导关闭写法**（2026-12-04 决策；引擎 2026-12-05 撤表，ACP 的 M5c
+`619ed753` 停止 `qwen4-35b-a3b` 自动写入，2026-12-14 核对两端源码）：`thinking_off` 只来自
+用户声明（`NUWAX_THINKING_OFF_STYLE` / `NUWAX_THINKING_CONFIG` / provider 配置）。会话档位
+校验读取实际写入 provider 的精确模型映射，因此换模型会按目标模型选择写法。
+**ACP 不按引擎版本号门禁**（用户决策
 2026-12-04：ACP 与 Harness 配套发版且 ACP 锁定引擎版本；源码构建的引擎版本号恒为
 `0.0.0`，按 `≥0.18.85` 硬校验会把本地开发构建全部拒在出站前）。老引擎没有该字段且
 `ModelProviderInfo` 不拒绝未知键，会静默忽略——`thinking_off` 只对含该字段的引擎生效。
-`NUWAX_THINKING_OFF={}` 停用推导；其他部署可显式声明映射。实测网关差异记录在
+其他部署可显式声明映射。实测网关差异记录在
 [关闭思考实测记录](my-docs/qwen4-thinking-off-2026-12-04.md#13-按网关记录-chat-实测结果)。
 
 **思考控制三轴分离 `reasoning_can_disable`（2026-12-04）**：此前"声明了档位 ⇒ 始终
@@ -684,34 +692,63 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
 现在三个事实独立：`reasoning_effort_levels`（允许哪些档位）、`reasoning_can_disable`
 （能否关）、`thinking_off`（怎么编码关闭）。
 
-- 解析顺序（`resolve_can_disable`，每请求一次，Chat 门与 Anthropic 类型化通道共用）：
+- 解析顺序（`resolve_can_disable`，每请求一次；2026-12-14 起只喂给 rig 类型化通道的
+  模型 spec，显式关闭本身走下面的五步决策）：
   provider 显式 `reasoning_can_disable` → 该模型有 `thinking_off` 机制（隐含 true）→
-  厂商目录该模型 `reasoning_options` 含 `toggle` → 否则 `false`（兼容行：声明档位即始终
-  思考，GLM-5.3 与无目录行的自建模型行为不变）。
-- 档位门只对**显式关闭**（`Some(ReasoningEffort::None)`）看这条轴；`persistent`/自定义
-  档位仍按"不是档位"拒绝；正数档位照旧校验。拒绝文案点名 `reasoning_can_disable`。
-- 加载期一致性：`reasoning_can_disable = false` 与非空 `thinking_off` 冲突，直接拒绝；
-  `false` 必须与 `reasoning_effort_levels` 同配——档位门只在声明了档位时运行，单独的
-  `false` 会被接受却永不查询（请求仍带 `none` 出站），所以也拒绝并点名两个字段。
+  厂商目录该模型 `reasoning_options` 含 `toggle` → 否则 `false`。
+- 显式关闭**不经过档位门，也不由这条轴拒绝**：`resolve_off_decision` 只听 provider 显式
+  的 `reasoning_can_disable`。`persistent`/自定义档位仍按"不是档位"拒绝；正数档位照旧
+  校验，拒绝文案点名档位来源。
+- 加载期一致性：`reasoning_can_disable = false` 与非空 `thinking_off` 冲突，直接拒绝。
+  `false` **可以单独设置，不要求与 `reasoning_effort_levels` 同配**（2026-12-14 撤掉旧规则，
+  引擎的 provider 校验、`NUWAX_THINKING_CONFIG` 解析器与 ACP 适配器的解析器三处同步）。
+  此前要求同配，是因为关闭闸门只在声明了档位时运行，单独的 `false` 配了也不会被查询；
+  现在三条线的关闭决策第一步就读 `false`，与档位无关。
 - **`reasoning_can_disable` 是 provider 级标量**，命中后整体覆盖目录的按模型推断：为放行
-  一个可关模型而写 `true`，会同时放行同一 provider 上始终思考的模型。只应在单模型家族的
-  provider 上声明；多家族 provider 保持不设，交给目录按模型决定。
-- 无档位声明（`declared.is_empty()`）时线仍宽松，这条轴不被查询。
-- **Chat 显式 Off 的四步决策（2026-12-05 M5a；同日复查后撤掉内置表）**：桥在 `stream.rs`
-  对每个显式 `Some(ReasoningEffort::None)` 请求解析一次 `OffDecision`，档位门与编码器共用：
-  ① `reasoning_can_disable=false` → 本地拒绝；② 精确模型有 `thinking_off` 条目 → **按声明
-  编码**（`chat_template_kwargs` → 只发模板开关、不发 effort；`none` → 只发
-  `reasoning_effort:"none"`）；③ `=true` → 只说明"能关"，不指明写法，直接落到 ④；
-  ④ 其余 → **省略**并发一次 `ReasoningControl` 通知（`reason` 区分"无任何声明"与
-  "声明能关但没给写法"）。显式 Off **先于**档位门分流——否则未知模型一旦声明档位，`none`
-  会在旧的档位拒绝分支被提前拒掉。正数档位不受影响。
+  一个可关模型写 `true`，会同时放行同一 provider 上始终思考的模型。只应在单模型家族的
+  provider 上声明；多家族 provider 保持不设——未声明时不传参数，由部署默认决定。
+- **三条线统一的显式 Off 决策（2026-12-05 M5a 起于 Chat，2026-12-14 扩到三条线；同日
+  复查后撤掉内置表）**：桥对每个显式 `Some(ReasoningEffort::None)` 请求解析一次
+  `OffDecision`（`reasoning_effort.rs`），闸门、编码器与通知共用，**只有 `effort = none`
+  才进入决策，正档位不经过它**。按顺序取第一个命中：
+  ① 显式 `reasoning_can_disable = false` → `Refuse`：三条线都在发请求前拒绝，零请求，
+  文案点名 `NUWAX_DISABLE_THINKING`（别名 `CODEX_DISABLE_THINKING`）与其他关闭来源；
+  ② Chat 线精确模型有 `thinking_off` 条目 → `Mechanism`：**按声明编码**
+  （`chat_template_kwargs` → 只发模板开关、不发 effort；`none` → 只发
+  `reasoning_effort:"none"`）；
+  ③ Anthropic / Responses 线显式 `= true` → `ProtocolDefault`：这两条线各只有一种标准关闭
+  写法，声明"可关"即声明接受它——Anthropic 发 `thinking: {"type":"disabled"}`，Responses
+  原样发 `effort: "none"`。Chat 没有标准写法，同样不传参数，提示的原因是"声明能关但没给
+  写法"（这一步直接出结果，不看 ④ 的静默规则）；
+  ④ 其余，且厂商目录明确记着该模型 `reasoning = false`、模型名只属于一家 → `Omit`，
+  **不传参数也不提示**（模型本来就不思考，提示会误导）；
+  ⑤ 其余 → `Omit`：**不传参数**，由部署默认决定，并发一次 `ReasoningControl` 通知
+  （`reason` 区分"无任何声明"与"声明能关但没给写法"）。
+  **与 12-14 之前的三处行为差异**：Anthropic 线未声明时曾直接发 `thinking: disabled`
+  （rig 对无目录行的模型一律放行 `Off`），声明了档位的模型则在 rig 构建请求时被整轮拒绝
+  ——现在都不发参数、只在 ⑤ 提示；目录的 `toggle` 曾决定 Anthropic 线发不发
+  `thinking: disabled`——现在**目录只决定发不发提示，不决定发什么**；Responses 线从
+  `effort: "none"` 原样透传变成整个 `reasoning` 字段缺失（见下）。
+  Responses 的 `Omit` 必须是**字段缺失而非 `null`**：`ResponsesApiRequest.reasoning` 没有
+  `skip_serializing_if`，所以透传路径加了一个借用型的序列化投影（`responses.rs` 的
+  `WireRequest`，对 16 个字段穷尽解构，上游加字段即编译失败），只在省略时走它，其余
+  请求仍用原结构自己的序列化；输出预算收紧后的第二次序列化走同一个辅助函数。通知经
+  `codex_api::spawn_strict_response_stream_with_lead` 作为流的第一个事件发出（HTTP 成功
+  之后才发）。
+  编码器带护栏：带关闭意图却没有决策结果的请求直接 `InvalidRequest`，没有任何路径会在
+  没人声明的情况下把 `none` 发出去。
   **引擎不内置任何按端点/模型名的表**（2026-12-05 曾加入 MiMo/GLM/Qwen3.8 的探测结果，当天
   撤回）：自建 vLLM/sglang 接受哪种"关闭"写法取决于其模板与启动参数，不是模型属性，部署
   一变就失效；把一次探测写进源码等于替用户做了会静默过期的决定。唯一依据是用户自己的
   声明（`thinking_off` / `NUWAX_THINKING_OFF_STYLE`）。各网关的实测记录见
   `my-docs/reasoning-control-env-plan-2026-12-04.md` §7，只作文档，不入代码。这与 opencode
   一致：它对 `openai-compatible` 自定义模型不生成 Off 变体、不发任何 reasoning 字段，方言
-  只挂在厂商专属 provider 上。- **Anthropic 线正档位的写法（2026-12-06）**：Messages 网关对"正档位"接受所有写法却只执行一种——
+  只挂在厂商专属 provider 上。native 传输与 genai 桥不经过这套决策，各自的编码不变
+  （native 是 `effort: "none"`，genai 把 `None` 映射为 `ReasoningEffort::Zero`）。
+  方案与评审记录：[my-docs/disable-thinking-plan-2026-12-14.md](my-docs/disable-thinking-plan-2026-12-14.md)。
+  **内联拆分**随决策结果走：`Mechanism` → 观察不学习；`Omit`（发不发通知都一样）→ 自动
+  模式；正档位 + `thinking_inline = true` → 强制拆分；`thinking_inline = false` → 全关。
+- **Anthropic 线正档位的写法（2026-12-06）**：Messages 网关对"正档位"接受所有写法却只执行一种——
   真机对照：GLM-5.3 只认 `output_config.effort` 单发；MiMo Token Plan、MiniMax M3/M3.1-Flash 只认
   它与 `thinking: {"type":"adaptive"}` 并发；Kimi k3 四种写法都无效果（网关侧行为，文档记录）。
   rig 从目录行的 `compat.adaptive_thinking` 决定形状，而网关自有模型 id 没有目录行，默认
@@ -720,7 +757,7 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   "output_config"` 由用户按部署声明，引擎**不推断**（不按端点、不按模型名）；桥把它写进
   `ModelSpec.compat.adaptive_thinking`，覆盖目录行或默认。未设保持原形状（单发）。仅
   **anthropic wire + rig 桥**读取：配在 Chat/Responses 或 genai 上在加载期报错点名；值不在
-  词表同样加载期报错。显式 Off 不受它影响（仍是 `thinking:disabled`）。MiniMax M3.1-Flash 的
+  词表同样加载期报错。显式 Off 不受它影响（写法由 `reasoning_can_disable` 的决策顺序决定）。MiniMax M3.1-Flash 的
   关闭是已知例外：网关要求 adaptive 且拒绝 `effort:none`，用户应在该 provider 上设
   `reasoning_can_disable = false`（本地零请求拒绝）。
 - **统一入口 `NUWAX_THINKING_CONFIG`（2026-12-06）**：一个 JSON 对象描述当前部署的思考行为——
@@ -737,8 +774,23 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   与内部配置键 `model_reasoning_force_off=true`（不进公开 schema）；core 在每一步的设置派生点
   （`ResolvedStepSettings::with_force_off`）把档位解析为 `None`，所以之后的 `/model` 或协作模式变更也
   无法把思考打开。ACP 侧同一个裁决器覆盖配置选项、旧 `session/set_model` 与两条 prompt 路径。
-  模型不可关时（档位表无 `none` 且非 Chat 路由）沿用旧行为：回落到模型默认档位，并在关闭来自操作员
-  开关时拒绝并点名。
+  路由声明 `reasoning_can_disable = false` 时，适配器在发请求前拒绝并点名开关（三条线都是）；
+  其余路由把 `effort: none` 交给引擎，发什么由上面三条线统一的决策决定。
+- **`NUWAX_DISABLE_THINKING` 由引擎原生实现（2026-12-14）**：此前只有 ACP 适配器读它，TUI、
+  `exec`、app-server 直连时被静默忽略。现在它进 `CliConfigOverrides::parse_overrides`——TUI、
+  exec、app-server、doctor 与 CLI 子命令共用的那一个入口——与 `NUWAX_THINKING_CONFIG`、
+  `NUWAX_MODEL_REASONING_EFFORT` 在 `merge_effort_intent` 里按同一张表合并（引擎与适配器
+  共用夹具 `codex-rs/utils/cli/tests/thinking_merge_cases.json`），落下 `model_reasoning_effort =
+  none` 与内部键 `model_reasoning_force_off = true`，走的正是上面 `force_off` 的锁。别名
+  `CODEX_DISABLE_THINKING`。配套改动：`force_off` 在 JSON 里改三态（没说 / `true` / `false`），
+  `force_off: false` 加开关是冲突；解析器在 `thinking_off` 为空映射时提前返回、跳过其余校验的
+  缺陷一并修掉；共享 daemon 的子进程环境剥离这两种拼写（它种下的是两个顶层键，客户端经请求
+  参数各传各的；`NUWAX_THINKING_CONFIG` 等 provider 级变量不剥离，走共享 daemon 时靠的正是
+  daemon 继承环境）。ACP 适配器继续消费并剥离该变量，取值非法时启动报错点名变量；部署带锁时
+  给主线程的 `thread/start` / `thread/resume` 也带上 `model_reasoning_force_off`（此前只有标题
+  与提示建议两个辅助线程带）。锁是一个顶层配置键，不在 TUI 复用共享 daemon 的白名单里
+  （`tui/src/daemon_startup.rs` 的 `config_exclusion`），所以带锁时 TUI 退回内嵌 app-server，
+  与此前 JSON `force_off` 的行为相同。
 - **锁在轮内更新中保持（2026-12-06 复查三轮）**：锁是 `ResolvedStepSettings` 实例的属性（`force_off` 字段），
   轮内 `turn/settings/update` 经 `apply_update` 重建设置时沿用，所以同一轮里一个点名正档位的更新不会让
   后续工具续步把思考打开（真机：`step_model_switching` 下 update applied，同轮两个请求均关）。
@@ -2353,7 +2405,7 @@ NUWAX_PATH="$HOME/.nuwax-cargo/bin/codex" NUWAX_IMAGE_ENTRY_MAX_TOTAL_BYTES=5033
 | 普通 TLS 客户端复用且请求头按轮注入；自定义 CA 仍专用构建 | `codex-rust-rig-bridge/src/client.rs`、`transport.rs` | 取消与连续工作流已有定向/实网证据；本次 main 合并后重新验收受影响部分 |
 | 搜索来源身份、恢复上限、混合轮配对已入库；厂商能力仍分别受限 | `hosted_replay.rs`、`hosted_replay_budget.rs`、`model_output_projection.rs` | 离线 wire 与真实厂商证据分开，不能把 GLM 搜索支持扩大至 MiMo/Step |
 | 病态网关"HTTP 200 + 非 SSE JSON 错误体"两线均 EOF 丢体 | `sse.rs` EOF 路径；三家目标厂商 live 未见此行为 | 已知边界（可选加固：EOF 时附 body 摘要） |
-| **Anthropic 线 `effort=none` 时发送 `thinking:{"type":"disabled"}`**：Anthropic 现行契约在 Opus 5.5 / Sonnet 5.5 上对该值**一律 400**（Opus 5 仅 effort≤high 接受），GLM 网关有同类规则（`1210 该模型始终思考，不支持关闭思考；请使用 low、high 或 max`） | 原坐标 `transport.rs:254` / `stream.rs:397` / `convert_request.rs:295` 均已随下一条修复移除；现由 `reasoning_effort.rs` 走 rig 类型化通道，`can_disable=false` 时关闭思考在本地即被拒 | **用户决策：不在引擎里静默改写**（2026-10-29）。正解是按文档**省略 `thinking` 并把 effort 降到 `low`**，但这类跨网关差异**应由环境变量显式设置**（计划 `NUWAX_ANTHROPIC_THINKING_MODE`，取值 `omit`/`disabled`，未实现），而不是桥在背后黑盒兼容——静默改写会让"用户配了什么"与"线上发了什么"不一致，问题只能从抓包反推 |
+| **Anthropic 线 `effort=none` 时发送 `thinking:{"type":"disabled"}`**：Anthropic 现行契约在 Opus 5.5 / Sonnet 5.5 上对该值**一律 400**（Opus 5 仅 effort≤high 接受），GLM 网关有同类规则（`1210 该模型始终思考，不支持关闭思考；请使用 low、high 或 max`） | 原坐标 `transport.rs:254` / `stream.rs:397` / `convert_request.rs:295` 均已随下一条修复移除；现由 `reasoning_effort.rs` 的三条线决策决定（2026-12-14）：未声明时省略 `thinking` 并提示，显式 `reasoning_can_disable = true` 才发 `thinking: disabled`，显式 `false` 在发请求前拒绝 | **用户决策：不在引擎里静默改写**（2026-10-29）。正解是按文档**省略 `thinking` 并把 effort 降到 `low`**，但这类跨网关差异**应由环境变量显式设置**（原计划 `NUWAX_ANTHROPIC_THINKING_MODE` 由 `reasoning_can_disable` 的声明取代，2026-12-14），而不是桥在背后黑盒兼容——静默改写会让"用户配了什么"与"线上发了什么"不一致，问题只能从抓包反推 |
 | **GLM 的 effort 档位，与"200 不等于被采纳"**：官方文档 (concept-param#reasoning_effort) 写明 GLM-5.3 / GLM-5.3-FLASH / GLM-5.3-FLASHX **仅支持 max / high / low**;GLM-5.2 支持七档，且 low 与 medium 映射为 high、xhigh 映射为 max、none 与 minimal 放弃思考。我们桥把 Codex medium 映射为 Anthropic medium(convert_request.rs:295)，对 GLM-5.3-Flash **不是真实档位** | convert_request.rs:295;NUWAX-HARNESS.md 档位表 | 实测(2026-10-29，官方 Anthropic 端点):output_config.effort 取 low/medium/high/xhigh/max/minimal/ultra/none **全部 200**，含任何 GLM 档位表里都没有的 minimal 与 ultra——**该端点不校验 effort 取值**，所以 200 只说明请求被接受、**不说明档位被采纳**。1210 因此无法用我们的请求形态在该端点复现(疑为代理上游不同)，但"发了 medium 却拿到 high 或默认档"这种**静默语义偏差是真实存在的**:请用 NUWAX_MODEL_REASONING_EFFORT 选模型真实存在的档位。**已修(2026-10-29)**:effort 改走 rig 的类型化通道(见下条)，不再裸注入 body |
 | **effort 曾绕过 rig 的校验通道，裸注入 body**：rig 对 `reasoning` 有完整的按模型校验（`ReasoningSupport::Listed { levels, can_disable }`，默认策略`OnUnsupported::Error`，在编码请求时就拒绝），但桥为了控制线值把 `output_config.effort` 与 `thinking:{"type":"disabled"}` 直接插进序列化后的 body（`transport.rs`），类型化通道一个字段都没设——等于把 rig 这门关整个绕掉。于是"模型不接受的档位"与"不能关闭思考的模型被关思考"都不会在本地失败，只能靠网关自觉；而 GLM 的 Anthropic 端点不校验 effort（见上一条），medium 被静默按 low 执行，排查只能靠抓包 | `codex-rust-rig-bridge/src/reasoning_effort.rs`（新增）、`convert_request.rs`（改设 `completion.options.reasoning`）、`client.rs::build_anthropic_model`（按 provider 声明的档位绑 `ModelSpec`）、`transport.rs`（删除两处裸注入）、`utils/cli/src/nuwax_env.rs`（`NUWAX_REASONING_EFFORT_LEVELS`） | **已修（2026-10-29）**：effort 走 rig 的类型化通道，provider 可用 `NUWAX_REASONING_EFFORT_LEVELS`（或 `model_providers.<id>.reasoning_effort_levels`）声明模型真实档位；档位词表直接用 rig 的 `Effort` 反序列化器读，不自己维护副本（rig 自己读厂商目录也是这么做的，`rig-core/src/catalog/row.rs`）。声明后，选了模型没有的档位、或对始终思考的模型关思考，都在**请求发出前**失败（测试断言本地服务器一个请求都没收到）。不声明则保持修复前的宽松行为。注意绑 `ModelSpec` 会让 rig 把它当能力权威：其默认 `input.image=false` 会丢图片，但 Anthropic 线的图片命名规则为 `None`（`is_none_or` 短路），spec 的 modalities 不被读取——已用测试钉住（带图请求在绑定后仍完整到达）|
 | **Chat 线的 effort 仍是裸注入，档位校验由桥自己做**：`wire_api = "chat"` 的 `reasoning_effort` 仍作为 raw body key 发出，没有走 rig 的类型化通道  | `codex-rust-rig-bridge/src/convert_request.rs`（Chat 分支的 `params.insert("reasoning_effort", …)`）、`client.rs::build_chat_model`（facts 保持不绑定）、`reasoning_effort.rs::check_declared`（桥自己的档位门）、`stream.rs`（解析一次，两条线共用）  | **已修（2026-10-30）**，但** deliberately 不用 rig 的类型化通道**：rig 的 `Rewrite::OutputCapRename`（`completion/options/merge.rs`）在 `reasons(facts, model) == Some(true)` 时把 `max_tokens` 改名为 OpenAI 专有的 `max_completion_tokens`，而同一个 `reasons()` 正是类型化通道打开的——rig 把"要不要校验 effort"和"输出上限拼哪个字段"耦合在了一起。兼容网关（GLM/MiMo 等）不认 `max_completion_tokens`，配好的输出上限会**静默失效**；而未绑定 facts 时 `reasons()` 回落到按模型名判断，对网关模型返回 `None` 从而不改名——rig 正是为此把该重写限定到模型（"this same wire reaches compatible servers"）。只要给 Chat 绑 spec，改名必然触发。**所以档位门由桥自己下**：规则本来就是我们的（档位表是我们的配置），词表仍然是 rig 的（过 `Effort` 反序列化器读），拒绝点仍然在请求构建之前。已用测试断言：声明档位后 Chat 选 `medium` 会被拒且本地服务器一个请求都没收到，而合法档位的 body 与未声明时逐字节一致 |
