@@ -38,6 +38,6 @@ With no PR CI, verification is the developer's contract before pushing:
   finalizing; `just test -p <changed crates>` (nextest), full workspace
   runs per `AGENTS.md`.
 - Fork-only crates that upstream Bazel does not build
-  (`codex-rust-rig-bridge`, `codex-rust-genai-bridge`, `codex-live-tests`)
+  (`codex-rust-rig-bridge`, `codex-live-tests`)
   are Cargo-only; they carry no `BUILD.bazel` and are verified through the
   local contract above.

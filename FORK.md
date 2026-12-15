@@ -6,7 +6,7 @@
 0.44 冻结升 `0.45.0`，2026-11-13 升 `0.46`，2026-11-23 再升 `0.47`；0.45/0.46 是机械
 适配，行为合同不变；0.47 除适配 HTTP 客户端签名与错误分类外，把停摆计时器接入了
 `NUWAX_STREAM_IDLE_TIMEOUT_MS`，rig 侧停摆语义的差异见 §7.x）；合并冲突已解，
-main集成与晚间批次已推送，复审输入origin/test=850a87390；备用genai现为0.7.0。
+main集成与晚间批次已推送，复审输入origin/test=850a87390；备用genai桥已于2026-12-15删除（见3.2）。
 不同源码的实网、fixture与CI证据分开，不宣称全部厂商/全部平台已通过。
 当前优先级与本轮验证快照见 [ROADMAP.md](my-docs/ROADMAP.md)，
 历史执行证据见 [最新验收台账](my-docs/rig-production-completion-2026-10-10/claude-rig-final-acceptance-2026-10-18.md)。
@@ -137,10 +137,19 @@ hook 都执行，包括用户层与未审阅项目的。优先级为显式调用
 | `chat` | ❌（上游已删） | ✅ fork 重新加回 |
 | `anthropic` | ❌ 不存在 | ✅ fork 新增（显式声明，解决 Step 等无 URL 标记网关） |
 
-### 3.2 双桥 + 逃生舱
+### 3.2 桥 + 逃生舱
 
 `experimental_bridge`（fork 字段）：`"rig"`（默认，rig-core / rig-reqwest `=0.47.2`，2026-12-04 起；0.47.1/0.47.2 对 rig-core 仅目录刷新与版本号，源码 `diff -r` 一致）/
-`"genai"`（备用，rust-genai 0.7.0）/`"native"`（显式选择上游原生Responses传输）。
+`"native"`（显式选择上游原生Responses传输）。
+
+**备用 `genai` 桥已删除（2026-12-15）**：crate `codex-rust-genai-bridge`、工作区依赖 `genai`、
+cargo 特性 `rust-genai`、`ChatBridge::Genai`，以及 live-tests 的 genai 矩阵、A/B 对比和 24 个
+`genai-*` 夹具一并移除，rig 是唯一的桥。三个入口写 `genai` 都在加载期报错，不静默换成别的桥：
+config.toml 的 `experimental_bridge` 由 serde 报未知变体；`NUWAX_BRIDGE`/`CODEX_BRIDGE` 报
+`Invalid NUWAX_BRIDGE value; expected one of rig or native`；远端线程配置报
+`unknown experimental_bridge: genai`。没写 `genai` 的配置行为不变。旧 rollout 的溯源里可能
+留着 `bridge: "genai"`，它只是一个字符串，与当前的 `rig` 不同，跨桥复用时不透明载荷照旧丢弃。
+方案与执行记录：[my-docs/remove-genai-bridge-plan-2026-12-15.md](my-docs/remove-genai-bridge-plan-2026-12-15.md)。
 
 桥的中立 trait 在 `codex-api/src/bridge.rs`（`ModelBridge` / `ModelWireProtocol`，
 含 `ModelBridgeOptions`：extra_headers、协议、idle timeout、x-codex-turn-state 回传）。
@@ -182,11 +191,6 @@ provider 显式 `reasoning_can_disable = false` → 发请求前拒绝，零请�
 `effort: "none"`。省略走借用型的序列化投影 `WireRequest`（16 个字段穷尽解构，上游加字段即
 编译失败），其余请求仍是原结构自己的序列化。决策与 §5.6 的五步表相同。
 
-备用genai0.7与主rig不承诺完全等价：Responses不支持；OpenAI端点的path/query已
-修正并有真实loopback合同；Anthropic endpoint携带query时明确拒绝，可改用rig，
-不能静默吞参数。主rig的严格usage presence与身份合同不能从备用桥编译通过推导。备用桥的header按名称
-排除主Authorization、保留同值secondary；不可表达的非文本/同层多值头明确报错，
-provider/auth/extra跨层覆盖顺序保留。
 
 ### 3.5 Chat 线终止判定归属 rig（2026-11-19）
 
@@ -743,8 +747,8 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   声明（`thinking_off` / `NUWAX_THINKING_OFF_STYLE`）。各网关的实测记录见
   `my-docs/reasoning-control-env-plan-2026-12-04.md` §7，只作文档，不入代码。这与 opencode
   一致：它对 `openai-compatible` 自定义模型不生成 Off 变体、不发任何 reasoning 字段，方言
-  只挂在厂商专属 provider 上。native 传输与 genai 桥不经过这套决策，各自的编码不变
-  （native 是 `effort: "none"`，genai 把 `None` 映射为 `ReasoningEffort::Zero`）。
+  只挂在厂商专属 provider 上。native 传输不经过这套决策，编码不变
+  （`effort: "none"`）。
   方案与评审记录：[my-docs/disable-thinking-plan-2026-12-14.md](my-docs/disable-thinking-plan-2026-12-14.md)。
   **内联拆分**随决策结果走：`Mechanism` → 观察不学习；`Omit`（发不发通知都一样）→ 自动
   模式；正档位 + `thinking_inline = true` → 强制拆分；`thinking_inline = false` → 全关。
@@ -756,7 +760,7 @@ toggle 与 effort；Qwen4 在目录里**没有行**，它靠 `thinking_off` 机�
   处置与 `thinking_off` 同一模式：`model_providers.<id>.thinking_effort_style = "adaptive" |
   "output_config"` 由用户按部署声明，引擎**不推断**（不按端点、不按模型名）；桥把它写进
   `ModelSpec.compat.adaptive_thinking`，覆盖目录行或默认。未设保持原形状（单发）。仅
-  **anthropic wire + rig 桥**读取：配在 Chat/Responses 或 genai 上在加载期报错点名；值不在
+  **anthropic wire + rig 桥**读取：配在 Chat/Responses 或 native 上在加载期报错点名；值不在
   词表同样加载期报错。显式 Off 不受它影响（写法由 `reasoning_can_disable` 的决策顺序决定）。MiniMax M3.1-Flash 的
   关闭是已知例外：网关要求 adaptive 且拒绝 `effort:none`，用户应在该 provider 上设
   `reasoning_can_disable = false`（本地零请求拒绝）。
@@ -1237,8 +1241,8 @@ ACP `providers/set` 的候选网关目录不再由 Node `fetch`：新增
 变化时重新请求候选 `/models`。重启后校验失败用旧路由恢复会话，再向调用方返回错误。旧目录刷新仅在
 发起时的路由对象仍是当前对象时回写，晚返回结果不能覆盖新 provider。
 
-Native、Rig、genai 的模型传输只允许同 scheme/host/port 的重定向，最多 10 跳；原本 Reject 的
-路由仍拒绝。Rig/genai 每次 SDK HTTP 请求及 SSE body 持有 `NetworkPermit`，策略撤销或认证
+Native、Rig 的模型传输只允许同 scheme/host/port 的重定向，最多 10 跳；原本 Reject 的
+路由仍拒绝。Rig 每次 SDK HTTP 请求及 SSE body 持有 `NetworkPermit`，策略撤销或认证
 所有者切换会终止旧请求/流，不把会话策略固化进共享 TLS 客户端。Native 使用同一
 `ClientRedirectPolicy::SameOrigin` 语义（实现为模型路由的 Default builder）与可撤销 body；受管传输
 关闭 reqwest 自动回调、由连接池手动逐跳处理时，在下一跳建连前执行同一同源判断。跨源拒绝、
@@ -1312,7 +1316,7 @@ app-server 同语义接线；组激活时共享 daemon 被排除（每进程凭�
 同优先级（typed CLI > 显式 `-c` > env），孤立设置 fail-fast，daemon 子进程启动时
 剥离。握手重试与 Core 采样重试分开计数，无单一总预算。
 2026-10-20 增加 `NUWAX_BRIDGE`（值域同 provider 的 `experimental_bridge`：
-`rig`|`native`|`genai`）：种子层随之写入 `experimental_bridge`，让官方 GPT 经中转
+`rig`|`native`）：种子层随之写入 `experimental_bridge`，让官方 GPT 经中转
 端点时用上游原生 Responses 传输而不是 rig 桥；`native` 必须配
 `NUWAX_WIRE_API=responses`（chat/anthropic组合明确报错，不静默忽略），未知值与孤立设置同样 fail-fast 报变量名。未设置时仍是 fork 默认 `rig`，
 daemon 子进程同样剥离该变量；doctor 的 `config.model_routing` 收据相应显示

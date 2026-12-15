@@ -141,18 +141,15 @@ nuwax-harness exec '请只回复 OK'
 | OpenAI Responses，经 rig | `responses` | `rig`，或不设 | 平台的 Responses API 基址 |
 | Anthropic Messages | `anthropic` | `rig`，或不设 | 平台的 Messages API 基址 |
 | 原生 OpenAI Responses | `responses` | `native` | 官方或中转站的 Responses API 基址 |
-| genai 备用桥 | `chat` 或 `anthropic` | `genai` | 对应协议基址；不支持 Responses |
+
+`genai` 备用桥已于 2026-12-15 删除，取值只剩 `rig`、`native`。再写 `NUWAX_BRIDGE=genai` 或在
+provider 里写 `experimental_bridge = "genai"`，启动即报错点名，不会静默换成别的桥。
 
 使用平台提供的**协议基址**，不要自行附加 `/chat/completions`、`/responses` 或
 `/messages`。协议由变量决定，不会从 URL 自动推断。不同协议可能使用完全不同的基址。
 例如本项目验收时 GLM 的 Chat 基址为 `https://open.bigmodel.cn/api/coding/paas/v4`，
 Responses 为 `https://open.bigmodel.cn/api/v1`，Anthropic 为
 `https://open.bigmodel.cn/api/anthropic`；实际以你账号所属套餐提供的地址和模型为准。
-
-注意：`genai` 备用桥的 Anthropic 适配器把 base 当作 Messages 前缀，直接在后面拼
-`messages`；主 `rig` 桥会补 `/v1/messages`。以 MiMo 为例，rig 填
-`https://token-plan-cn.xiaomimimo.com/anthropic`，genai 则要填
-`https://token-plan-cn.xiaomimimo.com/anthropic/v1`，否则会 404。
 
 切换到原生 Responses：
 
@@ -178,7 +175,7 @@ nuwax-harness doctor --json
 | `NUWAX_WIRE_API` | `chat`、`responses`、`anthropic`；必须显式设置 |
 | `NUWAX_API_KEY` | 该协议端点的 Key，与上述两项成组设置，不允许空值 |
 | `NUWAX_MODEL` | 平台实际模型 ID；完整启动组需要它，或用显式 `--model` / `-m` 提供模型 |
-| `NUWAX_BRIDGE` | 可选：`rig`、`native`、`genai`；不设时保持本 fork 的 rig 默认值 |
+| `NUWAX_BRIDGE` | 可选：`rig`、`native`；不设时保持本 fork 的 rig 默认值 |
 | `NUWAX_MAX_OUTPUT_TOKENS` | 可选正整数，每次生成的输出上限（同义 `CODEX_MAX_OUTPUT_TOKENS`）。**不只属于本组**：对 config.toml 里选中的 provider 也生效（填到它没声明的 `max_output_tokens`）；不是上下文窗口大小 |
 | `NUWAX_UPDATE_PLAN` | `true` / `false`，控制模型的 `update_plan`（待办清单）工具。**默认关闭**，跟随上游 0.152.0 的 opt-in 决定（openai/codex#41744）。等价于 `[tools.update_plan] enabled = <值>`，但显式 `-c tools.update_plan.enabled=...` 优先于本变量。清单只影响"给人看的进度"，压缩后可能丢失，不承担长任务的防漂移职责（那是 goal 的事）。值不是 true/false 时启动即报错并点名变量 |
 | `NUWAX_REQUEST_MAX_RETRIES` | 可选非负整数，HTTP 请求重试次数，`0` 表示本层仅发一次 |
@@ -275,7 +272,7 @@ provider 常用字段：
 | `reasoning_effort_levels` | 可选；该网关的模型真实接受的 effort 档位(如 `["low","high","max"]`)，见 §4 |
 | `thinking_off` | 可选；Chat 线上"关闭思考"的显式机制，**按精确模型 id** 配置，如 `thinking_off = { "qwen4-35b-a3b" = "chat_template_kwargs", "qwen3.8-27b" = "none" }`。机制取值：`chat_template_kwargs`（vLLM/sglang/Qwen 模板开关）→ 发 `chat_template_kwargs = { enable_thinking = false }` 并省略 `reasoning_effort`；`none`（OpenAI 写法）→ 只发 `reasoning_effort = "none"`。命中条目时按声明编码；**未配置时引擎不推断任何端点或模型名**，走"省略 + 提示本轮使用厂商默认"（见下面 `reasoning_can_disable` 行的决策顺序）。写哪种取决于你的部署（模板/启动参数），请用抓包或 `/tokenize` 确认后显式声明。仅 **chat wire + rig 桥**（其它 wire/桥在配置加载期拒绝，避免"配置了却没生效"）；未知机制值同样在加载期报错（2026-12-04 起，`none` 于 2026-12-05 加入） |
 | `reasoning_can_disable` | 可选，三态：`true` = 显式关闭合法，按当前协议的标准写法关（Anthropic 发 `thinking: {"type":"disabled"}`，Responses 原样发 `effort: "none"`；Chat 没有标准写法，落到下面的"不传参数"）；`false` = 关闭在发请求前拒绝，三条线都是，可以单独设置，不需要同时声明 `reasoning_effort_levels`；但不得与非空 `thinking_off` 并存，否则加载期报错）；不设 = 不声明任何事，显式关闭请求**不传参数**。**provider 级**：对同一 provider 的所有模型生效，只在单模型家族的 provider 上声明。与 `reasoning_effort_levels`（允许档位）、`thinking_off`（怎么编码关闭）三轴独立。**显式关闭的决策顺序（三条线共用，2026-12-14）**：`false` → 发请求前拒绝，文案点名 `NUWAX_DISABLE_THINKING`；Chat 线精确模型有 `thinking_off` 条目 → 按声明编码；Anthropic / Responses 线 `true` → 标准写法；其余 → **不传参数**，由部署默认决定，并提示"本轮使用模型默认"——模型在厂商目录里明确记着不思考、且模型名只属于一家时不提示。目录只决定发不发提示，不决定发什么；引擎不内置任何按端点/模型名的表 |
-| `thinking_effort_style` | 可选（2026-12-06）：**Anthropic 线**上"正档位"的写法。`adaptive` = `thinking: {"type":"adaptive"}` 与 `output_config.effort` 并发（MiMo Token Plan、MiniMax M3 / M3.1-Flash 实测只认这种）；`output_config` = 只发 `output_config.effort`（GLM-5.3-Flash Coding Plan 实测只认这种；也是不设时的默认形状）。网关对两种写法都回 200 却只执行一种，所以写错不会报错、只是不生效——请用抓包或思考长度对照确认后声明。仅 **anthropic wire + rig 桥**读取；配在 chat/responses 或 genai provider 上在加载期报错点名；值不在词表同样加载期报错。不影响显式 Off（它走 `reasoning_can_disable` 的决策顺序，见上） |
+| `thinking_effort_style` | 可选（2026-12-06）：**Anthropic 线**上"正档位"的写法。`adaptive` = `thinking: {"type":"adaptive"}` 与 `output_config.effort` 并发（MiMo Token Plan、MiniMax M3 / M3.1-Flash 实测只认这种）；`output_config` = 只发 `output_config.effort`（GLM-5.3-Flash Coding Plan 实测只认这种；也是不设时的默认形状）。网关对两种写法都回 200 却只执行一种，所以写错不会报错、只是不生效——请用抓包或思考长度对照确认后声明。仅 **anthropic wire + rig 桥**读取；配在 chat/responses 或 native 上在加载期报错点名；值不在词表同样加载期报错。不影响显式 Off（它走 `reasoning_can_disable` 的决策顺序，见上） |
 | `thinking_inline` | 可选，**覆盖**（2026-12-12 起默认自动）：`true` 强制从首个响应起把开头到 `</think>` 的内容拆成 thinking；`false` 是总开关——预填拆分、显式 `<think>` 拆分、学习全部关闭，回到 12-11 之前的行为。**不填=自动**——引擎从同一部署+模型+思考设置的流里学习：首个响应原样显示，之后的响应自动把思考放进 thinking 块。无需用户配置；只有首个响应不符合预期或部署行为不稳定时才需要声明。仅 chat wire + rig 桥，其它线不受影响。**`true` 的作用域跟随本次实际发出的参数**（2026-12-14 起）：① 本次请求带了正档位 → 从首个响应起拆分；② 没选档位，或想关思考但写法未知、回退厂商默认 → 进入自动学习模式（通常一个有效响应后即可识别预填行为，学习状态在当前引擎进程内有效），与不填共用学习状态；③ 请求已把关闭编码发出（`thinking_off` 命中或 `none` 词）→ 不假设预填、不学习，网关遵守开关直接给出的答案保持为正文，显式 `<think>` 仍拆分。此前 `true` 对所有请求无条件拆分：关闭时或默认档位不预填的部署上，整段答案被当成思考、正文为空。排查：若拆分正确但正文仍为空、stderr 出现 `inline <think> span closed with no answer after it`，是网关只返回了思考没有正文（m10092 在 low/high/xhigh 下偶发），引擎不会把思考回填成答案。 |
 | `api_key` | **方式一（默认）**：直接保存的 API key（TUI 向导默认方式，输入框隐藏、配置文件 0600）。与 `env_key`/`experimental_bearer_token`/`auth`/`aws` 互斥，冲突启动即报错；错误、日志与 `config/read` 层视图均不回显该值 |
 | `models` | 可选；该 provider 服务的模型 slug 列表。声明后 `/model` 恰好列出这些模型（不再显示与本 provider 无关的内置 GPT 种子）；每个 slug 的窗口/档位元数据仍从内置厂商目录按 slug 解析，未知 slug 用占位元数据（272k 窗口）并告警。空列表、空串、重复 slug（不分大小写）启动即报错。`-m`/`NUWAX_MODEL` 选声明外的模型不受限制 |
@@ -621,7 +618,7 @@ ACP 是 stdio 协议服务，由 ACP 宿主配置上述命令、工作目录和�
 | `NUWAX_API_KEY` | 网关 Key；未设置时可回退到 `OPENAI_API_KEY`，建议只设前者避免串用 |
 | `NUWAX_API_PROTOCOL` | `openai`（默认）或 `anthropic` |
 | `NUWAX_WIRE_API` | OpenAI 协议族下为 `chat`（默认）或 `responses`；`NUWAX_BRIDGE=native` 时默认 `responses`（native 仅支持 Responses）；Anthropic 时无需设置 |
-| `NUWAX_BRIDGE` | `rig`、`native`、`genai`；不设则保持 rig 默认 |
+| `NUWAX_BRIDGE` | `rig`、`native`；不设则保持 rig 默认 |
 | `NUWAX_MODEL` | 活动网关使用的平台模型 ID |
 | `NUWAX_MAX_OUTPUT_TOKENS` | 每次生成的输出上限，与 CLI 同一旋钮（不是上下文窗口） |
 | `NUWAX_MODEL_CONTEXT_WINDOW` | 活动网关的真实上下文窗口，正整数 token 数 |
@@ -647,8 +644,8 @@ ACP 四种常用配置：
 | 原生 Responses | `openai` | `responses` | `native` |
 
 同时替换对应基址、Key、模型。Anthropic 入口由 `NUWAX_API_PROTOCOL=anthropic` 选择，
-**不能**写 `NUWAX_WIRE_API=anthropic`。`native` 仅支持 OpenAI Responses；
-`genai` 仅支持 Chat/Anthropic。设置 `NUWAX_BRIDGE` 却未设置 `NUWAX_BASE_URL` 会报错。
+**不能**写 `NUWAX_WIRE_API=anthropic`。`native` 仅支持 OpenAI Responses。
+设置 `NUWAX_BRIDGE` 却未设置 `NUWAX_BASE_URL` 会报错。
 
 环境网关本身已授权，**无需额外发送显式 `authenticate`**。ACP 宿主若发送
 `providers/set` 或任何显式 `authenticate`（API-key、ChatGPT、gateway），会按既有优先级
