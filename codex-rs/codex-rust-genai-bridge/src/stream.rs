@@ -379,4 +379,18 @@ mod tests {
             ReasoningEffort::Medium
         ));
     }
+
+    /// Fork (2026-12-14): the genai bridge is outside the rig bridge's
+    /// three-wire off decision. An off intent — what `NUWAX_DISABLE_THINKING`
+    /// resolves the effort to — keeps its own encoding, genai's `Zero`, and is
+    /// sent as a parameter rather than omitted.
+    #[test]
+    fn map_reasoning_effort_keeps_the_off_intent_as_zero() {
+        use codex_protocol::openai_models::ReasoningEffort as Codex;
+        use genai::chat::ReasoningEffort;
+        assert!(matches!(
+            map_reasoning_effort(&Codex::None),
+            ReasoningEffort::Zero
+        ));
+    }
 }
