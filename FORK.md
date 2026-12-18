@@ -2311,6 +2311,15 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时在标�
 
 ## 8. 版本与发布
 
+**`v0.18.91` → `05b7bd0920` 已发布（2026-12-18，Gitea 发布链，run 444）**：输出上限截断恢复
+（rig 与原生 Responses 两线、纯文本续写 `features.output_continuation` 默认关）、结构化
+`outputLimitExceeded` 错误、工具调用开始信号（§7.x 各节）。首次运行 `aarch64-unknown-linux-musl`
+在构建工具下载阶段 `curl: (28) Failed to connect to cdn.kernel.org`（网络抖动，非代码问题），
+其余五平台成功；在 Gitea 上重跑该 job 后六平台构建、verify artifacts、publish npm 全部成功。
+回查 npm `latest = 0.18.91`，隔离安装后 `--version` 为 `0.18.91`；用发布制品对 MiMo 实网
+`exec` 正常，app-server 已发出 `turn/toolCall/started|resolved`。配套：适配器 `dev@10e5bd1d`
+（未发版，需 1.2.78）、客户端 `release/v3.4.0@a73b48d6`（只触发 CI）。tag 只推 Gitea。
+
 **`v0.18.89` → `3678f5ac84` 取消、从未发布 npm，tag 保留不改写**：恢复构建时两个 Linux musl job
 （x86_64 / aarch64）在 `install-musl-build-tools.sh` 下载 `libcap-2.75.tar.xz` 收到 404
 （`mirrors.edge.kernel.org` 已下架该版本），其余四个平台构建成功、未进入 verify/publish。
