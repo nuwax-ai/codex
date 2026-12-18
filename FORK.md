@@ -2335,11 +2335,31 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `not_executed`（completed）。
 - **适配器后台别名**：失败轮保留后台 `openToolCalls` 时 `ToolCallStarts.release` 也保留
   对应 `callId→startId` 别名；真实 `item/completed` 落回早卡后 `releaseCall` 释放别名，
-  session dispose 时 `clear`。
+  session 关闭时按会话释放（prompt handler 的 `dispose()` 不再清连接共享表）。
 - **客户端 v3.5.0 回补**：`release/v3.5.0` 上 `de6a903d` 的合并覆盖了 `a73b48d6` 的
   `output_limit` 判定，2026-12-18 在最终发布树 `9dece29e` 重新补回 `shouldFailTurn` 与
   `outputLimitFailureMessage`（`SYS_USER_LANG` 中/英文案），并由 `acpSessionFailure.test`
   覆盖真实 legacy prompt result 形状。
+
+第二次复核（2026-12-18 晚）：
+
+- **别名生命周期按会话/调用管理**：`CodexEventHandler.dispose()` 不再清空连接共享的
+  `ToolCallStarts`；`AcpClientDelivery.closeSession(sessionId)` 用 `releaseSession` 按
+  session 强制释放。`turn/completed` 把仍存活后台项的 callId 在 `ToolCallStarts` 标为
+  `longLived`（`markBackground`），因此后续正常完成的 turn 结束也不会清其别名；
+  `openToolCalls` 仍保持原语义（failed 用 `clearExceptBackground`，其余 `clear`）以免
+  provider restart 误判旧 turn 项；真实 `item/completed` 发送后 `releaseCall` 删除该调用
+  别名。被 interrupt/`finishOutstanding` 判 failed 的调用同步 `releaseCall`。避免 prompt
+  返回、下一轮成功结束或另一会话事件误清早卡。
+- **显式未完成的工具 Done**：`response.output_item.done` 的 function/custom/local_shell
+  调用若 `status:"in_progress"`（或任何 item `status:"incomplete"`）都转为
+  `OutputItemIncomplete`，不确认、不路由；缺省 status 与 completed 保持旧兼容行为。
+- **截断用量的 PostModelRequest 报告**：typed cap recovery 失败分支把
+  `account_cap_exhausted_sampling` 返回的 `TokenUsage` 赋给 `request_token_usage`，与普通
+  stream-cap 分支一致，钩子不再收到 null；账本既已记账则成功/失败口径不变。
+- **停流用例夹具对齐**：`chat_stalled_stream_after_length_chunk_costs_the_idle_budget`
+  的 provider 设 `stream_max_retries=0`、`request_max_retries=0`，与只接受一次连接的
+  raw gateway 一致；单跑通过（约 11s）。并行高负载下仍可能压到 25s 墙钟测试上限。
 
 ## 8. 版本与发布
 

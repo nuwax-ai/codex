@@ -3669,14 +3669,22 @@ async fn try_run_sampling_request_inner(
                             ..
                         } = err.details()
                         {
-                            sess.account_cap_exhausted_sampling(
-                                &turn_context,
-                                &step_context.settings,
-                                response_key,
-                                response_id.as_deref(),
-                                reported_usage.as_ref(),
-                            )
-                            .await;
+                            if let Some(usage) = sess
+                                .account_cap_exhausted_sampling(
+                                    &turn_context,
+                                    &step_context.settings,
+                                    response_key,
+                                    response_id.as_deref(),
+                                    reported_usage.as_ref(),
+                                )
+                                .await
+                            {
+                                // The spend is real and was accounted above;
+                                // the PostModelRequest hook must see the same
+                                // usage the ordinary stream-cap branch reports,
+                                // without turning the cap into a success.
+                                request_token_usage = Some(usage);
+                            }
                             if let Some(event) = cap_capture.and_then(|capture| {
                                 capture.finish(
                                     &turn_context.sub_id,

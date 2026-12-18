@@ -402,6 +402,69 @@ fn incomplete_output_item_done_is_not_a_confirmed_item() {
 }
 
 #[test]
+fn unfinished_tool_output_item_done_is_not_confirmed_while_missing_status_stays_compatible() {
+    for (kind, fields) in [
+        (
+            "function_call",
+            json!({"call_id": "call_cut", "name": "shell", "arguments": "{\"command\":[\"ech"}),
+        ),
+        (
+            "custom_tool_call",
+            json!({"call_id": "call_cut", "name": "apply_patch", "input": "*** Begin Patch"}),
+        ),
+        (
+            "local_shell_call",
+            json!({"call_id": "call_cut", "action": {"type": "exec", "command": ["echo"]}}),
+        ),
+    ] {
+        let mut item = json!({"type": kind, "id": "item_cut", "status": "in_progress"});
+        item.as_object_mut()
+            .expect("item object")
+            .extend(fields.as_object().expect("fields object").clone());
+        let frame: super::ResponsesStreamEvent = serde_json::from_value(json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": item,
+        }))
+        .unwrap();
+        let events = process_responses_event_all(frame).expect("valid item frame");
+        assert!(
+            matches!(events.as_slice(), [ResponseEvent::OutputItemIncomplete(_)]),
+            "an in_progress {kind} Done must not be confirmed: {events:?}"
+        );
+
+        // LocalShellCall's status is a required enum (no absent-status
+        // compatibility case); function/custom tool calls keep the old
+        // missing-status behavior.
+        let statuses: &[Option<&str>] = if kind == "local_shell_call" {
+            &[Some("completed")]
+        } else {
+            &[None, Some("completed")]
+        };
+        for status in statuses.iter().copied() {
+            let mut item = json!({"type": kind, "id": "item_ok"});
+            item.as_object_mut()
+                .expect("item object")
+                .extend(fields.as_object().expect("fields object").clone());
+            if let Some(status) = status {
+                item["status"] = json!(status);
+            }
+            let frame: super::ResponsesStreamEvent = serde_json::from_value(json!({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": item,
+            }))
+            .unwrap();
+            let events = process_responses_event_all(frame).expect("valid item frame");
+            assert!(
+                matches!(events.as_slice(), [ResponseEvent::OutputItemDone(_)]),
+                "a {kind} Done with status {status:?} stays compatible: {events:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn native_output_cap_without_a_recoverable_item_stays_the_cap_error() {
     for output in [
         json!([]),

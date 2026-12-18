@@ -338,3 +338,20 @@ Codex 复核发现并已修：
 - 适配器 `dev` 含后台别名修复，尚未发新版本。
 - 客户端 `release/v3.5.0` 本地已 fast-forward/rebase 到 origin 并含依赖升级 + 失败判定修复；
   未推远端/未发 beta。
+
+### 7.6 第二次 Codex 复核修正（2026-12-18 晚）
+
+- 适配器后台别名不随 prompt dispose 清空：`CodexEventHandler.dispose` 移除全局 `clear`，
+  `AcpClientDelivery.closeSession(sessionId)` 用 `releaseSession` 按会话强制释放；
+  `turn/completed` 把存活后台项标 `longLived`（`ToolCallStarts.markBackground`），后续
+  completed turn 也不会清其别名；`openToolCalls` 维持原 failed/其他清理语义（避免
+  provider-restart 误判旧 turn 项）；真实 item/completed 或 failed 收尾时 `releaseCall`。
+  新增 prompt 退出、下一轮成功结束、跨会话隔离三组回归。
+- Responses 解码器把 `function_call/custom_tool_call/local_shell_call` 的 `in_progress`
+  Done（以及所有 `incomplete`）转为 `OutputItemIncomplete`；缺省/`completed` 兼容不变。
+- typed cap recovery 失败分支把 `account_cap_exhausted_sampling` 返回的 `TokenUsage` 写入
+  `request_token_usage`，PostModelRequest 钩子拿到用量；在 Anthropic cap 钩子测试断言
+  input=4/output=64。
+- 停流测试 provider 重试数与只接受一次连接的 raw gateway 对齐（stream/request retries=0）；
+  单跑 10.8s 通过，整组 39 条顺序执行 39/39 通过；-j4 高负载下 timing 用例仍可能触及 25s
+  墙钟上限。

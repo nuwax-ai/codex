@@ -2195,12 +2195,25 @@ async fn chat_stalled_stream_after_length_chunk_costs_the_idle_budget() -> Resul
         chat_chunk(json!({}), Some("length")),
     ]);
     let (base_url, gateway) = raw_chat_gateway(body, RawChatAfter::HoldOpen).await?;
-    let (test, _env) = cap_test_instance(&base_url, WireApi::Chat).await?;
-    // Stream retries stay 2 in the provider; the stalled stream must still
-    // produce a bounded failure. The idle budget is 5s.
-    // The provider's idle timeout is 5s; the stalled stream must not be
+    // The raw gateway accepts one connection only. Disable retries in the
+    // provider so the fixture and the documented boundary agree: one stalled
+    // attempt costs one idle budget, and no retry is sent to a fixture that
+    // cannot serve it. The idle budget is 5s; the stalled stream must not be
     // reported as success or as a delivered cap terminal, and must not hang
     // past the idle budget.
+    let mut provider = output_cap_provider(&base_url, WireApi::Chat);
+    provider.stream_max_retries = Some(0);
+    provider.request_max_retries = Some(0);
+    let server = MockServer::start().await;
+    let test = test_codex()
+        .with_auth_manager(codex_login::test_support::auth_manager_from_optional_auth(
+            /*auth*/ None,
+        ))
+        .with_config(move |config| {
+            config.model_provider = provider;
+        })
+        .build_with_auto_env(&server)
+        .await?;
     let started = std::time::Instant::now();
     let outcome = tokio::time::timeout(
         Duration::from_secs(25),
@@ -2383,5 +2396,12 @@ async fn anthropic_cap_terminal_fires_post_model_hook_once_without_resampling() 
         error.contains("Output token limit reached"),
         "unexpected hook error: {error}"
     );
+    let usage = &post[0]["token_usage"];
+    assert!(
+        usage.is_object(),
+        "the typed cap branch must report the accounted usage to PostModelRequest: {usage}"
+    );
+    assert_eq!(usage["input_tokens"], json!(4));
+    assert_eq!(usage["output_tokens"], json!(64));
     Ok(())
 }
