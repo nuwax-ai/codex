@@ -125,6 +125,13 @@ impl CliConfigOverrides {
                 NUWAX_UPDATE_PLAN_ENV,
             ),
         )?;
+        seed_env_output_continuation(
+            &mut overrides,
+            (
+                std::env::var_os(NUWAX_OUTPUT_CONTINUATION_ENV),
+                NUWAX_OUTPUT_CONTINUATION_ENV,
+            ),
+        )?;
         Ok(overrides)
     }
 }
@@ -317,6 +324,48 @@ fn seed_env_update_plan(
         }
     };
     overrides.push((UPDATE_PLAN_CONFIG_KEY.into(), Value::Boolean(parsed)));
+    Ok(())
+}
+
+/// Fork (nuwax-codex, 2026-12-18): `NUWAX_OUTPUT_CONTINUATION` seeds the
+/// `output_continuation` feature (see FORK.md §7.x): when a sampling is cut by
+/// the output cap while streaming plain text, continue the same turn with a
+/// transient instruction instead of failing it. Default off — each
+/// continuation is another paid sample (at most 2 per turn) — which also
+/// matches nuwaxcode, whose text cut simply ends the step. `true` turns it on
+/// without editing `config.toml`; `false` turns it off even when the config
+/// file enables it. Upstream never had the variable, so `NUWAX_` is the only
+/// name.
+const NUWAX_OUTPUT_CONTINUATION_ENV: &str = "NUWAX_OUTPUT_CONTINUATION";
+const OUTPUT_CONTINUATION_CONFIG_KEY: &str = "features.output_continuation";
+
+fn seed_env_output_continuation(
+    overrides: &mut Vec<(String, Value)>,
+    seed: (Option<OsString>, &'static str),
+) -> Result<(), String> {
+    let (value, env_name) = seed;
+    let Some(raw) = env_override_text(
+        overrides,
+        OUTPUT_CONTINUATION_CONFIG_KEY,
+        env_name,
+        value.as_deref(),
+    )?
+    else {
+        return Ok(());
+    };
+    let parsed = match raw.to_ascii_lowercase().as_str() {
+        "true" => true,
+        "false" => false,
+        _ => {
+            return Err(format!(
+                "Invalid {env_name} value {raw:?}; expected true or false"
+            ));
+        }
+    };
+    overrides.push((
+        OUTPUT_CONTINUATION_CONFIG_KEY.into(),
+        Value::Boolean(parsed),
+    ));
     Ok(())
 }
 
@@ -711,6 +760,53 @@ fn localize_config_arg(mut command: clap::Command) -> clap::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nuwax_output_continuation_seeds_the_feature_flag() {
+        for (raw, expected) in [
+            ("true", true),
+            ("TRUE", true),
+            ("false", false),
+            (" false ", false),
+        ] {
+            let mut overrides = Vec::new();
+            seed_env_output_continuation(
+                &mut overrides,
+                (Some(OsString::from(raw)), NUWAX_OUTPUT_CONTINUATION_ENV),
+            )
+            .expect("valid value");
+            assert_eq!(
+                overrides,
+                vec![(
+                    OUTPUT_CONTINUATION_CONFIG_KEY.to_string(),
+                    Value::Boolean(expected)
+                )],
+                "{raw} must seed features.output_continuation={expected}"
+            );
+        }
+        // Unset seeds nothing (the feature stays off by default); an explicit
+        // -c wins; a non-boolean names the variable instead of half-applying.
+        let mut overrides = Vec::new();
+        seed_env_output_continuation(&mut overrides, (None, NUWAX_OUTPUT_CONTINUATION_ENV))
+            .expect("unset is fine");
+        assert!(overrides.is_empty());
+        let mut overrides = vec![(
+            OUTPUT_CONTINUATION_CONFIG_KEY.to_string(),
+            Value::Boolean(true),
+        )];
+        seed_env_output_continuation(
+            &mut overrides,
+            (Some(OsString::from("false")), NUWAX_OUTPUT_CONTINUATION_ENV),
+        )
+        .expect("-c wins without an error");
+        assert_eq!(overrides.len(), 1);
+        let error = seed_env_output_continuation(
+            &mut Vec::new(),
+            (Some(OsString::from("yes")), NUWAX_OUTPUT_CONTINUATION_ENV),
+        )
+        .expect_err("non-boolean is rejected");
+        assert!(error.contains(NUWAX_OUTPUT_CONTINUATION_ENV), "{error}");
+    }
 
     #[test]
     fn nuwax_update_plan_seeds_the_tool_flag() {

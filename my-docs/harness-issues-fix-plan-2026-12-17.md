@@ -298,7 +298,7 @@
 
 ### 7.4 尚未做（按方案继续）
 
-1. **纯文本续写默认值**：机制已落地但默认关（`features.output_continuation`），是否默认开、是否按模型/任务开启，待 §5 第 1 条拍板；`max_tokens=8096` 未改。
+1. ~~纯文本续写默认值~~ **已拍板（2026-12-18）：保持默认关**，新增 `NUWAX_OUTPUT_CONTINUATION=true|false` 供平台按需开启；与 nuwaxcode 对齐（其正文截断直接结束步骤，不续写；它少撞上限是因为默认 32k 而非 8096）。`max_tokens=8096` 未改。
 2. ~~原生 Responses~~ **已做（第三轮）**：`codex-api/src/sse/responses.rs` 新增 `recover_max_output_tokens` / `process_responses_event_all`，`response.incomplete(max_output_tokens)` 的 `output` 最后一项为 cut 工具调用→合成 invalid 调用；为带正文 message→续写标记+正文 Done；其余仍 `CapExhausted`。SSE 与 WS 两个泵改用多事件版本。测试：`codex-api` 新增 3 条（含不可恢复形状仍报错）；core 集成 `responses_cut_tool_call_recovers_with_model_visible_error`（2 次请求、不执行、第二次含有界错误且不含半截参数）通过；既有 `responses_cap_with_half_streamed_tool_arguments_never_executes`（`output` 为空）仍终止。顺带更新 `api_bridge_tests` 中陈旧的 `CapExhausted→Other` 断言为 `OutputLimitExceeded`。
 3. **NW-566** 工具早开始态：仍按 12-14 方案推进，未开工。
 4. **Java 平台侧独立 OUTPUT_LIMIT 状态**（可选）：见 §7.2 末段。

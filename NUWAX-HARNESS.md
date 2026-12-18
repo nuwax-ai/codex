@@ -185,6 +185,7 @@ nuwax-harness doctor --json
 | `NUWAX_MODEL` | 平台实际模型 ID；完整启动组需要它，或用显式 `--model` / `-m` 提供模型 |
 | `NUWAX_BRIDGE` | 可选：`rig`、`native`；不设时保持本 fork 的 rig 默认值 |
 | `NUWAX_MAX_OUTPUT_TOKENS` | 可选正整数，每次生成的输出上限（同义 `CODEX_MAX_OUTPUT_TOKENS`）。**不只属于本组**：对 config.toml 里选中的 provider 也生效（填到它没声明的 `max_output_tokens`）；不是上下文窗口大小 |
+| `NUWAX_OUTPUT_CONTINUATION` | `true` / `false`，纯正文被输出上限截断时是否在同一 turn 自动续写（见 §4"输出被上限截断时的行为"）。**默认关闭**：每次续写都是一次付费采样，每 turn 最多 2 次。等价于 `[features] output_continuation`，显式 `-c features.output_continuation=...` 优先。值不是 true/false 时启动即报错并点名变量 |
 | `NUWAX_UPDATE_PLAN` | `true` / `false`，控制模型的 `update_plan`（待办清单）工具。**默认关闭**，跟随上游 0.152.0 的 opt-in 决定（openai/codex#41744）。等价于 `[tools.update_plan] enabled = <值>`，但显式 `-c tools.update_plan.enabled=...` 优先于本变量。清单只影响"给人看的进度"，压缩后可能丢失，不承担长任务的防漂移职责（那是 goal 的事）。值不是 true/false 时启动即报错并点名变量 |
 | `NUWAX_REQUEST_MAX_RETRIES` | 可选非负整数，HTTP 请求重试次数，`0` 表示本层仅发一次 |
 | `NUWAX_STREAM_MAX_RETRIES` | 可选非负整数，流恢复/采样重试预算，`0` 禁用本层重试 |
@@ -376,12 +377,14 @@ export NUWAX_AUTO_COMPACT_RATIO='0.8'
 - **最终失败是结构化错误**：恢复耗尽或纯文本截断时，app-server 错误码为
   `outputLimitExceeded`（不再是 `other`），适配器映射为 `output_limit` 会话失败，
   客户端按 `SYS_USER_LANG` 显示中/英业务文案，不再显示绿勾。
-- **纯文本截断自动续写**默认**关闭**（每次续写都是一次付费采样，默认值待产品
-  确认）。开启：
-  ```toml
-  [features]
-  output_continuation = true
+- **纯文本截断自动续写**默认**关闭**（与 nuwaxcode 对齐：它的正文截断也是就地结束；
+  且每次续写都是一次付费采样）。需要时按部署/智能体开启：
+  ```bash
+  NUWAX_OUTPUT_CONTINUATION=true
   ```
+  等价于 config.toml 的 `[features] output_continuation = true`；显式
+  `-c features.output_continuation=...` 优先于变量，变量值不是 `true`/`false` 时启动即
+  报错并点名变量。经 ACP 适配器使用时原样透传给引擎，不需要改适配器或客户端。
   开启后纯文本被截断时，已输出正文保留，同一 turn 内自动带着不可见的续写指令再采样
   （不新增用户消息、不重复已输出内容、指令不写入历史），与工具截断共享每 turn
   2 次的恢复预算；超出预算同样以 `outputLimitExceeded` 结束。
@@ -575,7 +578,7 @@ GLM-5.3 全系仅 `max`/`high`/`low`，GLM-5.2 为七档（`low`/`medium` 均映
 不会透传给 app-server 子进程，因此引擎侧不会看到孤儿启动组（`NUWAX_MODEL` 例外地
 留在子进程环境里：单独设置它本来就合法，只换模型不换端点）。其余引擎开关
 （`NUWAX_IMAGE_MAX_BYTES`、`NUWAX_REQUEST_IMAGE_MAX_BYTES`、`NUWAX_TOOL_SEARCH`、
-`NUWAX_OPENAI_EGRESS`、`NUWAX_AUTO_COMPACT_*`、`NUWAX_UPDATE_PLAN`、`NUWAX_HOME`）由
+`NUWAX_OPENAI_EGRESS`、`NUWAX_AUTO_COMPACT_*`、`NUWAX_UPDATE_PLAN`、`NUWAX_OUTPUT_CONTINUATION`、`NUWAX_HOME`）由
 app-server 子进程读取，与 CLI 语义相同。无前缀的 `MODEL_PROVIDER`、
 `INITIAL_AGENT_MODE`、`NO_BROWSER`、`APP_SERVER_LOGS` 不设别名。
 

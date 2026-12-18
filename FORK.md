@@ -2292,7 +2292,12 @@ WARN——但它仍持久化到 rollout，实时 `item/completed` 通知也照�
 `interrupted` 与 `completed` 的 turn 保持旧行为——全部关闭/清空，因为中断时客户端在拆掉
 这一轮、没有别的东西能结束卡片，而正常结束的 turn 不该被后续进程重启补判。
 
-### 7.x 纯文本截断自动续写（`features.output_continuation`，2026-12-17，本地实现，默认关）
+### 7.x 纯文本截断自动续写（`features.output_continuation` / `NUWAX_OUTPUT_CONTINUATION`，2026-12-17，默认关）
+
+> 2026-12-18：新增环境变量 `NUWAX_OUTPUT_CONTINUATION=true|false`（`utils/cli/src/config_override.rs`，
+> 与 `NUWAX_UPDATE_PLAN` 同一套 seed：显式 `-c` 优先、非法值启动报错点名变量、无 `CODEX_*` 别名）。
+> 决策：**保持默认关**，与 nuwaxcode 对齐（其正文截断在 `session/prompt.ts` 的循环里直接退出、
+> 不续写也不报错；它少撞上限是因为默认输出上限 32,000 而非 8096）。需要时由平台按部署/智能体下发。
 
 桥在 `FinishReason::Length` **且有已流式正文、无任何缓冲工具调用**时不再抛
 `CapExhausted`：先发一条合成 `developer` 消息（文本 `_nuwax_output_continuation`，第二个
