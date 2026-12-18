@@ -106,6 +106,9 @@ pub enum CodexErrorInfo {
     /// session does not help; the caller must shorten the input or switch to a
     /// larger-window model.
     InputTooLarge,
+    /// Fork (nuwax-codex): output token budget was exhausted and automatic
+    /// recovery could not complete the response.
+    OutputLimitExceeded,
     ThreadRollbackFailed,
     SandboxError,
     /// The response SSE stream disconnected in the middle of a turn before completion.
@@ -194,6 +197,7 @@ impl From<CoreCodexErrorInfo> for CodexErrorInfo {
             // generic provider failure.
             CoreCodexErrorInfo::RequestTooLarge => CodexErrorInfo::InputTooLarge,
             CoreCodexErrorInfo::InputTooLarge => CodexErrorInfo::InputTooLarge,
+            CoreCodexErrorInfo::OutputLimitExceeded => CodexErrorInfo::OutputLimitExceeded,
             CoreCodexErrorInfo::ThreadRollbackFailed => CodexErrorInfo::ThreadRollbackFailed,
             CoreCodexErrorInfo::SandboxError => CodexErrorInfo::SandboxError,
             CoreCodexErrorInfo::ResponseStreamDisconnected { http_status_code } => {

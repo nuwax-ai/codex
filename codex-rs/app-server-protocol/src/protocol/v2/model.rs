@@ -206,6 +206,35 @@ pub struct ReasoningControlNotification {
     pub reason: Option<codex_protocol::protocol::ReasoningControlFallbackReason>,
 }
 
+/// Fork (nuwax-codex, 2026-12-14, NW-566): the model began writing a tool
+/// call named `tool`. Transient: never persisted, not replayed on resume.
+/// `start_id` is the key of the early card; when `call_id` is known it equals
+/// `start_id`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ToolCallStartedNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub start_id: String,
+    pub tool: String,
+    pub call_id: Option<String>,
+}
+
+/// Fork (nuwax-codex, 2026-12-14, NW-566): how a tool call start ended.
+/// `linked`: `call_id` is the id of every later item event. Any other
+/// outcome means no item will take the call over.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ToolCallResolvedNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub start_id: String,
+    pub call_id: Option<String>,
+    pub outcome: codex_protocol::protocol::ToolCallStartResolution,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]

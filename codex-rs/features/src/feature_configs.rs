@@ -500,6 +500,19 @@ impl FeatureConfig for CapPartialDiagnosticsConfigToml {
     }
 }
 
+/// Config for [`crate::Feature::OutputContinuation`].
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
+pub struct OutputContinuationConfigToml {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl FeatureConfig for OutputContinuationConfigToml {
+    fn enabled(&self) -> Option<bool> {
+        self.enabled
+    }
+}
+
 /// How the sleep tool is selected when its feature gate is enabled.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]

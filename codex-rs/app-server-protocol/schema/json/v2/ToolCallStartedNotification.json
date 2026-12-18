@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Fork (nuwax-codex, 2026-12-14, NW-566): the model began writing a tool call named `tool`. Transient: never persisted, not replayed on resume. `start_id` is the key of the early card; when `call_id` is known it equals `start_id`.",
+  "properties": {
+    "callId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "startId": {
+      "type": "string"
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "tool": {
+      "type": "string"
+    },
+    "turnId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "startId",
+    "threadId",
+    "tool",
+    "turnId"
+  ],
+  "title": "ToolCallStartedNotification",
+  "type": "object"
+}

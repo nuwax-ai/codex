@@ -53,6 +53,11 @@ enum TestEvent {
         name: String,
         arguments: serde_json::Map<String, serde_json::Value>,
     },
+    ToolCut {
+        id: String,
+        name: String,
+        raw: String,
+    },
     Terminal(FinishReason),
     TerminalWithUsage(FinishReason, Usage),
 }
@@ -215,6 +220,26 @@ impl Driver {
                         state,
                     )?)
                 }
+                TestEvent::ToolCut { id, name, raw } => {
+                    let part = part_for(&id, next_part, parts);
+                    let function = rig_core::completion::message::ToolFunction::parse(
+                        rig_core::completion::message::ToolName::new(name)
+                            .expect("non-empty tool name"),
+                        &raw,
+                    );
+                    out.extend(rig_event_to_response_events(
+                        Item::Event(StreamEvent::End {
+                            part,
+                            content: rig_core::completion::message::AssistantContent::ToolCall(
+                                rig_core::completion::message::ToolCall::from_wire(
+                                    format!("wire-{id}"),
+                                    function,
+                                ),
+                            ),
+                        }),
+                        state,
+                    )?)
+                }
                 TestEvent::Terminal(reason) => out.extend(handle_stream_terminal(
                     StreamTerminal {
                         finish_reason: Some(reason),
@@ -340,6 +365,8 @@ fn assert_lifecycle(events: &[ResponseEvent], expected_completions: usize) -> Ve
                 assert_eq!(active, None, "response completed with an active item");
                 completed += 1;
             }
+            // Fork (2026-12-14): advisory, immediate, and carries no item.
+            ResponseEvent::ToolCallStarted { .. } => {}
             other => panic!("unexpected event: {other:?}"),
         }
     }
@@ -416,7 +443,15 @@ fn interleaved_parallel_calls_commit_in_first_seen_order_with_matching_ids_and_i
         tool("t2", "custom", json!({"input": "raw input"})),
         tool("t1", "lookup", json!({"key": 1})),
     ] {
-        assert!(driver.apply(vec![event]).expect("buffered tool").is_empty());
+        let emitted = driver.apply(vec![event]).expect("buffered tool");
+        // Only the advisory start signal may precede the terminal; the call
+        // itself stays buffered.
+        assert!(
+            emitted
+                .iter()
+                .all(|event| matches!(event, ResponseEvent::ToolCallStarted { .. })),
+            "{emitted:?}"
+        );
     }
     let events = driver
         .apply(vec![terminal(FinishReason::ToolCalls)])
@@ -533,6 +568,157 @@ fn paused_final_flushes_text_tool_text_in_order_without_completed() {
 }
 
 #[test]
+fn length_terminal_with_text_only_finalizes_text_and_signals_continuation() {
+    let mut driver = Driver::new();
+    driver
+        .apply(vec![TestEvent::Text("partial answer that the cap".into())])
+        .expect("streamed text");
+
+    let events = driver
+        .apply(vec![terminal(FinishReason::Length)])
+        .expect("a text-only length terminal is recoverable, not a cap error");
+    // The marker is a synthetic Done without an Added (like the truncated
+    // tool marker), so the strict Added/Done pairing helper does not apply.
+    let completions = events
+        .iter()
+        .filter(|event| matches!(event, ResponseEvent::Completed { .. }))
+        .count();
+    assert_eq!(completions, 1, "exactly one terminal: {events:?}");
+    assert!(driver.state.completed_emitted());
+    let done: Vec<ResponseItem> = events
+        .iter()
+        .filter_map(|event| match event {
+            ResponseEvent::OutputItemDone(item) => Some(item.clone()),
+            _ => None,
+        })
+        .collect();
+    let [marker, text]: &[ResponseItem] = done.as_slice() else {
+        panic!("marker then finalized text expected: {done:?}");
+    };
+    assert!(
+        matches!(text, ResponseItem::Message { role, content, .. }
+        if role == "assistant"
+            && content == &vec![ContentItem::OutputText {
+                text: "partial answer that the cap".into(),
+                annotations: None,
+                logprobs: None,
+            }]),
+        "the cut text is finalized as it stands: {text:?}"
+    );
+    let ResponseItem::Message { role, content, .. } = marker else {
+        panic!("marker must be a message: {marker:?}");
+    };
+    assert_eq!(role, "developer");
+    assert!(
+        matches!(content.first(), Some(ContentItem::OutputText { text, .. })
+            if text == codex_protocol::models::OUTPUT_CONTINUATION_MARKER),
+        "marker leads with its exact sentinel: {content:?}"
+    );
+    // An optional trailing part carries the cut sampling's usage report.
+    for report in content.iter().skip(1) {
+        let ContentItem::OutputText { text, .. } = report else {
+            panic!("unexpected marker part: {report:?}");
+        };
+        serde_json::from_str::<codex_protocol::models::OutputContinuationPayload>(text)
+            .expect("the trailing marker part is the usage report");
+    }
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            ResponseEvent::Completed {
+                end_turn: Some(false),
+                ..
+            }
+        )),
+        "completion requests another model step: {events:?}"
+    );
+}
+
+#[test]
+fn length_terminal_with_cut_tool_becomes_recoverable_invalid_tool_error() {
+    let mut driver = Driver::new();
+    driver
+        .apply(vec![TestEvent::Text("partial promise".into())])
+        .expect("streamed text");
+    driver
+        .apply(vec![
+            tool_delta("t1", "write"),
+            tool_args(
+                "t1",
+                r#"{"filePath":"/tmp/long.py","content":"a very long ""#,
+            ),
+            TestEvent::ToolCut {
+                id: "t1".into(),
+                name: "write".into(),
+                raw: r#"{"filePath":"/tmp/long.py","content":"a very long "#.into(),
+            },
+        ])
+        .expect("cut tool is recorded");
+
+    let events = driver
+        .apply(vec![terminal(FinishReason::Length)])
+        .expect("a cut tool on a length terminal is recoverable");
+    let done: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ResponseEvent::OutputItemDone(item) => Some(item.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !done
+            .iter()
+            .any(|item| matches!(item, ResponseItem::FunctionCall { name, .. } if name == "write")),
+        "the cut call must never be published as executable: {done:?}"
+    );
+    let invalid = done
+        .iter()
+        .find_map(|item| match item {
+            ResponseItem::FunctionCall {
+                name,
+                arguments,
+                call_id,
+                ..
+            } if name == codex_protocol::models::TRUNCATED_TOOL_CALL_NAME => {
+                Some((arguments, call_id))
+            }
+            _ => None,
+        })
+        .expect("a synthetic invalid call is emitted");
+    assert_eq!(invalid.1, "wire-t1");
+    let arguments: serde_json::Value =
+        serde_json::from_str(invalid.0).expect("synthetic arguments are valid JSON");
+    assert_eq!(
+        arguments[codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER],
+        json!(true)
+    );
+    assert_eq!(arguments["tools"], json!(["write"]));
+    let error = arguments["error"]
+        .as_str()
+        .expect("model-facing error text");
+    assert!(error.contains("truncated"), "cause survives: {error}");
+    assert!(
+        error.contains("not executed"),
+        "no execution claim: {error}"
+    );
+    assert!(
+        error.contains("smaller tool calls"),
+        "retry guidance: {error}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            ResponseEvent::Completed {
+                end_turn: Some(false),
+                ..
+            }
+        )),
+        "completion requests another model step: {events:?}"
+    );
+    assert!(driver.state.completed_emitted());
+}
+
+#[test]
 fn unsuccessful_terminals_never_publish_buffered_tools() {
     for reason in [
         FinishReason::Length,
@@ -592,7 +778,15 @@ fn a_terminal_cannot_confirm_an_unfinished_call() {
         tool_delta("t2", "lookup"),
         tool_args("t2", "{\"key\":"),
     ] {
-        assert!(driver.apply(vec![event]).expect("buffered tool").is_empty());
+        let emitted = driver.apply(vec![event]).expect("buffered tool");
+        // Only the advisory start signal may precede the terminal; the call
+        // itself stays buffered.
+        assert!(
+            emitted
+                .iter()
+                .all(|event| matches!(event, ResponseEvent::ToolCallStarted { .. })),
+            "{emitted:?}"
+        );
     }
     let error = driver
         .apply(vec![terminal(FinishReason::ToolCalls)])

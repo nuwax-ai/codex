@@ -254,6 +254,9 @@ impl ChatWidget {
             ServerNotification::ReasoningControl(notification) => {
                 self.on_reasoning_control(notification);
             }
+            // Fork (2026-12-14, NW-566): advisory tool call starts; not
+            // displayed in the TUI yet (the confirmed item still renders).
+            ServerNotification::ToolCallStarted(_) | ServerNotification::ToolCallResolved(_) => {}
             ServerNotification::ModelSafetyBufferingUpdated(notification) => {
                 self.on_model_safety_buffering_updated(notification, replay_kind)
             }

@@ -319,6 +319,7 @@ async fn output_context(session: Arc<Session>, turn_context: Arc<TurnContext>) -
         defer_tool_dispatch: false,
         cancellation_token: CancellationToken::new(),
         model_output_provenance: None,
+        output_recovery: Arc::new(crate::stream_events_utils::OutputRecovery::default()),
     }
 }
 
@@ -338,6 +339,202 @@ async fn handle_output_item_done_returns_contributed_last_agent_message() {
     assert_eq!(
         output.last_agent_message.as_deref(),
         Some("contributed assistant text")
+    );
+}
+
+#[tokio::test]
+async fn truncated_tool_call_is_fed_back_to_model_without_dispatch_and_is_bounded() {
+    let (session, turn_context) = make_session_and_context().await;
+    let session = Arc::new(session);
+    let mut ctx = output_context(Arc::clone(&session), Arc::new(turn_context)).await;
+
+    for attempt in 0..2 {
+        let item = ResponseItem::FunctionCall {
+            encrypted_content: None,
+            status: None,
+            id: None,
+            name: codex_protocol::models::TRUNCATED_TOOL_CALL_NAME.to_string(),
+            namespace: None,
+            arguments: json!({
+                codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER: true,
+                "tools": ["write"],
+                "error": "Output token limit reached; the call was not executed. Retry with smaller tool calls.",
+            })
+            .to_string(),
+            encrypted_function_args: None,
+            call_id: format!("call-truncated-{attempt}"),
+            internal_chat_message_metadata_passthrough: None,
+        };
+        let output = handle_output_item_done(&mut ctx, item, /*previously_active_item*/ None)
+            .await
+            .expect("truncated tool feedback is recoverable");
+        assert!(output.needs_follow_up);
+        assert!(
+            output.tool_future.is_none(),
+            "the synthetic invalid call must never be dispatched"
+        );
+        assert!(output.last_agent_message.is_none());
+    }
+
+    let third = ResponseItem::FunctionCall {
+        encrypted_content: None,
+        status: None,
+        id: None,
+        name: codex_protocol::models::TRUNCATED_TOOL_CALL_NAME.to_string(),
+        namespace: None,
+        arguments: json!({
+            codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER: true,
+            "tools": ["write"],
+            "error": "still truncated",
+        })
+        .to_string(),
+        encrypted_function_args: None,
+        call_id: "call-truncated-2".to_string(),
+        internal_chat_message_metadata_passthrough: None,
+    };
+    let err = match handle_output_item_done(&mut ctx, third, /*previously_active_item*/ None).await
+    {
+        Ok(_) => panic!("recovery attempts are bounded"),
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string().contains("Output token limit reached"),
+        "the bound surfaces as an output cap error, got: {err}"
+    );
+    assert_eq!(
+        ctx.output_recovery
+            .recoveries
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+
+    let history = session.clone_history().await;
+    let items: Vec<_> = history.raw_items().cloned().collect();
+    let error = items
+        .iter()
+        .find_map(|item| match item {
+            ResponseItem::FunctionCallOutput {
+                call_id: Some(call_id),
+                output,
+                ..
+            } if call_id == "call-truncated-0" => output.text_content(),
+            _ => None,
+        })
+        .expect("the model receives a matching tool error output");
+    assert!(error.contains("not executed"), "error text: {error}");
+    assert!(
+        error.contains("Retry with smaller tool calls"),
+        "error text: {error}"
+    );
+    assert!(
+        items.iter().all(|item| {
+            !matches!(item, ResponseItem::FunctionCall { name, .. } if name == "write")
+        }),
+        "the cut tool name is never replayed as a real assistant call"
+    );
+}
+
+#[tokio::test]
+async fn text_continuation_marker_is_hidden_transient_and_bounded_when_enabled() {
+    let (session, turn_context, _events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config
+                .features
+                .enable(Feature::OutputContinuation)
+                .expect("enable output continuation");
+        },
+    )
+    .await;
+    let session = Arc::new(session);
+    let mut ctx = output_context(Arc::clone(&session), turn_context).await;
+    let marker = || ResponseItem::Message {
+        status: None,
+        encrypted_content: None,
+        id: None,
+        role: "developer".to_string(),
+        content: vec![ContentItem::OutputText {
+            annotations: None,
+            logprobs: None,
+            text: codex_protocol::models::OUTPUT_CONTINUATION_MARKER.to_string(),
+        }],
+        phase: None,
+        internal_chat_message_metadata_passthrough: None,
+    };
+
+    for _ in 0..2 {
+        let output =
+            handle_output_item_done(&mut ctx, marker(), /*previously_active_item*/ None)
+                .await
+                .expect("a text cut is recoverable while the budget lasts");
+        assert!(output.needs_follow_up);
+        assert!(output.tool_future.is_none());
+        assert!(
+            output.last_agent_message.is_none(),
+            "the marker is never shown"
+        );
+        assert!(
+            ctx.output_recovery
+                .continuation_pending
+                .load(std::sync::atomic::Ordering::Relaxed),
+            "the next request is told to continue"
+        );
+    }
+    assert!(
+        matches!(
+            handle_output_item_done(&mut ctx, marker(), None).await,
+            Err(err) if err.to_string().contains("Output token limit reached")
+        ),
+        "continuations share the recovery budget and are bounded"
+    );
+
+    // Nothing of the marker reached the transcript: the instruction is transient.
+    let history = session.clone_history().await;
+    assert!(
+        history.raw_items().all(|item| !matches!(
+            item,
+            ResponseItem::Message { role, .. } if role == "developer"
+        )),
+        "no developer instruction is recorded in history"
+    );
+}
+
+#[tokio::test]
+async fn text_continuation_marker_fails_as_output_limit_when_disabled() {
+    let (session, turn_context) = make_session_and_context().await;
+    let session = Arc::new(session);
+    let mut ctx = output_context(Arc::clone(&session), Arc::new(turn_context)).await;
+    let marker = ResponseItem::Message {
+        status: None,
+        encrypted_content: None,
+        id: None,
+        role: "developer".to_string(),
+        content: vec![ContentItem::OutputText {
+            annotations: None,
+            logprobs: None,
+            text: codex_protocol::models::OUTPUT_CONTINUATION_MARKER.to_string(),
+        }],
+        phase: None,
+        internal_chat_message_metadata_passthrough: None,
+    };
+    assert!(
+        matches!(
+            handle_output_item_done(&mut ctx, marker, None).await,
+            Err(err) if err.to_string().contains("Output token limit reached")
+        ),
+        "without the feature the cut stays the structured output-limit failure"
+    );
+    assert!(
+        !ctx.output_recovery
+            .continuation_pending
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+    assert_eq!(
+        ctx.output_recovery
+            .recoveries
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
     );
 }
 

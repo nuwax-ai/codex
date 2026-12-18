@@ -209,6 +209,7 @@ fn should_retry_guardian_review(outcome: &GuardianReviewOutcome) -> bool {
             // input can never succeed.
             | CodexErrorInfo::InputTooLarge
             | CodexErrorInfo::RequestTooLarge
+            | CodexErrorInfo::OutputLimitExceeded
             | CodexErrorInfo::SandboxError
             | CodexErrorInfo::ActiveTurnNotSteerable { .. }
             | CodexErrorInfo::ThreadRollbackFailed

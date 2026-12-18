@@ -571,6 +571,7 @@ impl CodexErr {
             CodexErrorDetails::InvalidPrompt { .. } => CodexErrorInfo::InvalidPrompt,
             CodexErrorDetails::InputTooLarge { .. } => CodexErrorInfo::InputTooLarge,
             CodexErrorDetails::RequestTooLarge { .. } => CodexErrorInfo::RequestTooLarge,
+            CodexErrorDetails::CapExhausted { .. } => CodexErrorInfo::OutputLimitExceeded,
             CodexErrorDetails::MisalignmentPolicyViolation { .. } => {
                 CodexErrorInfo::MisalignmentPolicyViolation
             }

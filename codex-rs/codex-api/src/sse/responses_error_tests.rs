@@ -1,12 +1,14 @@
 //! Regression coverage for retry advice carried by failed Responses events.
 
 use super::process_responses_event;
+use super::process_responses_event_all;
 use super::spawn_response_stream;
 use crate::api_bridge::map_api_error;
 use crate::common::ResponseEvent;
 use bytes::Bytes;
 use codex_client::StreamResponse;
 use codex_http_client::RetryAfter;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::CodexErrorInfo;
 use futures::StreamExt;
 use futures::stream;
@@ -264,5 +266,142 @@ async fn retry_header_does_not_override_terminal_errors() {
         .unwrap();
         let error = map_api_error(process_responses_event(event).unwrap_err().into_api_error());
         assert_eq!(error.retry_delay(/*retry_count*/ 1), None, "{code}");
+    }
+}
+
+/// Fork (2026-12-17): a `max_output_tokens` terminal whose last item is a tool
+/// call cut mid-arguments is recoverable on the native wire too: the same
+/// synthetic `invalid` call the rig bridge emits, then a completion that asks
+/// core for another step. The cut call itself is never a confirmable item.
+#[test]
+fn native_cut_tool_call_on_output_cap_becomes_the_recoverable_invalid_call() {
+    let event: serde_json::Value = json!({
+        "type": "response.incomplete",
+        "response": {
+            "id": "resp_cut",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "usage": {"input_tokens": 4, "output_tokens": 64, "total_tokens": 68},
+            "output": [
+                {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                 "content": [{"type": "output_text", "text": "Let me write it."}]},
+                {"type": "function_call", "id": "fc_1", "call_id": "call_cut", "name": "write",
+                 "status": "in_progress", "arguments": "{\"path\":\"a.py\",\"content\":\"def "}
+            ]
+        }
+    });
+    let event = serde_json::from_value(event).unwrap();
+    let events = process_responses_event_all(event).expect("recoverable");
+    assert_eq!(events.len(), 2, "{events:?}");
+    let ResponseEvent::OutputItemDone(ResponseItem::FunctionCall {
+        name,
+        call_id,
+        arguments,
+        ..
+    }) = &events[0]
+    else {
+        panic!("a synthetic function call leads: {:?}", events[0]);
+    };
+    assert_eq!(name, codex_protocol::models::TRUNCATED_TOOL_CALL_NAME);
+    assert_eq!(call_id, "call_cut");
+    let arguments: serde_json::Value = serde_json::from_str(arguments).unwrap();
+    assert_eq!(
+        arguments[codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER],
+        json!(true)
+    );
+    assert_eq!(arguments["tools"], json!(["write"]));
+    assert!(
+        arguments["error"]
+            .as_str()
+            .unwrap()
+            .contains("truncated after 30 bytes")
+    );
+    let ResponseEvent::Completed {
+        response_id,
+        token_usage,
+        end_turn,
+        ..
+    } = &events[1]
+    else {
+        panic!("a completion follows: {:?}", events[1]);
+    };
+    assert_eq!(response_id, "resp_cut");
+    assert_eq!(*end_turn, Some(false));
+    assert_eq!(
+        token_usage.as_ref().map(|usage| usage.output_tokens),
+        Some(64)
+    );
+}
+
+#[test]
+fn native_cut_text_on_output_cap_signals_continuation_with_the_partial_text() {
+    let event: serde_json::Value = json!({
+        "type": "response.incomplete",
+        "response": {
+            "id": "resp_text",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "usage": {"input_tokens": 2, "output_tokens": 32, "total_tokens": 34},
+            "output": [
+                {"type": "message", "id": "msg_1", "role": "assistant", "status": "incomplete",
+                 "content": [{"type": "output_text", "text": "The first half,"}]}
+            ]
+        }
+    });
+    let event = serde_json::from_value(event).unwrap();
+    let events = process_responses_event_all(event).expect("recoverable");
+    assert_eq!(events.len(), 3, "{events:?}");
+    let ResponseEvent::OutputItemDone(ResponseItem::Message { role, content, .. }) = &events[0]
+    else {
+        panic!("the marker leads: {:?}", events[0]);
+    };
+    assert_eq!(role, "developer");
+    assert!(
+        matches!(content.first(), Some(codex_protocol::models::ContentItem::OutputText { text, .. })
+        if text == codex_protocol::models::OUTPUT_CONTINUATION_MARKER)
+    );
+    let ResponseEvent::OutputItemDone(ResponseItem::Message {
+        id, role, content, ..
+    }) = &events[1]
+    else {
+        panic!("the text follows: {:?}", events[1]);
+    };
+    assert_eq!(role, "assistant");
+    assert_eq!(id.as_ref().map(|id| id.as_str()), Some("msg_1"));
+    assert!(
+        matches!(content.first(), Some(codex_protocol::models::ContentItem::OutputText { text, .. })
+        if text == "The first half,")
+    );
+    assert!(matches!(
+        &events[2],
+        ResponseEvent::Completed {
+            end_turn: Some(false),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn native_output_cap_without_a_recoverable_item_stays_the_cap_error() {
+    for output in [
+        json!([]),
+        json!([{"type": "reasoning", "id": "rs_1", "status": "incomplete", "summary": []}]),
+        json!([{"type": "function_call", "id": "fc_1", "call_id": "call_done", "name": "shell",
+                 "status": "completed", "arguments": "{}"}]),
+        json!([{"type": "message", "id": "msg_1", "role": "assistant", "status": "incomplete",
+                 "content": [{"type": "output_text", "text": ""}]}]),
+    ] {
+        let event: serde_json::Value = json!({
+            "type": "response.incomplete",
+            "response": {"id": "resp_x", "incomplete_details": {"reason": "max_output_tokens"}, "output": output}
+        });
+        let event = serde_json::from_value(event).unwrap();
+        let error = process_responses_event_all(event)
+            .err()
+            .expect("no recoverable item keeps the cap error")
+            .into_api_error();
+        assert!(
+            matches!(&error, crate::error::ApiError::CapExhausted { message, .. }
+                if message.contains("Output token limit reached")),
+            "{error:?}"
+        );
     }
 }

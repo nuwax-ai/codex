@@ -135,6 +135,14 @@ pub enum ResponseEvent {
     /// sent with the vendor default because the route has no known off
     /// encoding. Informational; the stream continues.
     ReasoningControl(crate::ReasoningControlEvent),
+    /// Fork (nuwax-codex, 2026-12-14): the model began a tool call named
+    /// `name`. Advisory only: the call's arguments and `call_id` arrive with
+    /// the `OutputItemAdded` whose item id is `start_id`, once the stream
+    /// confirms it. Never deferred to the terminal like the call itself.
+    ToolCallStarted {
+        start_id: String,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

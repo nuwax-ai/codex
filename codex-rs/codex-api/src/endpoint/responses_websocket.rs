@@ -16,7 +16,7 @@ use crate::rate_limits::parse_rate_limit_event;
 use crate::responses_headers::json_headers_to_http_headers;
 use crate::safety_buffering::treatment_from_headers;
 use crate::sse::ResponsesStreamEvent;
-use crate::sse::process_responses_event;
+use crate::sse::process_responses_event_all;
 use crate::telemetry::WebsocketTelemetry;
 use codex_client::TransportError;
 use codex_http_client::HttpClientFactory;
@@ -925,12 +925,37 @@ async fn run_websocket_response_stream(
                 }
                 let model = event.response_model();
                 // Preserve terminal usage before any accompanying notification can block.
-                let event = match process_responses_event(event) {
-                    Ok(Some(event @ ResponseEvent::Completed { .. })) => {
-                        *completion = Some(event);
+                // Fork (2026-12-17): a recoverable output-cap terminal yields
+                // several events (items, then the completion); items are sent
+                // here, the completion is kept for the terminal path below.
+                let event = match process_responses_event_all(event) {
+                    Ok(events) if events.len() > 1 => {
+                        let mut completion_event = None;
+                        for event in events {
+                            match event {
+                                event @ ResponseEvent::Completed { .. } => {
+                                    completion_event = Some(event)
+                                }
+                                event => {
+                                    if tx_event.send(Ok(event)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(event) = completion_event {
+                            *completion = Some(event);
+                        }
                         Ok(None)
                     }
-                    event => event,
+                    Ok(mut events) => match events.pop() {
+                        Some(event @ ResponseEvent::Completed { .. }) => {
+                            *completion = Some(event);
+                            Ok(None)
+                        }
+                        event => Ok(event),
+                    },
+                    Err(error) => Err(error),
                 };
                 if let Some(model) = model
                     && last_server_model.as_deref() != Some(model.as_str())

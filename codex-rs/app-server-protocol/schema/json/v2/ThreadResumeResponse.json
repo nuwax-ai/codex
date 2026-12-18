@@ -211,6 +211,13 @@
           "type": "string"
         },
         {
+          "description": "Fork (nuwax-codex): output token budget was exhausted and automatic recovery could not complete the response.",
+          "enum": [
+            "outputLimitExceeded"
+          ],
+          "type": "string"
+        },
+        {
           "additionalProperties": false,
           "description": "The response SSE stream disconnected in the middle of a turn before completion.",
           "properties": {

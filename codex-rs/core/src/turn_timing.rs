@@ -528,6 +528,7 @@ fn response_event_records_turn_ttft(event: &ResponseEvent) -> bool {
         | ResponseEvent::RateLimits(_)
         | ResponseEvent::ModelsEtag(_)
         | ResponseEvent::ReasoningControl(_) => false,
+        ResponseEvent::ToolCallStarted { .. } => false,
     }
 }
 

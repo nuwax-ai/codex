@@ -185,6 +185,7 @@ fn persisted_event_msg(
         | EventMsg::ModelReroute(_)
         | EventMsg::ModelVerification(_)
         | EventMsg::ReasoningControl(_)
+        | EventMsg::ToolCallStart(_)
         | EventMsg::TurnModerationMetadata(_)
         | EventMsg::AgentReasoningSectionBreak(_)
         | EventMsg::PrivateSessionEvent(_)

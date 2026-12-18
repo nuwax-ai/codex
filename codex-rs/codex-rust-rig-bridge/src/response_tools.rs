@@ -23,6 +23,19 @@ struct PendingTool {
     /// closes it without a native item). It must never execute; the turn's
     /// terminal — usually the output cap — is what explains the cut.
     cut: bool,
+    /// Bounded model-facing description of a truncated call. Never contains
+    /// the raw arguments: those are deliberately dropped, not replayed.
+    truncated: Option<LengthTerminalTool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LengthTerminalTool {
+    pub(crate) tool_name: String,
+    pub(crate) call_id: String,
+    pub(crate) raw_bytes: usize,
+    /// True when the provider closed the call mid-arguments; false for a
+    /// complete buffered call that a length terminal still must not execute.
+    pub(crate) arguments_truncated: bool,
 }
 
 pub(crate) struct PendingTools {
@@ -88,6 +101,14 @@ impl PendingTools {
             if call.native.is_none() {
                 let entry = self.entry(id);
                 entry.cut = true;
+                if entry.truncated.is_none() {
+                    entry.truncated = Some(LengthTerminalTool {
+                        tool_name: call.function.name.to_string(),
+                        call_id: call.id.wire().into_owned(),
+                        raw_bytes: entry.raw.len(),
+                        arguments_truncated: true,
+                    });
+                }
                 return Ok(());
             }
             tracing::warn!(
@@ -203,6 +224,62 @@ impl PendingTools {
     /// Whether some call of this stream carried arguments nothing parses.
     pub(crate) fn has_malformed_arguments(&self) -> bool {
         self.malformed_arguments
+    }
+
+    pub(crate) fn has_cut_tools(&self) -> bool {
+        self.calls.values().any(|tool| tool.cut)
+    }
+
+    /// Whether the stream buffered any tool call at all (cut or complete). A
+    /// length terminal must not continue as plain text in that case: the
+    /// calls are handed to the model as recoverable errors instead.
+    pub(crate) fn has_buffered_calls(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
+    /// Withdraw every buffered tool call at a length terminal. No call from
+    /// this sampling may execute; core turns each into a model-visible
+    /// invalid-tool error so the model can retry with smaller tool calls.
+    pub(crate) fn take_for_length_terminal(&mut self) -> Vec<LengthTerminalTool> {
+        let mut tools = Vec::new();
+        for id in std::mem::take(&mut self.order) {
+            let Some(mut tool) = self.calls.remove(&id) else {
+                continue;
+            };
+            let info = if let Some(info) = tool.truncated.take() {
+                info
+            } else if let Some(done) = tool.done.take() {
+                match done {
+                    ResponseItem::FunctionCall {
+                        name,
+                        call_id,
+                        arguments,
+                        ..
+                    } => LengthTerminalTool {
+                        tool_name: name,
+                        call_id,
+                        raw_bytes: arguments.len(),
+                        arguments_truncated: false,
+                    },
+                    ResponseItem::CustomToolCall {
+                        name,
+                        call_id,
+                        input,
+                        ..
+                    } => LengthTerminalTool {
+                        tool_name: name,
+                        call_id,
+                        raw_bytes: input.len(),
+                        arguments_truncated: false,
+                    },
+                    _ => continue,
+                }
+            } else {
+                continue;
+            };
+            tools.push(info);
+        }
+        tools
     }
 
     pub(crate) fn finish(&mut self) -> Result<HashMap<String, Vec<ResponseEvent>>, ApiError> {

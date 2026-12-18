@@ -640,6 +640,8 @@ export type { ThreadUnsubscribeStatus } from "./ThreadUnsubscribeStatus";
 export type { ThreadUsage } from "./ThreadUsage";
 export type { ThreadUsageBreakdownGroup } from "./ThreadUsageBreakdownGroup";
 export type { TokenUsageBreakdown } from "./TokenUsageBreakdown";
+export type { ToolCallResolvedNotification } from "./ToolCallResolvedNotification";
+export type { ToolCallStartedNotification } from "./ToolCallStartedNotification";
 export type { ToolRequestUserInputAnswer } from "./ToolRequestUserInputAnswer";
 export type { ToolRequestUserInputOption } from "./ToolRequestUserInputOption";
 export type { ToolRequestUserInputParams } from "./ToolRequestUserInputParams";

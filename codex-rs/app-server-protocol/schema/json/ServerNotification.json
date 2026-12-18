@@ -732,6 +732,13 @@
           "type": "string"
         },
         {
+          "description": "Fork (nuwax-codex): output token budget was exhausted and automatic recovery could not complete the response.",
+          "enum": [
+            "outputLimitExceeded"
+          ],
+          "type": "string"
+        },
+        {
           "additionalProperties": false,
           "description": "The response SSE stream disconnected in the middle of a turn before completion.",
           "properties": {
@@ -6657,6 +6664,106 @@
       ],
       "type": "object"
     },
+    "ToolCallResolvedNotification": {
+      "description": "Fork (nuwax-codex, 2026-12-14, NW-566): how a tool call start ended. `linked`: `call_id` is the id of every later item event. Any other outcome means no item will take the call over.",
+      "properties": {
+        "callId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/definitions/ToolCallStartResolution"
+        },
+        "startId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "startId",
+        "threadId",
+        "turnId"
+      ],
+      "type": "object"
+    },
+    "ToolCallStartResolution": {
+      "description": "How a tool call start signal ended. `Linked` is a middle state on the way to a hand-over; the other three are terminal.",
+      "oneOf": [
+        {
+          "description": "The model began a call named `tool`; `call_id` is known only when the signal was synthesized from a confirmed item.",
+          "enum": [
+            "started"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The call was confirmed: `call_id` is the id of every later item event.",
+          "enum": [
+            "linked"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The sampling ended before the call was confirmed (cut or failed stream).",
+          "enum": [
+            "unconfirmed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The call completed handling without any visible execution step.",
+          "enum": [
+            "not_executed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The turn was interrupted after the call was confirmed but before an item took it over.",
+          "enum": [
+            "interrupted"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ToolCallStartedNotification": {
+      "description": "Fork (nuwax-codex, 2026-12-14, NW-566): the model began writing a tool call named `tool`. Transient: never persisted, not replayed on resume. `start_id` is the key of the early card; when `call_id` is known it equals `start_id`.",
+      "properties": {
+        "callId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "startId",
+        "threadId",
+        "tool",
+        "turnId"
+      ],
+      "type": "object"
+    },
     "Turn": {
       "properties": {
         "completedAt": {
@@ -8590,6 +8697,48 @@
         "params"
       ],
       "title": "ReasoningControlNotification",
+      "type": "object"
+    },
+    {
+      "description": "Fork (nuwax-codex, 2026-12-14, NW-566): transient, never persisted.",
+      "properties": {
+        "method": {
+          "enum": [
+            "turn/toolCall/started"
+          ],
+          "title": "Turn/toolCall/startedNotificationMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ToolCallStartedNotification"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "title": "Turn/toolCall/startedNotification",
+      "type": "object"
+    },
+    {
+      "description": "Fork (nuwax-codex, 2026-12-14, NW-566): transient, never persisted.",
+      "properties": {
+        "method": {
+          "enum": [
+            "turn/toolCall/resolved"
+          ],
+          "title": "Turn/toolCall/resolvedNotificationMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ToolCallResolvedNotification"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "title": "Turn/toolCall/resolvedNotification",
       "type": "object"
     },
     {

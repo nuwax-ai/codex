@@ -6888,6 +6888,25 @@ class Tool(BaseModel):
     title: str | None = None
 
 
+class ToolCallStartResolution(Enum):
+    started = "started"
+    linked = "linked"
+    unconfirmed = "unconfirmed"
+    not_executed = "not_executed"
+    interrupted = "interrupted"
+
+
+class ToolCallStartedNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    call_id: Annotated[str | None, Field(alias="callId")] = None
+    start_id: Annotated[str, Field(alias="startId")]
+    thread_id: Annotated[str, Field(alias="threadId")]
+    tool: str
+    turn_id: Annotated[str, Field(alias="turnId")]
+
+
 class ToolExposureSurface(Enum):
     code_mode = "code_mode"
     deferred = "deferred"
@@ -8375,6 +8394,7 @@ class CodexErrorInfo(
         | HttpConnectionFailedCodexErrorInfo
         | ResponseStreamConnectionFailedCodexErrorInfo
         | Literal["inputTooLarge"]
+        | Literal["outputLimitExceeded"]
         | ResponseStreamDisconnectedCodexErrorInfo
         | ResponseTooManyFailedAttemptsCodexErrorInfo
         | ActiveTurnNotSteerableCodexErrorInfo
@@ -8386,6 +8406,7 @@ class CodexErrorInfo(
         | HttpConnectionFailedCodexErrorInfo
         | ResponseStreamConnectionFailedCodexErrorInfo
         | Literal["inputTooLarge"]
+        | Literal["outputLimitExceeded"]
         | ResponseStreamDisconnectedCodexErrorInfo
         | ResponseTooManyFailedAttemptsCodexErrorInfo
         | ActiveTurnNotSteerableCodexErrorInfo
@@ -10339,6 +10360,23 @@ class ReasoningControlServerNotification(BaseModel):
     params: ReasoningControlNotification
 
 
+class TurnToolCallStartedServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["turn/toolCall/started"], Field(title="Turn/toolCall/startedNotificationMethod")
+    ]
+    params: ToolCallStartedNotification
+
+
 class TurnModerationMetadataServerNotification(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -11390,6 +11428,17 @@ class ThreadUsage(BaseModel):
     thread_id: Annotated[str, Field(alias="threadId")]
 
 
+class ToolCallResolvedNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    call_id: Annotated[str | None, Field(alias="callId")] = None
+    outcome: ToolCallStartResolution
+    start_id: Annotated[str, Field(alias="startId")]
+    thread_id: Annotated[str, Field(alias="threadId")]
+    turn_id: Annotated[str, Field(alias="turnId")]
+
+
 class ToolsV2(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -12427,6 +12476,23 @@ class ExternalAgentConfigImportCompletedServerNotification(BaseModel):
         Field(title="ExternalAgentConfig/import/completedNotificationMethod"),
     ]
     params: ExternalAgentConfigImportCompletedNotification
+
+
+class TurnToolCallResolvedServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["turn/toolCall/resolved"], Field(title="Turn/toolCall/resolvedNotificationMethod")
+    ]
+    params: ToolCallResolvedNotification
 
 
 class ThreadRealtimeItemStartedServerNotification(BaseModel):
@@ -14145,6 +14211,8 @@ class ServerNotification(
         | ModelReroutedServerNotification
         | ModelVerificationServerNotification
         | ReasoningControlServerNotification
+        | TurnToolCallStartedServerNotification
+        | TurnToolCallResolvedServerNotification
         | ModelProviderAuthRecoveryStartedServerNotification
         | ModelProviderAuthRecoveryCompletedServerNotification
         | TurnModerationMetadataServerNotification
@@ -14235,6 +14303,8 @@ class ServerNotification(
         | ModelReroutedServerNotification
         | ModelVerificationServerNotification
         | ReasoningControlServerNotification
+        | TurnToolCallStartedServerNotification
+        | TurnToolCallResolvedServerNotification
         | ModelProviderAuthRecoveryStartedServerNotification
         | ModelProviderAuthRecoveryCompletedServerNotification
         | TurnModerationMetadataServerNotification

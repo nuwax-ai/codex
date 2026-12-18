@@ -349,6 +349,23 @@ fn sandbox_denied_reports_exit_code_when_no_output_available() {
 }
 
 #[test]
+fn cap_exhausted_reports_structured_output_limit_error() {
+    let err = CodexErr::new(CodexErrorDetails::CapExhausted {
+        message: "Output token limit reached; increase max_tokens before retrying".to_string(),
+        response_id: Some("resp-cap".to_string()),
+        reported_usage: None,
+    });
+    assert_eq!(
+        err.to_codex_protocol_error(),
+        CodexErrorInfo::OutputLimitExceeded
+    );
+    assert_eq!(
+        serde_json::to_value(err.to_codex_protocol_error()).expect("serialize error info"),
+        serde_json::json!("output_limit_exceeded")
+    );
+}
+
+#[test]
 fn usage_limit_reached_error_formats_free_plan() {
     let err = UsageLimitReachedError {
         limit_window_minutes: None,

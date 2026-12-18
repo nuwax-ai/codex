@@ -96,7 +96,7 @@ async fn request_output_budget_overrides_provider_on_every_protocol() {
 }
 
 #[tokio::test]
-async fn chat_length_returns_terminal_output_cap_error_with_partial_text() {
+async fn chat_length_with_partial_text_signals_continuation() {
     // A cap terminal keeps emitted deltas but does not synthesize a successful
     // Completed/usage event. Core resampling is verified at a different layer.
     let payload =
@@ -159,12 +159,12 @@ async fn chat_length_returns_terminal_output_cap_error_with_partial_text() {
     // already-streamed partial text stays visible, and the terminal error is
     // the non-retryable "increase the cap" terminal-budget error (core's
     // retry_delay is None, so the same budget is never resampled).
-    let error = terminal.expect("terminal budget error");
-    assert!(matches!(
-        &error,
-        codex_api::ApiError::CapExhausted { message, .. }
-            if message.contains("Output token limit reached")
-    ));
+    // Fork (2026-12-17): a text-only cap is signaled for continuation, not
+    // failed: one request, the partial text stays visible and is finalized,
+    // and the completion asks core for another step (core then continues or
+    // fails with the carried usage, so the same budget is never resampled
+    // by the transport).
+    assert!(terminal.is_none(), "no transport error: {terminal:?}");
     assert_eq!(
         (
             bodies.len(),
@@ -173,14 +173,15 @@ async fn chat_length_returns_terminal_output_cap_error_with_partial_text() {
             errors,
             bodies[0]["max_tokens"].clone()
         ),
-        (1, "ok".to_string(), 0, 1, json!(64))
+        (1, "ok".to_string(), 1, 0, json!(64))
     );
-    assert_eq!(done, 0, "partial output must not become completed history");
+    // The continuation marker and the finalized text; nothing is a tool item.
+    assert_eq!(done, 2, "{done} done items");
 }
 
 #[tokio::test]
-async fn anthropic_max_tokens_returns_terminal_output_cap_error_with_partial_text() {
-    // Same partial-text and non-successful terminal policy as Chat.
+async fn anthropic_max_tokens_with_partial_text_signals_continuation() {
+    // Same partial-text continuation policy as Chat.
     let payload = support::ANTHROPIC_SSE.replace(
         "\"stop_reason\":\"end_turn\"",
         "\"stop_reason\":\"max_tokens\"",
@@ -238,12 +239,12 @@ async fn anthropic_max_tokens_returns_terminal_output_cap_error_with_partial_tex
         }
     }
     let bodies = server.await.unwrap();
-    let error = terminal.expect("terminal budget error");
-    assert!(matches!(
-        &error,
-        codex_api::ApiError::CapExhausted { message, .. }
-            if message.contains("Output token limit reached")
-    ));
+    // Fork (2026-12-17): a text-only cap is signaled for continuation, not
+    // failed: one request, the partial text stays visible and is finalized,
+    // and the completion asks core for another step (core then continues or
+    // fails with the carried usage, so the same budget is never resampled
+    // by the transport).
+    assert!(terminal.is_none(), "no transport error: {terminal:?}");
     assert_eq!(
         (
             bodies.len(),
@@ -252,7 +253,8 @@ async fn anthropic_max_tokens_returns_terminal_output_cap_error_with_partial_tex
             errors,
             bodies[0]["max_tokens"].clone()
         ),
-        (1, "ok".to_string(), 0, 1, json!(64))
+        (1, "ok".to_string(), 1, 0, json!(64))
     );
-    assert_eq!(done, 0, "partial output must not become completed history");
+    // The continuation marker and the finalized text; nothing is a tool item.
+    assert_eq!(done, 2, "{done} done items");
 }

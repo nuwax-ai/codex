@@ -1,5 +1,8 @@
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::Ordering;
 
 use codex_extension_api::ExtensionData;
 use codex_history::ResponseItemEnvelope;
@@ -19,13 +22,18 @@ use crate::tools::parallel::ToolCallRuntime;
 use codex_memories_read::citations::parse_memory_citation;
 use codex_memories_read::citations::thread_ids_from_memory_citation;
 use codex_protocol::error::CodexErr;
+use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result;
 use codex_protocol::memory_citation::MemoryCitation;
+use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::MessagePhase;
+use codex_protocol::models::OUTPUT_CONTINUATION_MARKER;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER;
+use codex_protocol::models::TRUNCATED_TOOL_CALL_NAME;
 use codex_rollout::state_db;
 use codex_utils_stream_parser::strip_proposed_plan_blocks;
 use futures::Future;
@@ -229,6 +237,19 @@ pub(crate) struct OutputItemResult {
     pub tool_future: Option<InFlightFuture<'static>>,
 }
 
+/// Turn-scoped state for recovering a sampling cut by the output limit.
+/// Automatic recoveries (truncated tool calls and text continuations) share
+/// one budget so an adversarial model cannot loop forever.
+#[derive(Default)]
+pub(crate) struct OutputRecovery {
+    pub recoveries: AtomicU8,
+    /// Set by the text continuation marker; consumed by the next request's
+    /// prompt builder, which appends a transient instruction exactly once.
+    pub continuation_pending: AtomicBool,
+}
+
+pub(crate) const MAX_OUTPUT_RECOVERIES: u8 = 2;
+
 pub(crate) struct HandleOutputCtx {
     pub sess: Arc<Session>,
     pub step_context: Arc<StepContext>,
@@ -237,6 +258,8 @@ pub(crate) struct HandleOutputCtx {
     pub defer_tool_dispatch: bool,
     pub cancellation_token: CancellationToken,
     pub model_output_provenance: Option<codex_history::ModelOutputProvenance>,
+    /// See [`OutputRecovery`].
+    pub output_recovery: Arc<OutputRecovery>,
 }
 
 pub(crate) async fn apply_turn_item_contributors(
@@ -336,6 +359,93 @@ pub(crate) async fn handle_output_item_done(
 ) -> Result<OutputItemResult> {
     let mut output = OutputItemResult::default();
     let plan_mode = ctx.step_context.turn.mode() == ModeKind::Plan;
+    // Fork (2026-12-14, NW-566): a tool call item reaching its Done is the
+    // stream's confirmation, whatever the router then decides about it.
+    if let Some((call_id, _)) = crate::session::tool_call_starts::tool_call_identity(&item) {
+        ctx.step_context.turn.tool_call_starts.confirm(&call_id);
+    }
+
+    if let Some(payload) = text_continuation_marker(&item) {
+        // Opt-in (`features.output_continuation`): every continuation is
+        // another paid sample, so the default stays the structured failure
+        // until the product side accepts the cost. Either way the response id
+        // and usage the bridge reported for the cut sampling stay exact.
+        let feature_enabled = ctx
+            .step_context
+            .turn
+            .config
+            .features
+            .enabled(codex_features::Feature::OutputContinuation);
+        let budget_left =
+            ctx.output_recovery.recoveries.load(Ordering::Relaxed) < MAX_OUTPUT_RECOVERIES;
+        if !feature_enabled || !budget_left {
+            return Err(CodexErr::new(CodexErrorDetails::CapExhausted {
+                message: "Output token limit reached; increase max_tokens before retrying"
+                    .to_string(),
+                response_id: payload.response_id,
+                reported_usage: payload.reported_usage,
+            }));
+        }
+        ctx.output_recovery
+            .recoveries
+            .fetch_add(1, Ordering::Relaxed);
+        ctx.output_recovery
+            .continuation_pending
+            .store(true, Ordering::Relaxed);
+        // Neither recorded nor shown: the streamed text was already finalized
+        // above this marker, and the next request carries the instruction.
+        output.needs_follow_up = true;
+        return Ok(output);
+    }
+
+    if let Some(message) = truncated_tool_call_error(&item) {
+        if ctx.output_recovery.recoveries.load(Ordering::Relaxed) >= MAX_OUTPUT_RECOVERIES {
+            return Err(CodexErr::new(CodexErrorDetails::CapExhausted {
+                message: "Output token limit reached; increase max_tokens before retrying"
+                    .to_string(),
+                response_id: None,
+                reported_usage: None,
+            }));
+        }
+        ctx.output_recovery
+            .recoveries
+            .fetch_add(1, Ordering::Relaxed);
+        let call_id = match &item {
+            ResponseItem::FunctionCall { call_id, .. } => call_id.clone(),
+            _ => unreachable!("truncated_tool_call_error only matches FunctionCall"),
+        };
+        ctx.sess
+            .services
+            .executed_tool_calls
+            .observe_non_dispatched_call(&item);
+        record_completed_response_item(
+            ctx.sess.as_ref(),
+            ctx.step_context.as_ref(),
+            &item,
+            ctx.model_output_provenance.as_ref(),
+        )
+        .await;
+        let tool_error = ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some(call_id),
+            name: None,
+            namespace: None,
+            output: FunctionCallOutputPayload {
+                body: FunctionCallOutputBody::Text(message),
+                ..Default::default()
+            },
+            internal_chat_message_metadata_passthrough: None,
+        };
+        ctx.sess
+            .record_conversation_items(
+                &ctx.step_context.turn,
+                &ctx.step_context.settings.model_info,
+                &[tool_error],
+            )
+            .await;
+        output.needs_follow_up = true;
+        return Ok(output);
+    }
 
     match ctx.step_context.tool_router.build_tool_call(item.clone()) {
         // The model emitted a tool call; log it, persist the item immediately, and queue the tool execution.
@@ -473,6 +583,63 @@ pub(crate) async fn handle_output_item_done(
     }
 
     Ok(output)
+}
+
+/// The bridge-synthesized developer item for a text cut by the output cap,
+/// with the response id / usage report the bridge attached. Recognized by
+/// its exact leading text, so a model or provider cannot forge it through
+/// ordinary assistant text.
+fn text_continuation_marker(
+    item: &ResponseItem,
+) -> Option<codex_protocol::models::OutputContinuationPayload> {
+    let ResponseItem::Message { role, content, .. } = item else {
+        return None;
+    };
+    if role != "developer" {
+        return None;
+    }
+    match content.as_slice() {
+        [ContentItem::OutputText { text, .. }] if text == OUTPUT_CONTINUATION_MARKER => {
+            Some(codex_protocol::models::OutputContinuationPayload::default())
+        }
+        [
+            ContentItem::OutputText { text, .. },
+            ContentItem::OutputText { text: payload, .. },
+        ] if text == OUTPUT_CONTINUATION_MARKER => serde_json::from_str(payload).ok(),
+        _ => None,
+    }
+}
+
+/// A bridge-synthesized invalid call from a length terminal. It exists only
+/// to carry a model-visible error; it must never reach the tool router or UI.
+fn truncated_tool_call_error(item: &ResponseItem) -> Option<String> {
+    let ResponseItem::FunctionCall {
+        name, arguments, ..
+    } = item
+    else {
+        return None;
+    };
+    if name != TRUNCATED_TOOL_CALL_NAME {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    if value
+        .get(TRUNCATED_TOOL_CALL_MARKER)
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        return None;
+    }
+    Some(
+        value
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(
+                "Output token limit reached; the tool call was not executed. \
+                 Retry with smaller tool calls.",
+            )
+            .to_string(),
+    )
 }
 
 pub(crate) async fn handle_non_tool_response_item(

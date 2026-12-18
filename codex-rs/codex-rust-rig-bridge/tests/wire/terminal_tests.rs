@@ -183,11 +183,21 @@ async fn confirmed_function_and_custom_tools_are_not_published_after_terminal_fa
             })
             .await
             .expect("terminal failure must close the stream");
-            assert_eq!(
-                serde_json::to_value(events).unwrap(),
-                serde_json::to_value(vec![ResponseEvent::Created { response_id: None }]).unwrap(),
-                "no function/custom Added, Delta, Done or Completed for {protocol:?}/{ending:?}"
-            );
+            // Fork (2026-12-14): only the advisory start signals (names, no
+            // arguments, no item) may precede the terminal; the calls themselves
+            // are never published.
+            let mut started_names: Vec<String> = Vec::new();
+            for (index, event) in events.iter().enumerate() {
+                match event {
+                    ResponseEvent::Created { response_id: None } if index == 0 => {}
+                    ResponseEvent::ToolCallStarted { name, .. } => started_names.push(name.clone()),
+                    other => panic!(
+                        "no function/custom Added, Delta, Done or Completed for {protocol:?}/{ending:?}: {other:?}"
+                    ),
+                }
+            }
+            started_names.sort();
+            assert_eq!(started_names, ["exec", "lookup"], "{protocol:?}/{ending:?}");
             assert_eq!(errors, 1, "{protocol:?}/{ending:?}");
             server.await.unwrap();
         }
@@ -204,7 +214,23 @@ async fn function_and_custom_lifecycles_wait_for_the_released_terminal_frame() {
         ));
         // The server has already sent complete tool calls and a finish reason.
         // Keep the final frame gated while polling the actual consumer; a tool
-        // published before terminal validation makes this await return early.
+        // published before terminal validation makes the await below return
+        // anything other than the two advisory start signals.
+        let mut early_names: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            match timeout(Duration::from_secs(3), stream.next())
+                .await
+                .expect("tool lifecycle escaped before the {protocol:?} terminal was released")
+                .expect("stream ended early")
+            {
+                Ok(ResponseEvent::ToolCallStarted { name, .. }) => early_names.push(name),
+                other => {
+                    panic!("only start signals may precede the {protocol:?} terminal: {other:?}")
+                }
+            }
+        }
+        early_names.sort();
+        assert_eq!(early_names, ["exec", "lookup"]);
         assert!(
             timeout(Duration::from_millis(100), stream.next())
                 .await
@@ -410,10 +436,16 @@ async fn anthropic_context_window_terminal_is_not_an_output_cap() {
         }
     }
     server.await.unwrap();
-    assert_eq!(
-        serde_json::to_value(events).unwrap(),
-        serde_json::to_value(vec![ResponseEvent::Created { response_id: None }]).unwrap(),
-        "a context-window terminal must not confirm the pending tool"
+    // Fork (2026-12-14): the advisory start signal may precede the terminal;
+    // the pending tool itself is still never confirmed.
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(matches!(
+        &events[0],
+        ResponseEvent::Created { response_id: None }
+    ));
+    assert!(
+        matches!(&events[1], ResponseEvent::ToolCallStarted { name, .. } if name == "lookup"),
+        "a context-window terminal must not confirm the pending tool: {events:?}"
     );
     assert!(
         matches!(errors.as_slice(), [ApiError::ContextWindowExceeded]),

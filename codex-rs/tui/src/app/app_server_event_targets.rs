@@ -143,6 +143,9 @@ pub(super) fn server_notification_thread_target(
             Some(notification.thread_id.as_str())
         }
         ServerNotification::ReasoningControl(notification) => Some(notification.thread_id.as_str()),
+        // Fork (2026-12-14, NW-566): advisory tool call starts; not shown yet.
+        ServerNotification::ToolCallStarted(notification) => Some(notification.thread_id.as_str()),
+        ServerNotification::ToolCallResolved(notification) => Some(notification.thread_id.as_str()),
         ServerNotification::ModelSafetyBufferingUpdated(notification) => {
             Some(notification.thread_id.as_str())
         }

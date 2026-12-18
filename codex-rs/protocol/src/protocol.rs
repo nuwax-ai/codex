@@ -1586,6 +1586,12 @@ pub enum EventMsg {
     /// left as the user set it. Emitted at most once per turn.
     ReasoningControl(ReasoningControlEvent),
 
+    /// Fork (nuwax-codex, 2026-12-14): lifecycle of a tool call the model
+    /// started writing. Transient (never persisted): it only tells clients a
+    /// call is being generated before its arguments exist, and how it ended
+    /// when no item ever took it over. See `ToolCallStartEvent`.
+    ToolCallStart(ToolCallStartEvent),
+
     /// Backend moderation metadata intended for first-party turn presentation.
     TurnModerationMetadata(TurnModerationMetadataEvent),
 
@@ -2134,6 +2140,10 @@ pub enum CodexErrorInfo {
     /// Fork (nuwax-codex): the gateway rejected the request for its byte size
     /// (HTTP 413). See `CodexErrorDetails::RequestTooLarge`.
     RequestTooLarge,
+    /// Fork (nuwax-codex): the response exhausted its output token budget.
+    /// The turn may recover by continuation / smaller tool calls; if recovery
+    /// is exhausted this reaches clients as a structured non-success error.
+    OutputLimitExceeded,
     SandboxError,
     /// The response SSE stream disconnected in the middle of a turnbefore completion.
     ResponseStreamDisconnected {
@@ -2178,6 +2188,7 @@ impl CodexErrorInfo {
             | Self::InvalidPrompt
             | Self::InputTooLarge
             | Self::RequestTooLarge
+            | Self::OutputLimitExceeded
             | Self::SandboxError
             | Self::ResponseStreamDisconnected { .. }
             | Self::ResponseTooManyFailedAttempts { .. }
@@ -2451,6 +2462,38 @@ pub struct ReasoningControlEvent {
     pub requested: ReasoningEffortConfig,
     pub effective: ReasoningControlEffective,
     pub reason: Option<ReasoningControlFallbackReason>,
+}
+
+/// How a tool call start signal ended. `Linked` is a middle state on the way
+/// to a hand-over; the other three are terminal.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum ToolCallStartResolution {
+    /// The model began a call named `tool`; `call_id` is known only when the
+    /// signal was synthesized from a confirmed item.
+    Started,
+    /// The call was confirmed: `call_id` is the id of every later item event.
+    Linked,
+    /// The sampling ended before the call was confirmed (cut or failed stream).
+    Unconfirmed,
+    /// The call completed handling without any visible execution step.
+    NotExecuted,
+    /// The turn was interrupted after the call was confirmed but before an
+    /// item took it over.
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct ToolCallStartEvent {
+    pub thread_id: ThreadId,
+    pub turn_id: String,
+    /// The bridge's segment id (rig wires) or the `call_id` (wires without a
+    /// bridge signal). Clients key the early card on it.
+    pub start_id: String,
+    pub tool: String,
+    pub call_id: Option<String>,
+    pub resolution: ToolCallStartResolution,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]

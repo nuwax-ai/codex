@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ToolCallStartResolution": {
+      "description": "How a tool call start signal ended. `Linked` is a middle state on the way to a hand-over; the other three are terminal.",
+      "oneOf": [
+        {
+          "description": "The model began a call named `tool`; `call_id` is known only when the signal was synthesized from a confirmed item.",
+          "enum": [
+            "started"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The call was confirmed: `call_id` is the id of every later item event.",
+          "enum": [
+            "linked"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The sampling ended before the call was confirmed (cut or failed stream).",
+          "enum": [
+            "unconfirmed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The call completed handling without any visible execution step.",
+          "enum": [
+            "not_executed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The turn was interrupted after the call was confirmed but before an item took it over.",
+          "enum": [
+            "interrupted"
+          ],
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "description": "Fork (nuwax-codex, 2026-12-14, NW-566): how a tool call start ended. `linked`: `call_id` is the id of every later item event. Any other outcome means no item will take the call over.",
+  "properties": {
+    "callId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "outcome": {
+      "$ref": "#/definitions/ToolCallStartResolution"
+    },
+    "startId": {
+      "type": "string"
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "turnId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "outcome",
+    "startId",
+    "threadId",
+    "turnId"
+  ],
+  "title": "ToolCallResolvedNotification",
+  "type": "object"
+}

@@ -103,6 +103,13 @@ struct TurnOutcome {
     cap_partials: Vec<codex_protocol::protocol::CapPartialEvent>,
     /// Kinds of cap/error/complete events in arrival order.
     terminal_order: Vec<&'static str>,
+    /// Fork (NW-566): `(start_id, call_id, resolution)` of every tool call
+    /// start signal, in arrival order.
+    tool_call_starts: Vec<(
+        String,
+        Option<String>,
+        codex_protocol::protocol::ToolCallStartResolution,
+    )>,
 }
 
 /// Runs one user turn to its TurnComplete, collecting everything needed to
@@ -135,6 +142,11 @@ async fn run_turn_until_complete(test: &TestCodex, prompt: &str) -> Result<TurnO
                 outcome.terminal_order.push("cap_partial");
             }
             EventMsg::ExecCommandBegin(_) => outcome.exec_begun += 1,
+            EventMsg::ToolCallStart(event) => {
+                outcome
+                    .tool_call_starts
+                    .push((event.start_id, event.call_id, event.resolution))
+            }
             EventMsg::RawResponseCompleted(_) => outcome.completed_responses += 1,
             EventMsg::ItemCompleted(item) => match item.item {
                 TurnItem::AgentMessage(_) => outcome.completed_agent_items += 1,
@@ -255,6 +267,30 @@ async fn mount_capturing_response(
     Ok(log)
 }
 
+/// Mount a one-shot response for each request, in order, while logging every
+/// request body. Used when a recoverable cap must produce a second sampling.
+async fn mount_capturing_sequence(
+    server: &MockServer,
+    path: &str,
+    bodies: Vec<String>,
+) -> Result<RequestLog> {
+    let log = RequestLog::default();
+    for body in bodies {
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path(path))
+            .and(log.clone())
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_raw(body, "text/event-stream"),
+            )
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+    }
+    Ok(log)
+}
+
 async fn cap_test_instance(base_url: &str, wire_api: WireApi) -> Result<(TestCodex, MockServer)> {
     cap_test_instance_with(base_url, wire_api, /*cap_partial*/ false).await
 }
@@ -264,6 +300,21 @@ async fn cap_test_instance_with(
     wire_api: WireApi,
     cap_partial: bool,
 ) -> Result<(TestCodex, MockServer)> {
+    cap_test_instance_with_features(base_url, wire_api, move |features| {
+        if cap_partial {
+            features
+                .enable(codex_features::Feature::CapPartialDiagnostics)
+                .expect("enable cap partial diagnostics");
+        }
+    })
+    .await
+}
+
+async fn cap_test_instance_with_features(
+    base_url: &str,
+    wire_api: WireApi,
+    configure: impl FnOnce(&mut codex_core::config::ManagedFeatures) + Send + 'static,
+) -> Result<(TestCodex, MockServer)> {
     let server = MockServer::start().await;
     let provider = output_cap_provider(base_url, wire_api);
     let test = test_codex()
@@ -272,12 +323,7 @@ async fn cap_test_instance_with(
         ))
         .with_config(move |config| {
             config.model_provider = provider;
-            if cap_partial {
-                config
-                    .features
-                    .enable(codex_features::Feature::CapPartialDiagnostics)
-                    .expect("enable cap partial diagnostics");
-            }
+            configure(&mut config.features);
         })
         .build_with_auto_env(&server)
         .await?;
@@ -336,7 +382,6 @@ async fn chat_output_cap_error_is_terminal_without_core_resampling() -> Result<(
             json!({"role": "assistant", "content": "partial cap answer"}),
             None,
         ),
-        chat_chunk(truncated_chat_tool_call(), None),
         terminal,
     ]) + "data: [DONE]\n\n";
     let log = mount_capturing_response(&server, "/v1/chat/completions", body).await?;
@@ -366,6 +411,176 @@ async fn chat_output_cap_error_is_terminal_without_core_resampling() -> Result<(
         "the terminal frame's reported counters survive the error mapping"
     );
     assert_eq!(record.thread_token_usage.total_tokens, 68);
+    Ok(())
+}
+
+/// A Chat tool call cut mid-JSON by `finish_reason=length` is recoverable:
+/// core never executes the half call; it records a model-visible invalid-tool
+/// error, keeps the streamed text, and asks the model again in the same turn.
+/// This mirrors the nuwaxcode/AI-SDK recovery verified on qwen4-35b-a3b.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_capped_tool_call_recovers_with_model_visible_error() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let mut terminal = chat_chunk(json!({}), Some("length"));
+    terminal["usage"] = json!({"prompt_tokens": 4, "completion_tokens": 64, "total_tokens": 68});
+    let first = sse(&[
+        chat_chunk(
+            json!({"role": "assistant", "content": "partial cap answer"}),
+            None,
+        ),
+        chat_chunk(truncated_chat_tool_call(), None),
+        terminal,
+    ]) + "data: [DONE]\n\n";
+    let second = sse(&[chat_chunk(
+        json!({"role": "assistant", "content": "split into smaller pieces"}),
+        Some("stop"),
+    )]) + "data: [DONE]\n\n";
+    let log =
+        mount_capturing_sequence(&server, "/v1/chat/completions", vec![first, second]).await?;
+    let (test, _env) = cap_test_instance(&server.uri(), WireApi::Chat).await?;
+    let outcome = run_turn_until_complete(&test, "recover a cut tool call").await?;
+
+    assert_eq!(log.posts(), 2, "one follow-up sampling after the cut tool");
+    assert_eq!(outcome.turn_error, None, "the recovered turn succeeds");
+    assert_eq!(outcome.errors, Vec::<String>::new());
+    assert_eq!(
+        outcome.final_agent_message.as_deref(),
+        Some("split into smaller pieces")
+    );
+    assert!(outcome.agent_deltas.contains("partial cap answer"));
+    assert_eq!(outcome.exec_begun, 0, "the cut tool must never execute");
+    assert_eq!(outcome.completed_tool_items, Vec::<String>::new());
+
+    let requests = log.requests();
+    let follow_up = String::from_utf8_lossy(&requests[1].body);
+    assert!(
+        follow_up.contains(r#""name":"invalid""#) || follow_up.contains(r#""name": "invalid""#),
+        "the model sees the synthetic invalid tool call: {follow_up}"
+    );
+    assert!(
+        follow_up.contains("Output token limit reached")
+            && follow_up.contains("were not executed")
+            && follow_up.contains("Retry with smaller tool calls"),
+        "the tool error explains the cap and asks for smaller calls: {follow_up}"
+    );
+    Ok(())
+}
+
+/// Plain text cut by `max_tokens` continues the same turn when
+/// `features.output_continuation` is on: the cut text stays, the next request
+/// carries a transient continuation instruction (never persisted), and the
+/// turn completes normally with both text segments visible.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_capped_text_continues_in_the_same_turn_when_enabled() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let mut terminal = chat_chunk(json!({}), Some("length"));
+    terminal["usage"] = json!({"prompt_tokens": 4, "completion_tokens": 64, "total_tokens": 68});
+    let first = sse(&[
+        chat_chunk(
+            json!({"role": "assistant", "content": "The first half of the answer,"}),
+            None,
+        ),
+        terminal,
+    ]) + "data: [DONE]\n\n";
+    let second = sse(&[chat_chunk(
+        json!({"role": "assistant", "content": " and here is the rest."}),
+        Some("stop"),
+    )]) + "data: [DONE]\n\n";
+    let log =
+        mount_capturing_sequence(&server, "/v1/chat/completions", vec![first, second]).await?;
+    let (test, _env) = cap_test_instance_with_features(&server.uri(), WireApi::Chat, |features| {
+        features
+            .enable(codex_features::Feature::OutputContinuation)
+            .expect("enable output continuation");
+    })
+    .await?;
+    let outcome = run_turn_until_complete(&test, "continue a cut answer").await?;
+
+    assert_eq!(log.posts(), 2, "one continuation sampling, no more");
+    assert_eq!(outcome.turn_error, None, "the continued turn succeeds");
+    assert_eq!(outcome.errors, Vec::<String>::new());
+    assert_eq!(
+        outcome.agent_deltas, "The first half of the answer, and here is the rest.",
+        "both text segments reach the user in order"
+    );
+    assert_eq!(outcome.exec_begun, 0);
+
+    let requests = log.requests();
+    let follow_up = String::from_utf8_lossy(&requests[1].body);
+    assert!(
+        follow_up.contains("cut off by the output token limit"),
+        "the follow-up carries the continuation instruction: {follow_up}"
+    );
+    assert!(
+        follow_up.contains("The first half of the answer,"),
+        "the cut text is already the trailing assistant message: {follow_up}"
+    );
+    let first_request = String::from_utf8_lossy(&requests[0].body);
+    assert!(
+        !first_request.contains("cut off by the output token limit"),
+        "the instruction is absent before any cut happened"
+    );
+    Ok(())
+}
+
+/// Fork (NW-566): the bridge signals a tool call the moment its name arrives,
+/// core links it to the confirmed item and resolves it once the sampling ends
+/// without an item taking it over (`update_plan` shows no card of its own).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_tool_call_emits_start_signal_links_and_resolves_once() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let body = sse(&[
+        chat_chunk(
+            json!({"tool_calls": [{
+                "index": 0, "id": "call_plan", "type": "function",
+                "function": {"name": "update_plan", "arguments": json!({"plan": [
+                    {"step": "describe the image", "status": "completed"}
+                ]}).to_string()}
+            }]}),
+            None,
+        ),
+        chat_chunk(json!({}), Some("tool_calls")),
+    ]) + "data: [DONE]\n\n";
+    let answer = sse(&[chat_chunk(
+        json!({"role": "assistant", "content": "plan recorded"}),
+        Some("stop"),
+    )]) + "data: [DONE]\n\n";
+    let log = mount_capturing_sequence(&server, "/v1/chat/completions", vec![body, answer]).await?;
+    let (test, _env) = cap_test_instance(&server.uri(), WireApi::Chat).await?;
+    let outcome = run_turn_until_complete(&test, "plan the work").await?;
+
+    use codex_protocol::protocol::ToolCallStartResolution::*;
+    let resolutions: Vec<_> = outcome
+        .tool_call_starts
+        .iter()
+        .map(|(start_id, call_id, resolution)| (start_id.clone(), call_id.clone(), *resolution))
+        .collect();
+    assert_eq!(
+        resolutions.len(),
+        3,
+        "started, linked, then one terminal resolution: {resolutions:?}"
+    );
+    assert_eq!(resolutions[0].2, Started);
+    assert_eq!(resolutions[0].1, None, "a start carries no call id yet");
+    assert_eq!(resolutions[1].2, Linked);
+    assert_eq!(resolutions[2].2, NotExecuted);
+    assert!(
+        resolutions
+            .iter()
+            .all(|(start_id, _, _)| start_id == &resolutions[0].0),
+        "all three refer to one start: {resolutions:?}"
+    );
+    assert_eq!(resolutions[1].1.as_deref(), Some("call_plan"));
+    assert_eq!(resolutions[2].1.as_deref(), Some("call_plan"));
+    assert_eq!(outcome.turn_error, None);
+    assert_eq!(
+        log.posts(),
+        2,
+        "the tool result is answered by one follow-up"
+    );
     Ok(())
 }
 
@@ -419,7 +634,6 @@ async fn cap_partial_emits_persists_and_the_rollout_resumes(
             json!({"role": "assistant", "content": "partial cap answer"}),
             None,
         ),
-        chat_chunk(truncated_chat_tool_call(), None),
         terminal,
     ]) + "data: [DONE]\n\n";
     let log = RequestLog::default();
@@ -1140,6 +1354,79 @@ async fn responses_cap_with_half_streamed_tool_arguments_never_executes() -> Res
     assert!(
         !String::from_utf8_lossy(&requests[0].body).contains("call_cap_half_tool"),
         "a cut tool call must never enter the persisted request history"
+    );
+    Ok(())
+}
+
+/// Fork (2026-12-17): the native Responses wire recovers a cut tool call the
+/// same way the rig bridge does. `response.incomplete` names the cut call in
+/// its `output`, so the decoder emits the synthetic `invalid` call and a
+/// completion that asks for another step; core feeds the error back and the
+/// model's second answer completes the turn. The half call never executes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_cut_tool_call_recovers_with_model_visible_error() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let first = responses::sse(vec![
+        responses::ev_response_created("resp_cut_tool"),
+        responses::ev_message_item_added("msg_cut_tool", ""),
+        responses::ev_output_text_delta("partial cap answer"),
+        json!({
+            "type": "response.output_item.added",
+            "output_index": 1,
+            "item": {"type": "function_call", "call_id": "call_cut_tool", "name": "shell", "arguments": ""}
+        }),
+        json!({
+            "type": "response.function_call_arguments.delta",
+            "item_id": "call_cut_tool",
+            "delta": "{\"command\":[\"ech"
+        }),
+        json!({
+            "type": "response.incomplete",
+            "response": {
+                "id": "resp_cut_tool",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {"input_tokens": 4, "output_tokens": 64, "total_tokens": 68},
+                "output": [
+                    {"type": "message", "id": "msg_cut_tool", "role": "assistant", "status": "completed",
+                     "content": [{"type": "output_text", "text": "partial cap answer"}]},
+                    {"type": "function_call", "id": "fc_cut", "call_id": "call_cut_tool", "name": "shell",
+                     "status": "in_progress", "arguments": "{\"command\":[\"ech"}
+                ]
+            }
+        }),
+    ]);
+    let second = responses::sse(vec![
+        responses::ev_response_created("resp_recovered"),
+        responses::ev_message_item_added("msg_recovered", ""),
+        responses::ev_output_text_delta("split into smaller pieces"),
+        responses::ev_completed_with_tokens("resp_recovered", 21),
+    ]);
+    let log = mount_capturing_sequence(&server, "/v1/responses", vec![first, second]).await?;
+    let (test, _env) = cap_test_instance(&server.uri(), WireApi::Responses).await?;
+    let outcome = run_turn_until_complete(&test, "recover a cut tool call").await?;
+
+    assert_eq!(log.posts(), 2, "one follow-up sampling after the cut tool");
+    assert_eq!(outcome.turn_error, None, "the recovered turn succeeds");
+    assert_eq!(outcome.errors, Vec::<String>::new());
+    assert!(
+        outcome.agent_deltas.contains("split into smaller pieces"),
+        "the recovered answer reaches the user: {:?}",
+        outcome.agent_deltas
+    );
+    assert_eq!(outcome.exec_begun, 0, "the cut tool must never execute");
+    assert_eq!(outcome.completed_tool_items, Vec::<String>::new());
+    let requests = log.requests();
+    let follow_up = String::from_utf8_lossy(&requests[1].body);
+    assert!(
+        follow_up.contains("Output token limit reached")
+            && follow_up.contains("were not executed")
+            && follow_up.contains("Retry with smaller tool calls"),
+        "the model sees the bounded error: {follow_up}"
+    );
+    assert!(
+        !follow_up.contains("\"command\":[\"ech"),
+        "the half arguments are never replayed: {follow_up}"
     );
     Ok(())
 }

@@ -33,6 +33,40 @@ use crate::ResponseItemId;
 use crate::mcp::CallToolResult;
 use codex_utils_path_uri::PathUri;
 
+/// Synthesized tool call used to tell the model that a tool call from a
+/// truncated (`finish_reason=length`) sampling was not executed.
+///
+/// It is written to model history as an assistant tool call plus a matching
+/// tool error output, but never dispatched to the tool layer or shown as a
+/// user-facing tool card.
+pub const TRUNCATED_TOOL_CALL_NAME: &str = "invalid";
+/// Valid-JSON marker carried in the synthetic call's arguments so core can
+/// distinguish our recoverable truncation error from any real tool named
+/// `invalid`.
+pub const TRUNCATED_TOOL_CALL_MARKER: &str = "_nuwax_truncated_tool_call";
+/// Text of a synthetic `developer` message the bridge emits when a sampling
+/// was cut by the output limit while streaming plain text (no buffered tool
+/// call). Core never records or shows it; it only uses it to continue the same
+/// turn with a transient continuation instruction in the next request.
+pub const OUTPUT_CONTINUATION_MARKER: &str = "_nuwax_output_continuation";
+/// Facts the bridge attaches to the continuation marker (as one JSON text
+/// part after the sentinel) so core can account the cut sampling exactly
+/// like a stream cap when it does not continue.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OutputContinuationPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_usage: Option<crate::protocol::ReportedResponseUsage>,
+}
+/// Transient instruction appended to the next request's input after a text
+/// continuation marker. Not recorded in history.
+pub const OUTPUT_CONTINUATION_INSTRUCTION: &str = "Your previous reply was cut off by the output \
+    token limit before it was complete. Continue it from exactly where it stopped: do not repeat \
+    or restate what you already wrote, do not start over, and do not mention the interruption. \
+    Keep the same format (close any open code block or list rather than reopening it). If what \
+    remains is long, finish the most important part first.";
+
 mod configuration_update;
 mod executed_tool_calls;
 

@@ -243,6 +243,10 @@ impl EventProcessor for EventProcessorWithHumanOutput {
                 CodexStatus::Running
             }
             ServerNotification::Warning(notification) => self.process_warning(notification.message),
+            // Fork (2026-12-14, NW-566): advisory tool call starts; no line.
+            ServerNotification::ToolCallStarted(_) | ServerNotification::ToolCallResolved(_) => {
+                CodexStatus::Running
+            }
             ServerNotification::ReasoningControl(notification) => {
                 match crate::event_processor::reasoning_control_notice(&notification) {
                     Some(message) => self.process_warning(message),

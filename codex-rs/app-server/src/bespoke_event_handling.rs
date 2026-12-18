@@ -71,6 +71,8 @@ use codex_app_server_protocol::ThreadRealtimeTranscriptDoneNotification;
 use codex_app_server_protocol::ThreadSettingsUpdatedNotification;
 use codex_app_server_protocol::ThreadTokenUsage;
 use codex_app_server_protocol::ThreadTokenUsageUpdatedNotification;
+use codex_app_server_protocol::ToolCallResolvedNotification;
+use codex_app_server_protocol::ToolCallStartedNotification;
 use codex_app_server_protocol::ToolRequestUserInputOption;
 use codex_app_server_protocol::ToolRequestUserInputParams;
 use codex_app_server_protocol::ToolRequestUserInputQuestion;
@@ -409,6 +411,39 @@ pub(crate) async fn apply_bespoke_event_handling(
             outgoing
                 .send_server_notification(ServerNotification::ModelRerouted(notification))
                 .await;
+        }
+        EventMsg::ToolCallStart(event) => {
+            // Fork (2026-12-14, NW-566): one engine event, two notifications
+            // (start / how it ended). Transient: nothing is persisted.
+            use codex_protocol::protocol::ToolCallStartResolution;
+            match event.resolution {
+                ToolCallStartResolution::Started => {
+                    let notification = ToolCallStartedNotification {
+                        thread_id: conversation_id.to_string(),
+                        turn_id: event_turn_id.clone(),
+                        start_id: event.start_id,
+                        tool: event.tool,
+                        call_id: event.call_id,
+                    };
+                    outgoing
+                        .send_server_notification(ServerNotification::ToolCallStarted(notification))
+                        .await;
+                }
+                resolution => {
+                    let notification = ToolCallResolvedNotification {
+                        thread_id: conversation_id.to_string(),
+                        turn_id: event_turn_id.clone(),
+                        start_id: event.start_id,
+                        call_id: event.call_id,
+                        outcome: resolution,
+                    };
+                    outgoing
+                        .send_server_notification(ServerNotification::ToolCallResolved(
+                            notification,
+                        ))
+                        .await;
+                }
+            }
         }
         EventMsg::ReasoningControl(event) => {
             let notification = ReasoningControlNotification {

@@ -4860,6 +4860,10 @@ fn core_error_info_converts_to_camel_case() {
         (CoreCodexErrorInfo::InvalidPrompt, json!("other")),
         (CoreCodexErrorInfo::InputTooLarge, json!("inputTooLarge")),
         (
+            CoreCodexErrorInfo::OutputLimitExceeded,
+            json!("outputLimitExceeded"),
+        ),
+        (
             CoreCodexErrorInfo::FlexUnavailable,
             json!("flexUnavailable"),
         ),

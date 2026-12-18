@@ -441,6 +441,172 @@ impl ResponsesEventError {
     }
 }
 
+/// Fork (nuwax-codex, 2026-12-17): the same recoverable output-cap shape the
+/// rig bridge signals — a `response.incomplete(max_output_tokens)` whose last
+/// output item is a tool call cut mid-arguments, or a message with text. The
+/// native wire already streamed the item's `Added` and deltas; what was
+/// missing is a confirmable item, so the recovery synthesizes exactly what the
+/// rig bridge does: the synthetic `invalid` call, or the continuation marker
+/// followed by the text Done. `None` keeps the plain `CapExhausted` error.
+fn recover_max_output_tokens(event: &ResponsesStreamEvent) -> Option<Vec<ResponseEvent>> {
+    if event.kind != "response.incomplete" {
+        return None;
+    }
+    let response = event.response.as_ref()?;
+    let reason = response
+        .get("incomplete_details")
+        .and_then(|details| details.get("reason"))
+        .and_then(Value::as_str)?;
+    if reason != "max_output_tokens" {
+        return None;
+    }
+    let last = response.get("output")?.as_array()?.last()?.clone();
+    let item_type = last.get("type").and_then(Value::as_str)?;
+    let already_done = last.get("status").and_then(Value::as_str) == Some("completed");
+    if already_done {
+        return None;
+    }
+    let response_id = last.get("id").and_then(Value::as_str).map(str::to_owned);
+    let completed = {
+        let metadata = response
+            .get("usage")
+            .filter(|usage| !usage.is_null())
+            .cloned();
+        let mut parsed: ResponseCompleted = serde_json::from_value(response.clone()).ok()?;
+        if let Some(metadata) = metadata {
+            parsed.usage_metadata.get_or_insert_default().metadata = Some(metadata);
+        }
+        ResponseEvent::Completed {
+            response_id: parsed.id,
+            token_usage: parsed.usage.map(Into::into),
+            usage_metadata: parsed.usage_metadata,
+            end_turn: Some(false),
+        }
+    };
+    let reported_usage = response
+        .get("usage")
+        .filter(|usage| !usage.is_null())
+        .and_then(parse_reported_response_usage);
+    match item_type {
+        "function_call" | "custom_tool_call" => {
+            let tool = last.get("name").and_then(Value::as_str)?.to_owned();
+            let call_id = last
+                .get("call_id")
+                .and_then(Value::as_str)
+                .or(last.get("id").and_then(Value::as_str))?
+                .to_owned();
+            let raw_bytes = last
+                .get("arguments")
+                .or_else(|| last.get("input"))
+                .and_then(Value::as_str)
+                .map_or(0, |value| value.len());
+            let error = format!(
+                "Output token limit reached. The following tool calls from this response were not \
+                 executed: {tool} (arguments truncated after {raw_bytes} bytes). Retry with smaller \
+                 tool calls; split long writes into chunks."
+            );
+            let arguments = serde_json::json!({
+                codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER: true,
+                "tools": [tool],
+                "error": error,
+            })
+            .to_string();
+            Some(vec![
+                ResponseEvent::OutputItemDone(ResponseItem::FunctionCall {
+                    id: None,
+                    status: None,
+                    name: codex_protocol::models::TRUNCATED_TOOL_CALL_NAME.to_string(),
+                    namespace: None,
+                    arguments,
+                    encrypted_content: None,
+                    encrypted_function_args: None,
+                    call_id,
+                    internal_chat_message_metadata_passthrough: None,
+                }),
+                completed,
+            ])
+        }
+        "message" => {
+            let text: String = last
+                .get("content")?
+                .as_array()?
+                .iter()
+                .filter_map(|part| {
+                    (part.get("type").and_then(Value::as_str) == Some("output_text"))
+                        .then(|| part.get("text").and_then(Value::as_str))
+                        .flatten()
+                })
+                .collect();
+            if text.is_empty() {
+                return None;
+            }
+            let payload =
+                serde_json::to_string(&codex_protocol::models::OutputContinuationPayload {
+                    response_id: response
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    reported_usage,
+                })
+                .ok()?;
+            let marker = ResponseItem::Message {
+                id: None,
+                role: "developer".into(),
+                content: vec![
+                    codex_protocol::models::ContentItem::OutputText {
+                        text: codex_protocol::models::OUTPUT_CONTINUATION_MARKER.to_string(),
+                        annotations: None,
+                        logprobs: None,
+                    },
+                    codex_protocol::models::ContentItem::OutputText {
+                        text: payload,
+                        annotations: None,
+                        logprobs: None,
+                    },
+                ],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+                encrypted_content: None,
+                status: None,
+            };
+            let message = ResponseItem::Message {
+                id: response_id.map(codex_protocol::ResponseItemId::from_server),
+                role: "assistant".into(),
+                content: vec![codex_protocol::models::ContentItem::OutputText {
+                    text,
+                    annotations: None,
+                    logprobs: None,
+                }],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+                encrypted_content: None,
+                status: None,
+            };
+            Some(vec![
+                ResponseEvent::OutputItemDone(marker),
+                ResponseEvent::OutputItemDone(message),
+                completed,
+            ])
+        }
+        _ => None,
+    }
+}
+
+/// Every event one wire frame yields. The recoverable output-cap terminal
+/// yields up to three; every other frame yields what
+/// [`process_responses_event`] yields.
+pub fn process_responses_event_all(
+    event: ResponsesStreamEvent,
+) -> std::result::Result<Vec<ResponseEvent>, ResponsesEventError> {
+    if let Some(events) = recover_max_output_tokens(&event) {
+        return Ok(events);
+    }
+    match process_responses_event(event)? {
+        Some(event) => Ok(vec![event]),
+        None => Ok(Vec::new()),
+    }
+}
+
 pub fn process_responses_event(
     event: ResponsesStreamEvent,
 ) -> std::result::Result<Option<ResponseEvent>, ResponsesEventError> {
@@ -767,17 +933,19 @@ async fn process_sse_with_treatment(
         }
 
         let kind = event.kind().to_string();
-        match process_responses_event(event) {
-            Ok(Some(event)) => {
-                let is_completed = matches!(event, ResponseEvent::Completed { .. });
-                if tx_event.send(Ok(event)).await.is_err() {
-                    return;
-                }
-                if is_completed {
-                    return;
+        match process_responses_event_all(event) {
+            Ok(events) if !events.is_empty() => {
+                for event in events {
+                    let is_completed = matches!(event, ResponseEvent::Completed { .. });
+                    if tx_event.send(Ok(event)).await.is_err() {
+                        return;
+                    }
+                    if is_completed {
+                        return;
+                    }
                 }
             }
-            Ok(None) => {
+            Ok(_) => {
                 if let Err(error) = policy.missing_event(&kind) {
                     let _ = tx_event.send(Err(error)).await;
                     return;

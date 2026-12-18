@@ -604,9 +604,14 @@ fn map_api_error_carries_cap_exhausted_usage_structured() {
         None,
         "a budget terminal must stay non-retryable"
     );
+    // Fork (2026-12-17): the cap is a structured output-limit error, so
+    // adapters can fail the turn instead of rendering provider English.
     assert!(
-        matches!(err.to_codex_protocol_error(), CodexErrorInfo::Other),
-        "client-facing classification stays the InvalidRequest-era Other"
+        matches!(
+            err.to_codex_protocol_error(),
+            CodexErrorInfo::OutputLimitExceeded
+        ),
+        "client-facing classification is the structured output-limit error"
     );
 }
 

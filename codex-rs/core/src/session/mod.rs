@@ -286,6 +286,7 @@ pub(crate) mod step_settings;
 mod thread_settings;
 pub(crate) mod time_reminder;
 mod token_budget;
+pub(crate) mod tool_call_starts;
 pub(crate) mod turn;
 pub(crate) mod turn_context;
 mod turn_input;
@@ -3143,6 +3144,9 @@ impl Session {
     }
 
     pub(crate) async fn emit_turn_item_started(&self, turn_context: &TurnContext, item: &TurnItem) {
+        // Fork (2026-12-14, NW-566): from here the item's own lifecycle owns
+        // the card; the start signal must not resolve it again.
+        turn_context.tool_call_starts.hand_over(&item.id());
         if matches!(
             item,
             TurnItem::WebSearch(_)
@@ -5829,6 +5833,39 @@ impl Session {
             });
         self.persist_rollout_items(&[RolloutItem::TokenUsageRecord(record)])
             .await;
+        Some(usage)
+    }
+
+    /// Accounts a capped sampling exactly once, whether the cap reached the
+    /// turn as a stream error or as a continuation marker that core turned
+    /// terminal. The spend is real, so the same post-accounting a Completed
+    /// runs (context totals, per-model stats, budget, TokenCount) runs here.
+    pub(crate) async fn account_cap_exhausted_sampling(
+        &self,
+        turn_context: &TurnContext,
+        settings: &ResolvedStepSettings,
+        response_key: &str,
+        response_id: Option<&str>,
+        reported: Option<&codex_protocol::protocol::ReportedResponseUsage>,
+    ) -> Option<TokenUsage> {
+        let usage = self
+            .record_cap_exhausted_usage(turn_context, response_key, response_id, reported)
+            .await?;
+        if let Err(accounting_error) = self
+            .record_token_usage_info(
+                turn_context,
+                settings,
+                Some(&usage),
+                TokenUsageContext::SpendingOnly,
+            )
+            .await
+        {
+            warn!(
+                error = %accounting_error,
+                "failed to account a capped sampling's usage"
+            );
+        }
+        self.send_token_count_event(turn_context).await;
         Some(usage)
     }
 

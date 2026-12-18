@@ -13384,6 +13384,7 @@ async fn tool_calls_reopen_mailbox_delivery_for_current_turn() {
         defer_tool_dispatch: false,
         cancellation_token: CancellationToken::new(),
         model_output_provenance: None,
+        output_recovery: Arc::new(crate::stream_events_utils::OutputRecovery::default()),
     };
 
     let output = handle_output_item_done(&mut ctx, item, /*previously_active_item*/ None)

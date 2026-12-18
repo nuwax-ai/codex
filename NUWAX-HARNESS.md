@@ -116,6 +116,14 @@ nuwax-harness app-server --stdio
 若确实需要本机 WebSocket 接入，可用
 `nuwax-harness app-server --listen ws://127.0.0.1:4500`。
 
+fork 增加的 app-server 通知（2026-12-14/17，均**瞬态、不落盘、恢复会话不重放**）：
+
+| 方法 | 含义 |
+| --- | --- |
+| `turn/toolCall/started` | 模型开始输出某个工具调用（只有工具名，参数尚未生成）。`startId` 是适配器早建卡片的键 |
+| `turn/toolCall/resolved` | 开始态的结局：`linked`（`callId` 是之后所有条目事件的 id）/ `unconfirmed`（输出在调用写完前断了）/ `not_executed`（调用处理完但无可见执行步骤）/ `interrupted` |
+| `reasoningControl` | 请求"关闭思考"但路由无已知关闭写法，按厂商默认发出（信息性） |
+
 可复制 [nuwax.env.example](nuwax.env.example) 到仓库外的受保护目录，改好地址与模型后加载：
 
 ```bash
@@ -359,6 +367,24 @@ export NUWAX_AUTO_COMPACT_RATIO='0.8'
 
 `NUWAX_*` 与 `CODEX_*` 同时设置且取值不一致时启动即报错并点名两个变量；
 只设其一时按上表生效（`NUWAX_*` 优先）。
+
+输出被上限截断时的行为（2026-12-17，未发版）：
+
+- **工具调用参数被截断**（模型正在生成工具参数时撞上 `max_tokens`）：半截调用
+  **绝不执行**；引擎把一条模型可见的 invalid tool error 写入历史并在**同一 turn**
+  让模型拆小重试，默认最多 2 次；用户界面不显示任何英文错误。
+- **最终失败是结构化错误**：恢复耗尽或纯文本截断时，app-server 错误码为
+  `outputLimitExceeded`（不再是 `other`），适配器映射为 `output_limit` 会话失败，
+  客户端按 `SYS_USER_LANG` 显示中/英业务文案，不再显示绿勾。
+- **纯文本截断自动续写**默认**关闭**（每次续写都是一次付费采样，默认值待产品
+  确认）。开启：
+  ```toml
+  [features]
+  output_continuation = true
+  ```
+  开启后纯文本被截断时，已输出正文保留，同一 turn 内自动带着不可见的续写指令再采样
+  （不新增用户消息、不重复已输出内容、指令不写入历史），与工具截断共享每 turn
+  2 次的恢复预算；超出预算同样以 `outputLimitExceeded` 结束。
 
 窗口与压缩种子的行为（2026-10-28 起；压缩默认 2026-11-02 调整为 80%）：
 

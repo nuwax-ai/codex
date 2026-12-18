@@ -2189,6 +2189,126 @@ token-plan 的上下文窗口整行被遮成 `effective context window: <redacte
 最小规则，另有 1 条断言把路径例外钉住。doctor 全集另有 10 条既有失败（品牌文案
 快照、终端/环境相关），与脱敏无关，基线对照过。
 
+### 7.x 工具调用开始信号（NW-566，2026-12-14 方案 / 2026-12-17 实现，未发版）
+
+模型写工具参数期间界面没有任何反馈（慢模型写大调用要十几秒）。根因不在桥：桥按 09-27
+合同把调用缓冲到终帧；core 也只在工具**开始执行**时才发条目。修法是加一个**不带参数的
+开始信号**：桥在 rig `Start{ToolCall, name}` 时立即发 `ResponseEvent::ToolCallStarted{start_id=分段
+id, name}`（直接返回，不进 `suffix` 缓冲），core 用每 turn 一份的 `ToolCallStarts`
+（`core/src/session/tool_call_starts.rs`）登记、在 `OutputItemAdded` 时按"条目 id==start_id"
+关联（对不上则以 `call_id` 为 start_id 合成一个）、在条目 `ItemStarted` 时交接，并在
+`try_run_sampling_request` 的薄包装里于采样函数退出时收尾：未确认→`unconfirmed`，已确认未交接→
+正常返回 `not_executed` / 出错 `interrupted`；回合结束处再兜底一次 `interrupted`。每个开始态恰好
+一个结局；事件 `EventMsg::ToolCallStart` 为**瞬态**（rollout policy 与 rollout-trace 都归入不落盘
+类，恢复不重放）。app-server 发两条通知 `turn/toolCall/started` / `turn/toolCall/resolved`
+（schema/TS/Python 已重生成）；exec 两处、TUI 两处只忽略；`turn_timing`/otel 归为非 TTFT 事件。
+桥的延迟发布合同、ACP 协议、发往网关的字节都没变；改动的是"终帧前什么都没有"的断言，现为
+"终帧前只有开始信号"。适配器（`fork-codex-acp-ts`，见其 `docs/air-extensions.md`）只对声明 AIR
+的客户端早建卡 `tool_call{toolCallId:startId,title:tool,status:in_progress}`，之后以 `call_id`
+为键的条目事件在投递层改键到 `startId` 并把 item 的 start 降级为 update（只发变化字段），审批请求
+同样换键；`linked` 只记别名，`unconfirmed/interrupted`→failed，`not_executed`→completed，卡片已终态
+则忽略后续结局，turn 结束清空。已知限制：重放历史时同一调用的卡片 id 是持久化条目 id；rig 线上
+ACP `toolCallId` 是桥的分段 id。方案与决策见 `my-docs/tool-call-start-state-plan-2026-12-14.md`。
+
+### 7.x 2026-12-17 批次的实网验证（小米 MiMo，2026-12-18）
+
+用源码构建的本批次引擎（0.0.0）对 `mimo-v2.6-flash` 实网验证（密钥只经环境变量，不落仓库）：
+
+- 三线冒烟：`chat` / `anthropic` / `responses` 各一次 `exec`，均回答 OK、turn 完成。
+- 工具参数截断恢复（Chat，`NUWAX_MAX_OUTPUT_TOKENS=1500`，要求一次 `echo` 1761 字）：抓包 3 次请求——
+  ① `finish_reason=length`，`exec_command` 参数 1558 字符被截断；② 引擎把合成 invalid 错误反馈后模型改发
+  122 字符的小调用并真实执行；③ 正文 1154 字 `stop`，turn 成功，无任何英文错误上屏。
+- 纯文本续写（Chat，上限 500，`features.output_continuation=true`，1200 字短文）：两次续写（413/472/643
+  字符三段）后第三次仍截断 → 按预算（2 次/turn）以结构化 `output_limit` 结束；同一提示词关闭特性时一次
+  截断即结构化结束。
+- 经 ACP 适配器（源码运行，AIR 客户端）：Chat 与 Anthropic 两线都在命令条目出现前 ~0.3–0.7s 收到早建卡
+  `tool_call{toolCallId:rigseg_…,title:exec_command,status:in_progress}`，随后同卡 `tool_call_update`
+  改标题为 `echo hello` 并 completed；app-server 原始顺序为 `turn/toolCall/started` → `resolved{linked}` →
+  `item/started commandExecution`。输出超限失败时 prompt 结果为 `_meta.codex.sessionFailure={kind:"output_limit",
+  category:"limit",actions:["retry"]}`，没有英文 agent 正文。
+- 未验证：MiMo 的 reasoning 很长，200/1200 上限下模型把预算全花在思考上、无正文无工具（此时为不可恢复的
+  `output_limit` 失败，符合设计）；`mimo-v2.6-pro` 未测；Windows/Linux 制品待发布后按惯例复跑。
+
+### 7.x 输出上限截断的工具调用恢复（2026-12-17，本地实现，未发版）
+
+当 rig 线（Chat / Anthropic）以 `FinishReason::Length` 结束、且桥缓冲中有被输出上限
+截断的未确认工具调用时（provider 没给 native item，参数落在 `invalid_arguments`），
+不再直接把整个响应作为 `CapExhausted` 终止 turn。桥不发布任何原半截调用，只产出一条
+合成的 `invalid` 工具调用（参数含 `_nuwax_truncated_tool_call: true`、被截断的
+工具名/字节数与错误说明）加一条 `Completed(end_turn=false)`；core 在
+`handle_output_item_done` 中拦截该合成调用，不经过工具路由、不执行原始工具，只把
+**有界的模型可见工具错误**（原始参数不回放）和匹配的 `FunctionCallOutput` 记录到
+历史，设置 `needs_follow_up`，让模型在同一 turn 拆成多个较小工具调用重试。
+自动恢复最多 **2 次**（`HandleOutputCtx.truncated_tool_recoveries`，按 turn 计数），
+再截断则回到 `CapExhausted` 终止错误。
+
+边界（当前实现即未完成面）：
+
+- 纯文本被 `Length` 截断、或 `Length` 但缓冲里只有完整参数调用而非半截调用，仍走
+  原 `CapExhausted` 终止错误（不执行未确认调用）。纯文本的自动续写见下一节，默认关闭。
+- 原生 Responses 线已同样接入（2026-12-17 第三轮）：`response.incomplete(max_output_tokens)`
+  的 `response.output` **最后一项**若是参数被截断的 `function_call`/`custom_tool_call`
+  （status 非 completed），解码器发同一条合成 `invalid` 调用 + `Completed{end_turn:false}`；
+  若是带正文的 `message`，发续写标记 + 正文 Done + `Completed{end_turn:false}`（标记先于
+  Done，core 关闭续写时与旧行为一致）；`output` 为空、只有 reasoning、或最后一项已完成
+  （截在两项之间）时仍是 `CapExhausted`。实现为 `process_responses_event_all`
+  （一帧可产多事件；SSE 与 WebSocket 两个泵都改用它），原单事件
+  `process_responses_event` 保留给其余路径与测试。原生线之前已流出该条目的 `Added` 与
+  参数 delta，但不执行、不入历史（Done 只认合成项）。
+- 同一 turn 的跨多次 sampling 计数保存在 turn 内；恢复错误不向用户界面显示原始英文。
+- 合成 invalid 调用不产生用户可见工具卡片/不执行；服务端适配器不需要为该恢复路径
+  新增协议变更（成功恢复后仍是普通工具调用事件）。
+
+### 7.x 输出上限最终失败是结构化错误 `outputLimitExceeded`（2026-12-17，本地实现，未发版）
+
+恢复耗尽（或纯文本截断）后，`CodexErrorDetails::CapExhausted` 不再映射成 `Other`：
+`protocol::CodexErrorInfo` 新增 fork 变体 `OutputLimitExceeded`（核心线 snake_case
+`output_limit_exceeded`），app-server V2 的 `CodexErrorInfo` 同步新增
+`outputLimitExceeded`（camelCase），schema/TS/precomputed 导出已重新生成。旧客户端对该
+变体的处理沿用既有 `Other` 兜底解码，不会崩。
+
+下游合同（适配器 `fork-codex-acp-ts` 与客户端 `nuwax-client` 同步改，均在各自仓库）：
+
+- 适配器 `CodexEventHandler`：`outputLimitExceeded` → 失败种类 `output_limit`
+  （category `limit`，actions `["retry"]`，severity `error`）。legacy 客户端**不再收到英文
+  provider 原文的 `agent_message_chunk`**，只在 prompt 结果 `_meta.codex.sessionFailure`
+  带 `{kind, category, actions}`（不带英文 message）；typed/AIR 客户端走现有 session failure
+  update。Guardian reviewer 对该错误不重试。
+- 客户端 `acpSessionFailure.shouldFailTurn`：`output_limit` 判为**失败轮**（不要求换会话）；
+  `AcpEngine` 失败时用 `outputLimitFailureMessage(SYS_USER_LANG)` 给中文/英文业务文案，
+  不再透出 `Output token limit reached; increase max_tokens before retrying`。
+
+### 7.x 后台进程工具卡不随 turn 失败被伪造为 failed（2026-12-17，适配器侧）
+
+引擎在 turn 终止后会 `reset()` 内存 thread history（`app-server/src/thread_state.rs`），
+后台 unified_exec 进程晚到的 `ExecCommandEnd` 在内存变更集中因 turn id 已未知被丢弃并记
+WARN——但它仍持久化到 rollout，实时 `item/completed` 通知也照常发出。真正可见的 bug 在
+适配器：`turn/completed` 非成功时 `finishOutstanding` 把**所有**开放工具（含带终端的后台
+进程）标 failed，两分钟后进程真实退出又收到 completed，出现 failed→completed 反转。
+修复：`CodexSessionToolCalls.finishOutstandingExceptBackground` 只对前台调用伪造失败；带
+终端的后台进程保持 `in_progress` 并继续被跟踪（`clearExceptBackground`），直到引擎报告
+真实完成；引擎进程退出时仍用 `finishOutstanding` 全部失败（此时无人再报告完成）。**只对
+`failed` 的 turn 生效**（输出上限、流错误：引擎会继续报告后台进程的真实结局）；用户
+`interrupted` 与 `completed` 的 turn 保持旧行为——全部关闭/清空，因为中断时客户端在拆掉
+这一轮、没有别的东西能结束卡片，而正常结束的 turn 不该被后续进程重启补判。
+
+### 7.x 纯文本截断自动续写（`features.output_continuation`，2026-12-17，本地实现，默认关）
+
+桥在 `FinishReason::Length` **且有已流式正文、无任何缓冲工具调用**时不再抛
+`CapExhausted`：先发一条合成 `developer` 消息（文本 `_nuwax_output_continuation`，第二个
+文本块是 JSON 的 `OutputContinuationPayload{response_id, reported_usage}`），再正常收尾
+正文 Done，最后 `Completed{end_turn:false}`。core 在 `handle_output_item_done` 拦截该标记：
+不记录、不显示；开启 `features.output_continuation` 且预算未耗尽时置
+`continuation_pending` 并 `needs_follow_up`，下一次 `run_sampling_request` 构造 prompt 时
+把 `OUTPUT_CONTINUATION_INSTRUCTION` 作为**临时** developer 项追加到该次请求（不进历史，
+Chat 线按既有规则并入领先 system）；关闭或预算耗尽时在标记处返回 `CapExhausted`
+（带桥给的 response_id/usage），并由 `Session::account_cap_exhausted_sampling` 做与流错误
+完全相同的用量记账 + CapPartial 诊断——所以**标记先于正文 Done**：不续写时正文不会被
+收尾成 AgentMessage、不入历史，与旧行为逐字节一致。续写与工具截断恢复共享
+`OutputRecovery.recoveries`（每 turn 2 次）。已知限制：续写的文本是新的一段助手消息
+卡片（不新增用户气泡），不是同一卡片继续增长；`response_id` 为空时用量记录沿用
+`response_key`。配置见 NUWAX-HARNESS.md §4。
+
 ## 8. 版本与发布
 
 **`v0.18.89` → `3678f5ac84` 取消、从未发布 npm，tag 保留不改写**：恢复构建时两个 Linux musl job

@@ -3,6 +3,7 @@ use super::support;
 use codex_api::ApiError;
 use codex_api::ResponseEvent;
 use codex_api::SharedAuthProvider;
+use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TokenUsage;
 use codex_rust_rig_bridge::RigProtocol;
@@ -86,6 +87,74 @@ fn assert_cap_failure(events: &[Result<ResponseEvent, ApiError>]) {
             .iter()
             .any(|event| matches!(event, Ok(ResponseEvent::OutputItemDone(_)))),
         "a cap must not promote pending content to completed items: {events:?}"
+    );
+}
+
+/// The streamed deltas and the finalized assistant message of a recoverable
+/// sampling. Usage is reported on its `Completed` like any successful step.
+fn assert_streamed_text(events: &[Result<ResponseEvent, ApiError>], expected_text: &str) {
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            Ok(ResponseEvent::OutputTextDelta(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, expected_text, "{events:?}");
+    let finalized: Vec<_> =
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Ok(ResponseEvent::OutputItemDone(ResponseItem::Message {
+                    role, content, ..
+                })) if role == "assistant" => Some(content.clone()),
+                _ => None,
+            })
+            .collect();
+    assert!(
+        matches!(finalized.as_slice(), [content] if matches!(content.as_slice(),
+            [ContentItem::OutputText { text, .. }] if text == expected_text)),
+        "the cut text is finalized once, as it stands: {finalized:?}"
+    );
+}
+
+/// Fork (2026-12-17): a `length` terminal with streamed text and no cut tool
+/// call is recoverable instead of a cap error. The text is finalized as it
+/// stands, a continuation marker precedes it, and the completion asks for
+/// another model step. Core decides whether to continue (feature on) or to
+/// fail with the carried usage (feature off); the bridge only signals.
+fn assert_text_continuation(events: &[Result<ResponseEvent, ApiError>], expected_text: &str) {
+    assert!(
+        events.iter().all(Result::is_ok),
+        "a text cut is signaled, not failed: {events:?}"
+    );
+    let completed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Ok(ResponseEvent::Completed { end_turn, .. }) => Some(*end_turn),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completed, [Some(false)], "{events:?}");
+    let marker = events.iter().any(|event| {
+        matches!(event,
+            Ok(ResponseEvent::OutputItemDone(ResponseItem::Message { role, content, .. }))
+                if role == "developer"
+                    && matches!(content.first(), Some(ContentItem::OutputText { text, .. })
+                        if text == codex_protocol::models::OUTPUT_CONTINUATION_MARKER)
+        )
+    });
+    assert!(
+        marker,
+        "the continuation marker precedes the finalized text: {events:?}"
+    );
+    assert_streamed_text(events, expected_text);
+    assert!(
+        !events.iter().any(|event| matches!(event,
+            Ok(ResponseEvent::OutputItemDone(ResponseItem::FunctionCall { name, .. } | ResponseItem::CustomToolCall { name, .. }))
+                if name != codex_protocol::models::TRUNCATED_TOOL_CALL_NAME
+        )),
+        "no real tool call is published from a cut sampling: {events:?}"
     );
 }
 
@@ -216,8 +285,7 @@ async fn empty_finish_reason_does_not_drop_the_real_length_terminal() {
         chat_chunk(json!({"index":0,"delta":{},"finish_reason":"length"})),
     ])
     .await;
-    assert_cap_failure(&events);
-    assert_visible_output(&events, "kept", Vec::new());
+    assert_text_continuation(&events, "kept");
 }
 
 #[tokio::test]
@@ -228,8 +296,7 @@ async fn secondary_choice_terminal_does_not_freeze_the_primary_choice() {
         chat_chunk(json!({"index":0,"delta":{},"finish_reason":"length"})),
     ])
     .await;
-    assert_cap_failure(&events);
-    assert_visible_output(&events, "kept", Vec::new());
+    assert_text_continuation(&events, "kept");
 }
 
 #[tokio::test]
@@ -296,16 +363,16 @@ async fn late_primary_text_and_tools_do_not_escape_the_length_error() {
         usage_chunk(),
     ])
     .await;
-    assert_cap_failure(&events);
-    assert_visible_output(&events, "kept", Vec::new());
+    assert_text_continuation(&events, "kept");
 }
 
 /// Rig closes a tool call the output budget cut mid-arguments without its
-/// native item. That close must not fail the stream with a tool-shape
-/// complaint — the cap terminal explains the cut, and the truncated call
-/// never publishes executable items.
+/// native item. Fork (2026-12-17): that sampling is recoverable — the cut
+/// call is never published as executable, the streamed text stays, one
+/// synthetic `invalid` call carries the model-visible error, and the
+/// completion asks for another step.
 #[tokio::test]
-async fn a_budget_cut_tool_call_does_not_replace_the_cap_terminal() {
+async fn a_budget_cut_tool_call_becomes_a_recoverable_invalid_call() {
     let events = run_chat(vec![
         chat_chunk(
             json!({"index":0,"delta":{"role":"assistant","content":"partial cap answer"},"finish_reason":null}),
@@ -320,8 +387,36 @@ async fn a_budget_cut_tool_call_does_not_replace_the_cap_terminal() {
         usage_chunk(),
     ])
     .await;
-    assert_cap_failure(&events);
-    assert_visible_output(&events, "partial cap answer", Vec::new());
+    assert!(
+        events.iter().all(Result::is_ok),
+        "a cut tool call is recoverable, not a cap error: {events:?}"
+    );
+    let completed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Ok(ResponseEvent::Completed { end_turn, .. }) => Some(*end_turn),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completed, [Some(false)], "{events:?}");
+    let done_calls: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Ok(ResponseEvent::OutputItemDone(ResponseItem::FunctionCall {
+                name, call_id, ..
+            })) => Some((name.clone(), call_id.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        done_calls,
+        [(
+            codex_protocol::models::TRUNCATED_TOOL_CALL_NAME.to_string(),
+            "call_cut".to_string()
+        )],
+        "only the synthetic invalid call is published: {events:?}"
+    );
+    assert_streamed_text(&events, "partial cap answer");
 }
 
 /// A present usage object with malformed counters is a wire failure core can

@@ -647,6 +647,7 @@ pub(crate) async fn run_turn(
     // Fork (2026-11-09): bound the foreground mid-turn checkpoints so a
     // pathological step cannot compact on every iteration.
     let mut mid_turn_compactions = 0u8;
+    let output_recovery = Arc::new(crate::stream_events_utils::OutputRecovery::default());
     loop {
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
@@ -758,6 +759,7 @@ pub(crate) async fn run_turn(
                 Arc::clone(&turn_diff_tracker),
                 &mut client_session,
                 sampling_request_input,
+                Arc::clone(&output_recovery),
                 cancellation_token.child_token(),
             ))
             .await
@@ -2242,6 +2244,7 @@ async fn run_sampling_request(
     turn_diff_tracker: SharedTurnDiffTracker,
     client_session: &mut ModelClientSession,
     input: crate::context_manager::ContextManager,
+    output_recovery: Arc<crate::stream_events_utils::OutputRecovery>,
     cancellation_token: CancellationToken,
 ) -> CodexResult<(SamplingRequestResult, Vec<String>)> {
     let turn_context = Arc::clone(&step_context.turn);
@@ -2302,6 +2305,29 @@ async fn run_sampling_request(
         sess.services
             .executed_tool_calls
             .attach_to_prompt(&mut prompt_input, &mut executed_tool_calls_by_output);
+        // Fork (2026-12-17): a plain-text sampling cut by the output limit
+        // continues the same turn. The instruction is transient — appended to
+        // this one request only, never recorded — so it cannot leak into later
+        // turns or the transcript. The cut text itself was already finalized
+        // into history, so the model continues from it.
+        if output_recovery
+            .continuation_pending
+            .swap(false, Ordering::Relaxed)
+        {
+            prompt_input.push(ResponseItem::Message {
+                id: None,
+                role: "developer".to_string(),
+                content: vec![ContentItem::OutputText {
+                    text: codex_protocol::models::OUTPUT_CONTINUATION_INSTRUCTION.to_string(),
+                    annotations: None,
+                    logprobs: None,
+                }],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+                encrypted_content: None,
+                status: None,
+            });
+        }
         let mut prompt = build_prompt(
             prompt_input,
             step_context.as_ref(),
@@ -2342,6 +2368,7 @@ async fn run_sampling_request(
             prompt,
             &response_key,
             input_item_count,
+            Arc::clone(&output_recovery),
             cancellation_token.child_token(),
             &mut draining_for_mailbox,
         ))
@@ -2789,6 +2816,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         | EventMsg::ReasoningControl(_)
         | EventMsg::TurnModerationMetadata(_)
         | EventMsg::SafetyBuffering(_)
+        | EventMsg::ToolCallStart(_)
         | EventMsg::ContextCompacted(_)
         | EventMsg::ThreadRolledBack(_)
         | EventMsg::TurnStarted(_)
@@ -3211,6 +3239,10 @@ fn assign_missing_streamed_response_item_id(
         model = %step_context.settings.model_info.slug
     )
 )]
+/// Fork (2026-12-14, NW-566): resolves every tool call start the sampling
+/// left open. The inner function has many early exits (`?`, `return`), so the
+/// sweep lives here: an error/abort interrupts confirmed calls; a normal
+/// return means they completed without a visible execution step.
 async fn try_run_sampling_request(
     tool_runtime: ToolCallRuntime,
     sess: Arc<Session>,
@@ -3222,6 +3254,50 @@ async fn try_run_sampling_request(
     prompt: Prompt,
     response_key: &str,
     input_item_count: usize,
+    output_recovery: Arc<crate::stream_events_utils::OutputRecovery>,
+    cancellation_token: CancellationToken,
+    draining_for_mailbox: &mut bool,
+) -> CodexResult<SamplingRequestResult> {
+    let result = try_run_sampling_request_inner(
+        tool_runtime,
+        Arc::clone(&sess),
+        Arc::clone(&step_context),
+        turn_store,
+        client_session,
+        responses_metadata,
+        turn_diff_tracker,
+        prompt,
+        response_key,
+        input_item_count,
+        output_recovery,
+        cancellation_token,
+        draining_for_mailbox,
+    )
+    .await;
+    let interrupted = matches!(result, Err(_));
+    for event in step_context.turn.tool_call_starts.finish(
+        &sess.thread_id,
+        &step_context.turn.sub_id,
+        interrupted,
+    ) {
+        sess.send_event(&step_context.turn, EventMsg::ToolCallStart(event))
+            .await;
+    }
+    result
+}
+
+async fn try_run_sampling_request_inner(
+    tool_runtime: ToolCallRuntime,
+    sess: Arc<Session>,
+    step_context: Arc<StepContext>,
+    turn_store: Arc<codex_extension_api::ExtensionData>,
+    client_session: &mut ModelClientSession,
+    responses_metadata: &CodexResponsesMetadata,
+    turn_diff_tracker: SharedTurnDiffTracker,
+    prompt: Prompt,
+    response_key: &str,
+    input_item_count: usize,
+    output_recovery: Arc<crate::stream_events_utils::OutputRecovery>,
     cancellation_token: CancellationToken,
     draining_for_mailbox: &mut bool,
 ) -> CodexResult<SamplingRequestResult> {
@@ -3651,6 +3727,7 @@ async fn try_run_sampling_request(
                     defer_tool_dispatch: defer_tool_dispatch || *draining_for_mailbox,
                     cancellation_token: cancellation_token.child_token(),
                     model_output_provenance: model_output_provenance.clone(),
+                    output_recovery: Arc::clone(&output_recovery),
                 };
                 if *draining_for_mailbox {
                     // Retain buffered calls in history, but use the existing pre-dispatch
@@ -3691,7 +3768,38 @@ async fn try_run_sampling_request(
                         .await
                     {
                         Ok(output_result) => output_result,
-                        Err(err) => break Err(err),
+                        Err(err) => {
+                            // A continuation marker turned terminal (feature
+                            // off or budget spent) is a budget cap like a
+                            // stream cap: account its reported usage under
+                            // this sampling's host key before it propagates.
+                            if let CodexErrorDetails::CapExhausted {
+                                response_id,
+                                reported_usage,
+                                ..
+                            } = err.details()
+                            {
+                                sess.account_cap_exhausted_sampling(
+                                    &turn_context,
+                                    &step_context.settings,
+                                    response_key,
+                                    response_id.as_deref(),
+                                    reported_usage.as_ref(),
+                                )
+                                .await;
+                                if let Some(event) = cap_capture.and_then(|capture| {
+                                    capture.finish(
+                                        &turn_context.sub_id,
+                                        response_key,
+                                        reported_usage.as_ref(),
+                                    )
+                                }) {
+                                    sess.send_event(&turn_context, EventMsg::CapPartial(event))
+                                        .await;
+                                }
+                            }
+                            break Err(err);
+                        }
                     };
                 if let Some(tool_future) = output_result.tool_future {
                     in_flight.push_back(tool_future);
@@ -3741,6 +3849,28 @@ async fn try_run_sampling_request(
             }
             ResponseEvent::OutputItemAdded(mut item) => {
                 assign_missing_streamed_response_item_id(&mut item, /*active_item*/ None);
+                // Fork (2026-12-14, NW-566): link a confirmed call item to its
+                // start signal (bridge segment id), or synthesize one keyed by
+                // `call_id` on wires that send no signal, so every item has a
+                // start the client already knows about.
+                if let Some((call_id, tool_name)) =
+                    crate::session::tool_call_starts::tool_call_identity(&item)
+                {
+                    for event in turn_context
+                        .tool_call_starts
+                        .link(
+                            &sess.thread_id,
+                            &turn_context.sub_id,
+                            item.id().map(|id| id.as_str()),
+                            &call_id,
+                            &tool_name,
+                        )
+                        .1
+                    {
+                        sess.send_event(&turn_context, EventMsg::ToolCallStart(event))
+                            .await;
+                    }
+                }
                 sess.reserve_assistant_message_order(&turn_context, &item)
                     .await;
                 if !*draining_for_mailbox
@@ -3841,6 +3971,20 @@ async fn try_run_sampling_request(
                     turn_context
                         .server_model_warning_emitted
                         .store(true, Ordering::Relaxed);
+                }
+            }
+            ResponseEvent::ToolCallStarted { start_id, name } => {
+                // Fork (2026-12-14, NW-566): the model began writing a call.
+                // Advisory and transient: tell the client now, the call item
+                // itself still arrives only once the stream confirms it.
+                if let Some(event) = turn_context.tool_call_starts.register(
+                    &sess.thread_id,
+                    &turn_context.sub_id,
+                    start_id,
+                    name,
+                ) {
+                    sess.send_event(&turn_context, EventMsg::ToolCallStart(event))
+                        .await;
                 }
             }
             ResponseEvent::ReasoningControl(event) => {

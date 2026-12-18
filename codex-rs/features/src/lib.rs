@@ -36,6 +36,7 @@ pub use feature_configs::NetworkProxyDomainPermissionToml;
 pub use feature_configs::NetworkProxyModeToml;
 pub use feature_configs::NetworkProxyUnixSocketPermissionToml;
 pub use feature_configs::NonPrefixedMcpToolNamesConfigToml;
+pub use feature_configs::OutputContinuationConfigToml;
 pub use feature_configs::RemoteMessageBoardConfigToml;
 use feature_configs::RemovedAppsMcpPathOverrideConfigToml;
 pub use feature_configs::RolloutBudgetConfigToml;
@@ -463,6 +464,12 @@ pub enum Feature {
     /// variant treat those lines as unknown records. Enable only when all
     /// readers of the thread's rollouts understand the line.
     CapPartialDiagnostics,
+    /// Fork (nuwax-codex): when a sampling is cut by the output limit while
+    /// streaming plain text, continue the same turn with a transient
+    /// instruction instead of failing it (bounded, shares the recovery
+    /// budget with truncated tool calls). Default off pending the product
+    /// decision on output cost: each continuation is another paid sample.
+    OutputContinuation,
     /// Report failed clock reads to the model without failing the turn.
     NonfatalClockReadErrors,
     /// Route MCP tool approval prompts through the MCP elicitation request path.
@@ -977,6 +984,8 @@ pub struct FeaturesToml {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cap_partial_diagnostics: Option<FeatureToml<CapPartialDiagnosticsConfigToml>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_continuation: Option<FeatureToml<OutputContinuationConfigToml>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_tool: Option<FeatureToml<SleepToolConfigToml>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_agent_instances: Option<FeatureToml<RuntimeAgentInstancesConfigToml>>,
@@ -1059,6 +1068,13 @@ impl FeaturesToml {
             .and_then(FeatureToml::enabled)
         {
             entries.insert(Feature::CapPartialDiagnostics.key().to_string(), enabled);
+        }
+        if let Some(enabled) = self
+            .output_continuation
+            .as_ref()
+            .and_then(FeatureToml::enabled)
+        {
+            entries.insert(Feature::OutputContinuation.key().to_string(), enabled);
         }
         if let Some(enabled) = self.network_proxy.as_ref().and_then(FeatureToml::enabled) {
             entries.insert(Feature::NetworkProxy.key().to_string(), enabled);
@@ -2208,6 +2224,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::CapPartialDiagnostics,
         key: "cap_partial_diagnostics",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::OutputContinuation,
+        key: "output_continuation",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

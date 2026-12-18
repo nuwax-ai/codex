@@ -914,6 +914,16 @@ impl Session {
         } else {
             ThreadIdleCause::Completed
         };
+        // Fork (2026-12-14, NW-566): last resort. The sampling-exit sweep
+        // normally empties this; anything left is interrupted with the turn.
+        for event in turn_context.tool_call_starts.finish(
+            &self.thread_id,
+            &turn_context.sub_id,
+            /*interrupted*/ true,
+        ) {
+            self.send_event(&turn_context, EventMsg::ToolCallStart(event))
+                .await;
+        }
         let event = if let Some(reason) = abort_reason {
             if reason == TurnAbortReason::Interrupted {
                 run_turn_interrupt_hooks(self, &turn_context, &turn_state).await;

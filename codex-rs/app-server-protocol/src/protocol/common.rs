@@ -2110,6 +2110,10 @@ server_notification_definitions! {
     ModelRerouted => "model/rerouted" (v2::ModelReroutedNotification),
     ModelVerification => "model/verification" (v2::ModelVerificationNotification),
     ReasoningControl => "reasoningControl" (v2::ReasoningControlNotification),
+    /// Fork (nuwax-codex, 2026-12-14, NW-566): transient, never persisted.
+    ToolCallStarted => "turn/toolCall/started" (v2::ToolCallStartedNotification),
+    /// Fork (nuwax-codex, 2026-12-14, NW-566): transient, never persisted.
+    ToolCallResolved => "turn/toolCall/resolved" (v2::ToolCallResolvedNotification),
     AuthRecoveryStarted => "modelProvider/authRecoveryStarted" (v2::AuthRecoveryNotification),
     AuthRecoveryCompleted => "modelProvider/authRecoveryCompleted" (v2::AuthRecoveryNotification),
     #[experimental("turn/moderationMetadata")]

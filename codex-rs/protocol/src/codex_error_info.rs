@@ -42,6 +42,7 @@ enum CodexErrorInfoWire {
     InvalidPrompt,
     InputTooLarge,
     RequestTooLarge,
+    OutputLimitExceeded,
     SandboxError,
     ResponseStreamDisconnected {
         http_status_code: Option<u16>,

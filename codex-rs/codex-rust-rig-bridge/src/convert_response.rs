@@ -6,7 +6,10 @@ use codex_api::ApiError;
 use codex_api::ResponseEvent;
 use codex_protocol::ResponseItemId;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::OUTPUT_CONTINUATION_MARKER;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER;
+use codex_protocol::models::TRUNCATED_TOOL_CALL_NAME;
 use codex_protocol::protocol::ReportedResponseUsage;
 use codex_protocol::protocol::ReportedUsageCounters;
 use codex_protocol::protocol::TokenUsage;
@@ -702,6 +705,7 @@ pub(crate) fn rig_event_to_response_events(
         Item::Event(StreamEvent::Start {
             kind: PartKind::ToolCall,
             part,
+            name,
             ..
         }) => {
             // A tool part opens once its tool is named; argument fragments
@@ -709,6 +713,18 @@ pub(crate) fn rig_event_to_response_events(
             // ordering stable even when no fragment ever arrives.
             let id = part_key(part);
             pending.tool_position(&id, &mut events);
+            // Fork (2026-12-14): the name is not an argument, so it may be
+            // published now while the call itself stays buffered until the
+            // terminal. `start_id` is the segment id the call's
+            // `OutputItemAdded` will carry, so core can link the two. This
+            // must return directly: the tail gate below would defer it.
+            if let (Some(name), Some(start_id)) = (name, pending.tool_segment_ids.get(&id).cloned())
+            {
+                return Ok(vec![ResponseEvent::ToolCallStarted {
+                    start_id,
+                    name: name.to_string(),
+                }]);
+            }
         }
         Item::Event(StreamEvent::End { part, content }) => {
             match content {
@@ -831,6 +847,9 @@ pub(crate) fn handle_stream_terminal(
 ) -> Result<Vec<ResponseEvent>, ApiError> {
     // Match native Responses' response.incomplete behavior. Never publish
     // executable tool Done items from a truncated or unsupported terminal.
+    let mut truncated_tools = Vec::new();
+    let mut text_continuation = false;
+    let mut continuation_payload = codex_protocol::models::OutputContinuationPayload::default();
     let end_turn = match terminal.finish_reason.as_ref() {
         Some(FinishReason::Stop) => Some(true),
         Some(FinishReason::ToolCalls) => Some(false),
@@ -847,15 +866,41 @@ pub(crate) fn handle_stream_terminal(
             // content into ordinary completed history. Already-delivered
             // deltas stay visible; durable diagnostics require their own
             // bounded, explicitly partial representation.
-            return Err(ApiError::CapExhausted {
-                message: "Output token limit reached; increase max_tokens before retrying"
-                    .to_string(),
-                response_id: terminal.response_id.clone(),
-                reported_usage: pending
-                    .wire_reported_usage
-                    .take()
-                    .or_else(|| rig_usage_report(&terminal.usage)),
-            });
+            if pending.tools.has_cut_tools() {
+                // Recoverable shape: a tool call was cut mid-arguments. Never
+                // execute any buffered call from this sampling; instead hand
+                // the model a bounded invalid-tool error and continue the
+                // same turn so it can split the work into smaller calls.
+                truncated_tools = pending.tools.take_for_length_terminal();
+                Some(false)
+            } else if !pending.tools.has_buffered_calls() && pending.text_item_id.is_some() {
+                // Plain text cut by the cap: the streamed text is finalized
+                // as it stands and the same turn may continue (see the marker
+                // item below, which carries the usage report so core can
+                // still fail with exact accounting when continuation is
+                // disabled). Nothing is recovered from the cut itself.
+                text_continuation = true;
+                continuation_payload = codex_protocol::models::OutputContinuationPayload {
+                    response_id: terminal.response_id.clone(),
+                    reported_usage: pending
+                        .wire_reported_usage
+                        .clone()
+                        .or_else(|| rig_usage_report(&terminal.usage)),
+                };
+                Some(false)
+            } else {
+                // Complete calls that the cap still cannot confirm execute
+                // nothing; the turn ends with the structured output-limit error.
+                return Err(ApiError::CapExhausted {
+                    message: "Output token limit reached; increase max_tokens before retrying"
+                        .to_string(),
+                    response_id: terminal.response_id.clone(),
+                    reported_usage: pending
+                        .wire_reported_usage
+                        .take()
+                        .or_else(|| rig_usage_report(&terminal.usage)),
+                });
+            }
         }
         // The native Responses decoder classifies content_filter distinctly.
         Some(FinishReason::ContentFilter) => return Err(ApiError::ContentFilter),
@@ -873,7 +918,23 @@ pub(crate) fn handle_stream_terminal(
         }
         None => None,
     };
-    let mut events = finish_pending_output(pending)?;
+    // The continuation marker precedes the text Done on purpose: when core
+    // does not continue (feature off, budget spent) it fails at the marker,
+    // so the cut text is never finalized into an ordinary message or history
+    // — exactly the pre-continuation cap behavior. When core does continue,
+    // the text right after it is recorded as the trailing assistant message.
+    let mut events = Vec::new();
+    if text_continuation {
+        events.push(ResponseEvent::OutputItemDone(
+            text_continuation_marker_item(continuation_payload),
+        ));
+    }
+    events.extend(finish_pending_output(pending)?);
+    if !truncated_tools.is_empty() {
+        events.push(ResponseEvent::OutputItemDone(truncated_tool_call_item(
+            truncated_tools,
+        )));
+    }
     if pending.reports_an_empty_answer_after_the_tag() {
         eprintln!(
             "nuwax-harness: the model's inline <think> span closed with no answer after it (model: {}); \
@@ -907,6 +968,84 @@ pub(crate) fn handle_stream_terminal(
         crate::inline_think::record(&key, evidence);
     }
     Ok(events)
+}
+
+/// The synthetic item telling core this sampling ended on the output cap
+/// with plain text only. Core records and shows nothing of it; it only
+/// continues the turn with a transient instruction, or fails with the
+/// carried response id / usage report when continuation is disabled.
+/// `unreachable!` is sound: the payload is a plain data struct.
+fn text_continuation_marker_item(
+    payload: codex_protocol::models::OutputContinuationPayload,
+) -> ResponseItem {
+    let mut content = vec![ContentItem::OutputText {
+        text: OUTPUT_CONTINUATION_MARKER.to_string(),
+        annotations: None,
+        logprobs: None,
+    }];
+    if payload != codex_protocol::models::OutputContinuationPayload::default() {
+        let encoded = serde_json::to_string(&payload)
+            .unwrap_or_else(|error| unreachable!("OutputContinuationPayload serializes: {error}"));
+        content.push(ContentItem::OutputText {
+            text: encoded,
+            annotations: None,
+            logprobs: None,
+        });
+    }
+    ResponseItem::Message {
+        id: None,
+        role: "developer".into(),
+        content,
+        phase: None,
+        internal_chat_message_metadata_passthrough: None,
+        encrypted_content: None,
+        status: None,
+    }
+}
+
+fn truncated_tool_call_item(tools: Vec<crate::response_tools::LengthTerminalTool>) -> ResponseItem {
+    let details = tools
+        .iter()
+        .map(|tool| {
+            if tool.arguments_truncated {
+                format!(
+                    "{} (arguments truncated after {} bytes)",
+                    tool.tool_name, tool.raw_bytes
+                )
+            } else {
+                format!(
+                    "{} (not executed because the response hit its output limit)",
+                    tool.tool_name
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let error = format!(
+        "Output token limit reached. The following tool calls from this response were not \
+         executed: {details}. Retry with smaller tool calls; split long writes into chunks."
+    );
+    let call_id = tools
+        .first()
+        .map(|tool| tool.call_id.clone())
+        .unwrap_or_else(|| "truncated_tool_call".to_string());
+    let arguments = serde_json::json!({
+        TRUNCATED_TOOL_CALL_MARKER: true,
+        "tools": tools.iter().map(|tool| tool.tool_name.clone()).collect::<Vec<_>>(),
+        "error": error,
+    })
+    .to_string();
+    ResponseItem::FunctionCall {
+        encrypted_content: None,
+        status: None,
+        id: None,
+        name: TRUNCATED_TOOL_CALL_NAME.to_string(),
+        namespace: None,
+        arguments,
+        encrypted_function_args: None,
+        call_id,
+        internal_chat_message_metadata_passthrough: None,
+    }
 }
 
 fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<ResponseEvent>, ApiError> {

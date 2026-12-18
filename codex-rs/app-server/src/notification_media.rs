@@ -116,6 +116,8 @@ pub(crate) fn without_notification_media(notification: ServerNotification) -> Se
         | ServerNotification::ModelRerouted(_)
         | ServerNotification::ModelVerification(_)
         | ServerNotification::ReasoningControl(_)
+        | ServerNotification::ToolCallStarted(_)
+        | ServerNotification::ToolCallResolved(_)
         | ServerNotification::AuthRecoveryStarted(_)
         | ServerNotification::AuthRecoveryCompleted(_)
         | ServerNotification::TurnModerationMetadata(_)

@@ -1438,6 +1438,7 @@ impl SessionTelemetry {
             ResponseEvent::RateLimits(_) => "rate_limits".into(),
             ResponseEvent::ModelsEtag(_) => "models_etag".into(),
             ResponseEvent::ReasoningControl(_) => "reasoning_control".into(),
+            ResponseEvent::ToolCallStarted { .. } => "tool_call_started".into(),
         }
     }
 
