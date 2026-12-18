@@ -3,13 +3,11 @@ use std::borrow::Cow;
 
 use crate::inline_think::{Evidence, InlineThink};
 use codex_api::ApiError;
+use codex_api::OutputCapRecovery;
 use codex_api::ResponseEvent;
 use codex_protocol::ResponseItemId;
 use codex_protocol::models::ContentItem;
-use codex_protocol::models::OUTPUT_CONTINUATION_MARKER;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER;
-use codex_protocol::models::TRUNCATED_TOOL_CALL_NAME;
 use codex_protocol::protocol::ReportedResponseUsage;
 use codex_protocol::protocol::ReportedUsageCounters;
 use codex_protocol::protocol::TokenUsage;
@@ -847,9 +845,8 @@ pub(crate) fn handle_stream_terminal(
 ) -> Result<Vec<ResponseEvent>, ApiError> {
     // Match native Responses' response.incomplete behavior. Never publish
     // executable tool Done items from a truncated or unsupported terminal.
-    let mut truncated_tools = Vec::new();
-    let mut text_continuation = false;
-    let mut continuation_payload = codex_protocol::models::OutputContinuationPayload::default();
+    let mut text_continuation = None;
+    let mut tool_recovery = None;
     let end_turn = match terminal.finish_reason.as_ref() {
         Some(FinishReason::Stop) => Some(true),
         Some(FinishReason::ToolCalls) => Some(false),
@@ -871,22 +868,57 @@ pub(crate) fn handle_stream_terminal(
                 // execute any buffered call from this sampling; instead hand
                 // the model a bounded invalid-tool error and continue the
                 // same turn so it can split the work into smaller calls.
-                truncated_tools = pending.tools.take_for_length_terminal();
-                Some(false)
-            } else if !pending.tools.has_buffered_calls() && pending.text_item_id.is_some() {
-                // Plain text cut by the cap: the streamed text is finalized
-                // as it stands and the same turn may continue (see the marker
-                // item below, which carries the usage report so core can
-                // still fail with exact accounting when continuation is
-                // disabled). Nothing is recovered from the cut itself.
-                text_continuation = true;
-                continuation_payload = codex_protocol::models::OutputContinuationPayload {
+                let truncated_tools = pending.tools.take_for_length_terminal();
+                let mut tools = Vec::with_capacity(truncated_tools.len());
+                for tool in &truncated_tools {
+                    if tool.arguments_truncated {
+                        tools.push(format!(
+                            "{} (arguments truncated after {} bytes)",
+                            tool.tool_name, tool.raw_bytes
+                        ));
+                    } else {
+                        tools.push(format!(
+                            "{} (not executed because the response hit its output limit)",
+                            tool.tool_name
+                        ));
+                    }
+                }
+                let details = tools.join("; ");
+                let error = format!(
+                    "Output token limit reached. The following tool calls from this response were \
+                     not executed: {details}. Retry with smaller tool calls; split long writes \
+                     into chunks."
+                );
+                let call_id = truncated_tools
+                    .first()
+                    .map(|tool| tool.call_id.clone())
+                    .unwrap_or_else(|| "truncated_tool_call".to_string());
+                tool_recovery = Some(OutputCapRecovery::TruncatedToolCalls {
+                    call_id,
+                    tool_names: truncated_tools
+                        .iter()
+                        .map(|tool| tool.tool_name.clone())
+                        .collect(),
+                    error,
                     response_id: terminal.response_id.clone(),
                     reported_usage: pending
                         .wire_reported_usage
                         .clone()
                         .or_else(|| rig_usage_report(&terminal.usage)),
-                };
+                });
+                Some(false)
+            } else if !pending.tools.has_buffered_calls() && pending.text_item_id.is_some() {
+                // Plain text cut by the cap: the streamed text is finalized
+                // as it stands and the same turn may continue. The typed
+                // event carries the usage report so core can still fail with
+                // exact accounting when continuation is disabled.
+                text_continuation = Some(OutputCapRecovery::TextContinuation {
+                    response_id: terminal.response_id.clone(),
+                    reported_usage: pending
+                        .wire_reported_usage
+                        .clone()
+                        .or_else(|| rig_usage_report(&terminal.usage)),
+                });
                 Some(false)
             } else {
                 // Complete calls that the cap still cannot confirm execute
@@ -924,16 +956,12 @@ pub(crate) fn handle_stream_terminal(
     // — exactly the pre-continuation cap behavior. When core does continue,
     // the text right after it is recorded as the trailing assistant message.
     let mut events = Vec::new();
-    if text_continuation {
-        events.push(ResponseEvent::OutputItemDone(
-            text_continuation_marker_item(continuation_payload),
-        ));
+    if let Some(recovery) = text_continuation {
+        events.push(ResponseEvent::OutputCapRecovery(recovery));
     }
     events.extend(finish_pending_output(pending)?);
-    if !truncated_tools.is_empty() {
-        events.push(ResponseEvent::OutputItemDone(truncated_tool_call_item(
-            truncated_tools,
-        )));
+    if let Some(recovery) = tool_recovery {
+        events.push(ResponseEvent::OutputCapRecovery(recovery));
     }
     if pending.reports_an_empty_answer_after_the_tag() {
         eprintln!(
@@ -968,84 +996,6 @@ pub(crate) fn handle_stream_terminal(
         crate::inline_think::record(&key, evidence);
     }
     Ok(events)
-}
-
-/// The synthetic item telling core this sampling ended on the output cap
-/// with plain text only. Core records and shows nothing of it; it only
-/// continues the turn with a transient instruction, or fails with the
-/// carried response id / usage report when continuation is disabled.
-/// `unreachable!` is sound: the payload is a plain data struct.
-fn text_continuation_marker_item(
-    payload: codex_protocol::models::OutputContinuationPayload,
-) -> ResponseItem {
-    let mut content = vec![ContentItem::OutputText {
-        text: OUTPUT_CONTINUATION_MARKER.to_string(),
-        annotations: None,
-        logprobs: None,
-    }];
-    if payload != codex_protocol::models::OutputContinuationPayload::default() {
-        let encoded = serde_json::to_string(&payload)
-            .unwrap_or_else(|error| unreachable!("OutputContinuationPayload serializes: {error}"));
-        content.push(ContentItem::OutputText {
-            text: encoded,
-            annotations: None,
-            logprobs: None,
-        });
-    }
-    ResponseItem::Message {
-        id: None,
-        role: "developer".into(),
-        content,
-        phase: None,
-        internal_chat_message_metadata_passthrough: None,
-        encrypted_content: None,
-        status: None,
-    }
-}
-
-fn truncated_tool_call_item(tools: Vec<crate::response_tools::LengthTerminalTool>) -> ResponseItem {
-    let details = tools
-        .iter()
-        .map(|tool| {
-            if tool.arguments_truncated {
-                format!(
-                    "{} (arguments truncated after {} bytes)",
-                    tool.tool_name, tool.raw_bytes
-                )
-            } else {
-                format!(
-                    "{} (not executed because the response hit its output limit)",
-                    tool.tool_name
-                )
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    let error = format!(
-        "Output token limit reached. The following tool calls from this response were not \
-         executed: {details}. Retry with smaller tool calls; split long writes into chunks."
-    );
-    let call_id = tools
-        .first()
-        .map(|tool| tool.call_id.clone())
-        .unwrap_or_else(|| "truncated_tool_call".to_string());
-    let arguments = serde_json::json!({
-        TRUNCATED_TOOL_CALL_MARKER: true,
-        "tools": tools.iter().map(|tool| tool.tool_name.clone()).collect::<Vec<_>>(),
-        "error": error,
-    })
-    .to_string();
-    ResponseItem::FunctionCall {
-        encrypted_content: None,
-        status: None,
-        id: None,
-        name: TRUNCATED_TOOL_CALL_NAME.to_string(),
-        namespace: None,
-        arguments,
-        encrypted_function_args: None,
-        call_id,
-        internal_chat_message_metadata_passthrough: None,
-    }
 }
 
 fn finish_pending_output(pending: &mut PendingRigMessage) -> Result<Vec<ResponseEvent>, ApiError> {

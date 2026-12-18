@@ -1439,6 +1439,8 @@ impl SessionTelemetry {
             ResponseEvent::ModelsEtag(_) => "models_etag".into(),
             ResponseEvent::ReasoningControl(_) => "reasoning_control".into(),
             ResponseEvent::ToolCallStarted { .. } => "tool_call_started".into(),
+            ResponseEvent::OutputCapRecovery(_) => "output_cap_recovery".into(),
+            ResponseEvent::OutputItemIncomplete(_) => "output_item_incomplete".into(),
         }
     }
 

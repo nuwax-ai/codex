@@ -269,10 +269,10 @@ async fn retry_header_does_not_override_terminal_errors() {
     }
 }
 
-/// Fork (2026-12-17): a `max_output_tokens` terminal whose last item is a tool
-/// call cut mid-arguments is recoverable on the native wire too: the same
-/// synthetic `invalid` call the rig bridge emits, then a completion that asks
-/// core for another step. The cut call itself is never a confirmable item.
+/// Fork (2026-12-17/18): a `max_output_tokens` terminal whose last item is a
+/// tool call cut mid-arguments is a typed recovery signal on the native wire
+/// too, followed by a completion that asks core for another step. The cut call
+/// itself is never a confirmable item.
 #[test]
 fn native_cut_tool_call_on_output_cap_becomes_the_recoverable_invalid_call() {
     let event: serde_json::Value = json!({
@@ -292,29 +292,21 @@ fn native_cut_tool_call_on_output_cap_becomes_the_recoverable_invalid_call() {
     let event = serde_json::from_value(event).unwrap();
     let events = process_responses_event_all(event).expect("recoverable");
     assert_eq!(events.len(), 2, "{events:?}");
-    let ResponseEvent::OutputItemDone(ResponseItem::FunctionCall {
-        name,
+    let ResponseEvent::OutputCapRecovery(crate::common::OutputCapRecovery::TruncatedToolCalls {
         call_id,
-        arguments,
-        ..
+        tool_names,
+        error,
+        response_id,
+        reported_usage,
     }) = &events[0]
     else {
-        panic!("a synthetic function call leads: {:?}", events[0]);
+        panic!("a typed truncated-call recovery leads: {:?}", events[0]);
     };
-    assert_eq!(name, codex_protocol::models::TRUNCATED_TOOL_CALL_NAME);
     assert_eq!(call_id, "call_cut");
-    let arguments: serde_json::Value = serde_json::from_str(arguments).unwrap();
-    assert_eq!(
-        arguments[codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER],
-        json!(true)
-    );
-    assert_eq!(arguments["tools"], json!(["write"]));
-    assert!(
-        arguments["error"]
-            .as_str()
-            .unwrap()
-            .contains("truncated after 30 bytes")
-    );
+    assert_eq!(tool_names, &vec!["write".to_string()]);
+    assert!(error.contains("truncated after 30 bytes"));
+    assert_eq!(response_id.as_deref(), Some("resp_cut"));
+    assert!(reported_usage.is_some());
     let ResponseEvent::Completed {
         response_id,
         token_usage,
@@ -349,15 +341,15 @@ fn native_cut_text_on_output_cap_signals_continuation_with_the_partial_text() {
     let event = serde_json::from_value(event).unwrap();
     let events = process_responses_event_all(event).expect("recoverable");
     assert_eq!(events.len(), 3, "{events:?}");
-    let ResponseEvent::OutputItemDone(ResponseItem::Message { role, content, .. }) = &events[0]
+    let ResponseEvent::OutputCapRecovery(crate::common::OutputCapRecovery::TextContinuation {
+        response_id,
+        reported_usage,
+    }) = &events[0]
     else {
-        panic!("the marker leads: {:?}", events[0]);
+        panic!("the typed text recovery leads: {:?}", events[0]);
     };
-    assert_eq!(role, "developer");
-    assert!(
-        matches!(content.first(), Some(codex_protocol::models::ContentItem::OutputText { text, .. })
-        if text == codex_protocol::models::OUTPUT_CONTINUATION_MARKER)
-    );
+    assert_eq!(response_id.as_deref(), Some("resp_text"));
+    assert!(reported_usage.is_some());
     let ResponseEvent::OutputItemDone(ResponseItem::Message {
         id, role, content, ..
     }) = &events[1]
@@ -377,6 +369,36 @@ fn native_cut_text_on_output_cap_signals_continuation_with_the_partial_text() {
             ..
         }
     ));
+}
+
+#[test]
+fn incomplete_output_item_done_is_not_a_confirmed_item() {
+    let frame: super::ResponsesStreamEvent = serde_json::from_value(json!({
+        "type": "response.output_item.done",
+        "output_index": 0,
+        "item": {
+            "type": "function_call",
+            "id": "fc_cut",
+            "call_id": "call_cut",
+            "name": "shell",
+            "status": "incomplete",
+            "arguments": "{\"command\":[\"ech"
+        }
+    }))
+    .unwrap();
+    let events = process_responses_event_all(frame).expect("valid item frame");
+    assert_eq!(events.len(), 1);
+    let ResponseEvent::OutputItemIncomplete(ResponseItem::FunctionCall {
+        call_id, status, ..
+    }) = &events[0]
+    else {
+        panic!(
+            "an incomplete item must not be confirmed as Done: {:?}",
+            events[0]
+        );
+    };
+    assert_eq!(call_id, "call_cut");
+    assert_eq!(status.as_deref(), Some("incomplete"));
 }
 
 #[test]

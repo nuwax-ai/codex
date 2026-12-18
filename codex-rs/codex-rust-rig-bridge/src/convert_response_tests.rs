@@ -422,7 +422,16 @@ mod custom_tool_response_tests {
             part: part_of(1),
             json: r#"{"city":"#.into(),
         });
-        assert!(rig_event_to_response_events(name_event, &mut pending).is_empty());
+        // NW-566: naming the tool emits only the advisory start signal; the
+        // call itself still has no confirmable Done and must not be
+        // resurrected at the benign final.
+        let early = rig_event_to_response_events(name_event, &mut pending);
+        assert!(
+            early
+                .iter()
+                .all(|event| matches!(event, ResponseEvent::ToolCallStarted { .. })),
+            "a name only announces the start: {early:?}"
+        );
         assert!(rig_event_to_response_events(delta_event, &mut pending).is_empty());
         assert!(
             super::super::handle_stream_terminal(

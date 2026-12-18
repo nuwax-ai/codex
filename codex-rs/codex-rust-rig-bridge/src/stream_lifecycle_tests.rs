@@ -3,6 +3,7 @@ use crate::convert_response::StreamTerminal;
 use crate::convert_response::handle_stream_terminal;
 use crate::convert_response::rig_event_to_response_events;
 use codex_api::ApiError;
+use codex_api::OutputCapRecovery;
 use codex_api::ResponseEvent;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ReasoningItemContent;
@@ -367,6 +368,9 @@ fn assert_lifecycle(events: &[ResponseEvent], expected_completions: usize) -> Ve
             }
             // Fork (2026-12-14): advisory, immediate, and carries no item.
             ResponseEvent::ToolCallStarted { .. } => {}
+            // Typed cap recovery and an incomplete Done are not item Done
+            // events; end-to-end recovery tests cover them separately.
+            ResponseEvent::OutputCapRecovery(_) | ResponseEvent::OutputItemIncomplete(_) => {}
             other => panic!("unexpected event: {other:?}"),
         }
     }
@@ -577,8 +581,8 @@ fn length_terminal_with_text_only_finalizes_text_and_signals_continuation() {
     let events = driver
         .apply(vec![terminal(FinishReason::Length)])
         .expect("a text-only length terminal is recoverable, not a cap error");
-    // The marker is a synthetic Done without an Added (like the truncated
-    // tool marker), so the strict Added/Done pairing helper does not apply.
+    // The typed recovery event is not an item Done, so the strict Added/Done
+    // pairing helper does not apply.
     let completions = events
         .iter()
         .filter(|event| matches!(event, ResponseEvent::Completed { .. }))
@@ -592,8 +596,8 @@ fn length_terminal_with_text_only_finalizes_text_and_signals_continuation() {
             _ => None,
         })
         .collect();
-    let [marker, text]: &[ResponseItem] = done.as_slice() else {
-        panic!("marker then finalized text expected: {done:?}");
+    let [text]: &[ResponseItem] = done.as_slice() else {
+        panic!("only the finalized text expected: {done:?}");
     };
     assert!(
         matches!(text, ResponseItem::Message { role, content, .. }
@@ -605,23 +609,20 @@ fn length_terminal_with_text_only_finalizes_text_and_signals_continuation() {
             }]),
         "the cut text is finalized as it stands: {text:?}"
     );
-    let ResponseItem::Message { role, content, .. } = marker else {
-        panic!("marker must be a message: {marker:?}");
-    };
-    assert_eq!(role, "developer");
-    assert!(
-        matches!(content.first(), Some(ContentItem::OutputText { text, .. })
-            if text == codex_protocol::models::OUTPUT_CONTINUATION_MARKER),
-        "marker leads with its exact sentinel: {content:?}"
+    let recoveries: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                ResponseEvent::OutputCapRecovery(OutputCapRecovery::TextContinuation { .. })
+            )
+        })
+        .collect();
+    assert_eq!(
+        recoveries.len(),
+        1,
+        "one typed text-continuation signal precedes the finalized text: {events:?}"
     );
-    // An optional trailing part carries the cut sampling's usage report.
-    for report in content.iter().skip(1) {
-        let ContentItem::OutputText { text, .. } = report else {
-            panic!("unexpected marker part: {report:?}");
-        };
-        serde_json::from_str::<codex_protocol::models::OutputContinuationPayload>(text)
-            .expect("the trailing marker part is the usage report");
-    }
     assert!(
         events.iter().any(|event| matches!(
             event,
@@ -671,31 +672,26 @@ fn length_terminal_with_cut_tool_becomes_recoverable_invalid_tool_error() {
             .any(|item| matches!(item, ResponseItem::FunctionCall { name, .. } if name == "write")),
         "the cut call must never be published as executable: {done:?}"
     );
-    let invalid = done
+    let recoveries: Vec<_> = events
         .iter()
-        .find_map(|item| match item {
-            ResponseItem::FunctionCall {
-                name,
-                arguments,
+        .filter_map(|event| match event {
+            ResponseEvent::OutputCapRecovery(OutputCapRecovery::TruncatedToolCalls {
                 call_id,
+                tool_names,
+                error,
                 ..
-            } if name == codex_protocol::models::TRUNCATED_TOOL_CALL_NAME => {
-                Some((arguments, call_id))
-            }
+            }) => Some((call_id, tool_names, error)),
             _ => None,
         })
-        .expect("a synthetic invalid call is emitted");
-    assert_eq!(invalid.1, "wire-t1");
-    let arguments: serde_json::Value =
-        serde_json::from_str(invalid.0).expect("synthetic arguments are valid JSON");
+        .collect();
     assert_eq!(
-        arguments[codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER],
-        json!(true)
+        recoveries.len(),
+        1,
+        "one typed truncated-call recovery: {events:?}"
     );
-    assert_eq!(arguments["tools"], json!(["write"]));
-    let error = arguments["error"]
-        .as_str()
-        .expect("model-facing error text");
+    let (call_id, tool_names, error) = recoveries[0];
+    assert_eq!(call_id, "wire-t1");
+    assert_eq!(tool_names, &vec!["write".to_string()]);
     assert!(error.contains("truncated"), "cause survives: {error}");
     assert!(
         error.contains("not executed"),

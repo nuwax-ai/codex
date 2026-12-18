@@ -1,5 +1,6 @@
 use super::responses_error::parse_failed_response;
 use super::responses_policy::ResponseStreamPolicy;
+use crate::common::OutputCapRecovery;
 use crate::common::ResponseEvent;
 use crate::common::ResponseStream;
 use crate::common::SafetyBuffering;
@@ -441,13 +442,13 @@ impl ResponsesEventError {
     }
 }
 
-/// Fork (nuwax-codex, 2026-12-17): the same recoverable output-cap shape the
-/// rig bridge signals — a `response.incomplete(max_output_tokens)` whose last
-/// output item is a tool call cut mid-arguments, or a message with text. The
-/// native wire already streamed the item's `Added` and deltas; what was
-/// missing is a confirmable item, so the recovery synthesizes exactly what the
-/// rig bridge does: the synthetic `invalid` call, or the continuation marker
-/// followed by the text Done. `None` keeps the plain `CapExhausted` error.
+/// Fork (nuwax-codex, 2026-12-17/18): the same recoverable output-cap shape
+/// the rig bridge signals — a `response.incomplete(max_output_tokens)` whose
+/// last output item is a tool call cut mid-arguments, or a message with text.
+/// The recovery is a typed decoder event (not a model-shaped item): core
+/// decides whether to recover or fail, compaction always fails, and no marker
+/// text a model or tool could forge participates in the decision. `None`
+/// keeps the plain `CapExhausted` error.
 fn recover_max_output_tokens(event: &ResponsesStreamEvent) -> Option<Vec<ResponseEvent>> {
     if event.kind != "response.incomplete" {
         return None;
@@ -466,7 +467,15 @@ fn recover_max_output_tokens(event: &ResponsesStreamEvent) -> Option<Vec<Respons
     if already_done {
         return None;
     }
-    let response_id = last.get("id").and_then(Value::as_str).map(str::to_owned);
+    let last_item_id = last.get("id").and_then(Value::as_str).map(str::to_owned);
+    let response_id = response
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let reported_usage = response
+        .get("usage")
+        .filter(|usage| !usage.is_null())
+        .and_then(parse_reported_response_usage);
     let completed = {
         let metadata = response
             .get("usage")
@@ -483,10 +492,6 @@ fn recover_max_output_tokens(event: &ResponsesStreamEvent) -> Option<Vec<Respons
             end_turn: Some(false),
         }
     };
-    let reported_usage = response
-        .get("usage")
-        .filter(|usage| !usage.is_null())
-        .and_then(parse_reported_response_usage);
     match item_type {
         "function_call" | "custom_tool_call" => {
             let tool = last.get("name").and_then(Value::as_str)?.to_owned();
@@ -505,23 +510,13 @@ fn recover_max_output_tokens(event: &ResponsesStreamEvent) -> Option<Vec<Respons
                  executed: {tool} (arguments truncated after {raw_bytes} bytes). Retry with smaller \
                  tool calls; split long writes into chunks."
             );
-            let arguments = serde_json::json!({
-                codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER: true,
-                "tools": [tool],
-                "error": error,
-            })
-            .to_string();
             Some(vec![
-                ResponseEvent::OutputItemDone(ResponseItem::FunctionCall {
-                    id: None,
-                    status: None,
-                    name: codex_protocol::models::TRUNCATED_TOOL_CALL_NAME.to_string(),
-                    namespace: None,
-                    arguments,
-                    encrypted_content: None,
-                    encrypted_function_args: None,
+                ResponseEvent::OutputCapRecovery(OutputCapRecovery::TruncatedToolCalls {
                     call_id,
-                    internal_chat_message_metadata_passthrough: None,
+                    tool_names: vec![tool],
+                    error,
+                    response_id,
+                    reported_usage,
                 }),
                 completed,
             ])
@@ -540,37 +535,8 @@ fn recover_max_output_tokens(event: &ResponsesStreamEvent) -> Option<Vec<Respons
             if text.is_empty() {
                 return None;
             }
-            let payload =
-                serde_json::to_string(&codex_protocol::models::OutputContinuationPayload {
-                    response_id: response
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    reported_usage,
-                })
-                .ok()?;
-            let marker = ResponseItem::Message {
-                id: None,
-                role: "developer".into(),
-                content: vec![
-                    codex_protocol::models::ContentItem::OutputText {
-                        text: codex_protocol::models::OUTPUT_CONTINUATION_MARKER.to_string(),
-                        annotations: None,
-                        logprobs: None,
-                    },
-                    codex_protocol::models::ContentItem::OutputText {
-                        text: payload,
-                        annotations: None,
-                        logprobs: None,
-                    },
-                ],
-                phase: None,
-                internal_chat_message_metadata_passthrough: None,
-                encrypted_content: None,
-                status: None,
-            };
             let message = ResponseItem::Message {
-                id: response_id.map(codex_protocol::ResponseItemId::from_server),
+                id: last_item_id.map(codex_protocol::ResponseItemId::from_server),
                 role: "assistant".into(),
                 content: vec![codex_protocol::models::ContentItem::OutputText {
                     text,
@@ -583,7 +549,10 @@ fn recover_max_output_tokens(event: &ResponsesStreamEvent) -> Option<Vec<Respons
                 status: None,
             };
             Some(vec![
-                ResponseEvent::OutputItemDone(marker),
+                ResponseEvent::OutputCapRecovery(OutputCapRecovery::TextContinuation {
+                    response_id,
+                    reported_usage,
+                }),
                 ResponseEvent::OutputItemDone(message),
                 completed,
             ])
@@ -620,7 +589,19 @@ pub fn process_responses_event(
         }
         "response.output_item.done" => {
             if let Some(item_val) = event.item {
+                // Fork (nuwax-codex, 2026-12-18): an item explicitly marked
+                // incomplete is not a confirmed item. Do not hand a cut
+                // tool call to core before the terminal frame: the
+                // `response.incomplete` handler is the only place that
+                // turns it into a typed output-cap recovery. A later
+                // `response.completed` without `response.incomplete` just
+                // leaves the unconfirmed item undelivered.
+                let incomplete =
+                    item_val.get("status").and_then(Value::as_str) == Some("incomplete");
                 if let Ok(item) = serde_json::from_value::<ResponseItem>(item_val) {
+                    if incomplete {
+                        return Ok(Some(ResponseEvent::OutputItemIncomplete(item)));
+                    }
                     return Ok(Some(ResponseEvent::OutputItemDone(item)));
                 }
                 debug!("failed to parse ResponseItem from output_item.done");

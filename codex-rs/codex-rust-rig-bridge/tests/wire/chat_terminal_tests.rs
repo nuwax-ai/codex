@@ -1,6 +1,7 @@
 use super::error_tests::provider;
 use super::support;
 use codex_api::ApiError;
+use codex_api::OutputCapRecovery;
 use codex_api::ResponseEvent;
 use codex_api::SharedAuthProvider;
 use codex_protocol::models::ContentItem;
@@ -136,23 +137,28 @@ fn assert_text_continuation(events: &[Result<ResponseEvent, ApiError>], expected
         })
         .collect();
     assert_eq!(completed, [Some(false)], "{events:?}");
-    let marker = events.iter().any(|event| {
-        matches!(event,
-            Ok(ResponseEvent::OutputItemDone(ResponseItem::Message { role, content, .. }))
-                if role == "developer"
-                    && matches!(content.first(), Some(ContentItem::OutputText { text, .. })
-                        if text == codex_protocol::models::OUTPUT_CONTINUATION_MARKER)
-        )
-    });
-    assert!(
-        marker,
-        "the continuation marker precedes the finalized text: {events:?}"
+    let recovery_signals = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Ok(ResponseEvent::OutputCapRecovery(
+                    OutputCapRecovery::TextContinuation { .. }
+                ))
+            )
+        })
+        .count();
+    assert_eq!(
+        recovery_signals, 1,
+        "one typed continuation signal precedes the finalized text: {events:?}"
     );
     assert_streamed_text(events, expected_text);
     assert!(
-        !events.iter().any(|event| matches!(event,
-            Ok(ResponseEvent::OutputItemDone(ResponseItem::FunctionCall { name, .. } | ResponseItem::CustomToolCall { name, .. }))
-                if name != codex_protocol::models::TRUNCATED_TOOL_CALL_NAME
+        !events.iter().any(|event| matches!(
+            event,
+            Ok(ResponseEvent::OutputItemDone(
+                ResponseItem::FunctionCall { name, .. } | ResponseItem::CustomToolCall { name, .. }
+            ))
         )),
         "no real tool call is published from a cut sampling: {events:?}"
     );
@@ -399,22 +405,50 @@ async fn a_budget_cut_tool_call_becomes_a_recoverable_invalid_call() {
         })
         .collect();
     assert_eq!(completed, [Some(false)], "{events:?}");
-    let done_calls: Vec<_> = events
+    let recoveries: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            Ok(ResponseEvent::OutputItemDone(ResponseItem::FunctionCall {
-                name, call_id, ..
-            })) => Some((name.clone(), call_id.clone())),
+            Ok(ResponseEvent::OutputCapRecovery(OutputCapRecovery::TruncatedToolCalls {
+                call_id,
+                tool_names,
+                error,
+                ..
+            })) => Some((call_id, tool_names, error)),
             _ => None,
         })
         .collect();
     assert_eq!(
-        done_calls,
-        [(
-            codex_protocol::models::TRUNCATED_TOOL_CALL_NAME.to_string(),
-            "call_cut".to_string()
-        )],
-        "only the synthetic invalid call is published: {events:?}"
+        recoveries.len(),
+        1,
+        "one typed truncated-call signal: {events:?}"
+    );
+    let (call_id, tool_names, error) = recoveries[0];
+    assert_eq!(call_id, "call_cut");
+    assert_eq!(tool_names, &vec!["lookup".to_string()]);
+    assert!(error.contains("truncated"), "the cause survives: {error}");
+    assert!(error.contains("not executed"), "execution claim: {error}");
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            Ok(ResponseEvent::OutputItemDone(
+                ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. }
+            ))
+        )),
+        "the cut tool call is never published as a confirmable Done: {events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                Ok(ResponseEvent::Completed {
+                    end_turn: Some(false),
+                    ..
+                })
+            ))
+            .count(),
+        1,
+        "the completion asks for another model step: {events:?}"
     );
     assert_streamed_text(&events, "partial cap answer");
 }

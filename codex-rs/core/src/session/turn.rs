@@ -53,6 +53,7 @@ use crate::stream_events_utils::InFlightFuture;
 use crate::stream_events_utils::TurnItemContributorPolicy;
 use crate::stream_events_utils::finalize_non_tool_response_item;
 use crate::stream_events_utils::handle_non_tool_response_item;
+use crate::stream_events_utils::handle_output_cap_recovery;
 use crate::stream_events_utils::handle_output_item_done;
 use crate::stream_events_utils::last_assistant_message_from_item;
 use crate::stream_events_utils::mark_thread_memory_mode_polluted_if_external_context;
@@ -2281,6 +2282,10 @@ async fn run_sampling_request(
     let mut initial_input = Some(input);
     let mut notify_messages = Vec::new();
     let mut executed_tool_calls_by_output = HashMap::new();
+    // A logical continuation sampling may retry its transport several times.
+    // Consume the pending marker once here, but keep the transient
+    // instruction on every rebuilt prompt for these retries.
+    let mut continuation_instruction = false;
     loop {
         // Running code-mode cells can request review while this response is in flight.
         // Keep the latest received ID until response.created replaces it.
@@ -2310,10 +2315,14 @@ async fn run_sampling_request(
         // this one request only, never recorded — so it cannot leak into later
         // turns or the transcript. The cut text itself was already finalized
         // into history, so the model continues from it.
-        if output_recovery
-            .continuation_pending
-            .swap(false, Ordering::Relaxed)
+        if !continuation_instruction
+            && output_recovery
+                .continuation_pending
+                .swap(false, Ordering::Relaxed)
         {
+            continuation_instruction = true;
+        }
+        if continuation_instruction {
             prompt_input.push(ResponseItem::Message {
                 id: None,
                 role: "developer".to_string(),
@@ -3638,6 +3647,63 @@ async fn try_run_sampling_request_inner(
                         .extension_data
                         .insert(codex_api::ResponseId(response_id));
                 }
+            }
+            ResponseEvent::OutputCapRecovery(recovery) => {
+                let tool_runtime = tool_runtime.clone();
+                let mut ctx = HandleOutputCtx {
+                    sess: sess.clone(),
+                    step_context: Arc::clone(&step_context),
+                    turn_store: Arc::clone(&turn_store),
+                    tool_runtime,
+                    defer_tool_dispatch: defer_tool_dispatch || *draining_for_mailbox,
+                    cancellation_token: cancellation_token.child_token(),
+                    model_output_provenance: model_output_provenance.clone(),
+                    output_recovery: Arc::clone(&output_recovery),
+                };
+                let output_result = match handle_output_cap_recovery(&mut ctx, recovery).await {
+                    Ok(output_result) => output_result,
+                    Err(err) => {
+                        if let CodexErrorDetails::CapExhausted {
+                            response_id,
+                            reported_usage,
+                            ..
+                        } = err.details()
+                        {
+                            sess.account_cap_exhausted_sampling(
+                                &turn_context,
+                                &step_context.settings,
+                                response_key,
+                                response_id.as_deref(),
+                                reported_usage.as_ref(),
+                            )
+                            .await;
+                            if let Some(event) = cap_capture.and_then(|capture| {
+                                capture.finish(
+                                    &turn_context.sub_id,
+                                    response_key,
+                                    reported_usage.as_ref(),
+                                )
+                            }) {
+                                sess.send_event(&turn_context, EventMsg::CapPartial(event))
+                                    .await;
+                            }
+                        }
+                        break Err(err);
+                    }
+                };
+                if let Some(tool_future) = output_result.tool_future {
+                    in_flight.push_back(tool_future);
+                }
+                if let Some(agent_message) = output_result.last_agent_message {
+                    last_agent_message = Some(agent_message);
+                }
+                needs_follow_up |= output_result.needs_follow_up;
+            }
+            ResponseEvent::OutputItemIncomplete(_) => {
+                // Fork (nuwax-codex, 2026-12-18): an output_item.done whose
+                // item is still marked incomplete is not a confirmed output
+                // item. Ignore it here; the terminal response.incomplete
+                // frame decides whether this sampling recovers or fails.
             }
             ResponseEvent::OutputItemDone(mut item) => {
                 // Serving emits one final value immediately before this item's completion.

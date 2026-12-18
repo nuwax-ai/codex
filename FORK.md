@@ -2233,14 +2233,15 @@ ACP `toolCallId` 是桥的分段 id。方案与决策见 `my-docs/tool-call-star
 
 当 rig 线（Chat / Anthropic）以 `FinishReason::Length` 结束、且桥缓冲中有被输出上限
 截断的未确认工具调用时（provider 没给 native item，参数落在 `invalid_arguments`），
-不再直接把整个响应作为 `CapExhausted` 终止 turn。桥不发布任何原半截调用，只产出一条
-合成的 `invalid` 工具调用（参数含 `_nuwax_truncated_tool_call: true`、被截断的
-工具名/字节数与错误说明）加一条 `Completed(end_turn=false)`；core 在
-`handle_output_item_done` 中拦截该合成调用，不经过工具路由、不执行原始工具，只把
-**有界的模型可见工具错误**（原始参数不回放）和匹配的 `FunctionCallOutput` 记录到
-历史，设置 `needs_follow_up`，让模型在同一 turn 拆成多个较小工具调用重试。
-自动恢复最多 **2 次**（`HandleOutputCtx.truncated_tool_recoveries`，按 turn 计数），
-再截断则回到 `CapExhausted` 终止错误。
+不再直接把整个响应作为 `CapExhausted` 终止 turn。桥不发布任何原半截调用，只发出内部
+类型化的 `ResponseEvent::OutputCapRecovery(OutputCapRecovery::TruncatedToolCalls{...})`
+加 `Completed(end_turn=false)`；core 的 `handle_output_cap_recovery` 据此构造一条
+合成的 `invalid` 工具调用（参数含 `_nuwax_truncated_tool_call: true`、被截断的工具名/
+字节数与错误说明）和匹配的 `FunctionCallOutput` **直接写入模型历史**，不经过工具路由、
+不执行原始工具（原始参数不回放），并设置 `needs_follow_up`，让模型在同一 turn 拆成
+多个较小工具调用重试。自动恢复最多 **2 次**（`OutputRecovery.recoveries`，按 turn 计数），
+再截断则回到 `CapExhausted` 终止错误，并从 typed 事件带回最后一次采样的 `response_id`
+和 `reported_usage` 记账。
 
 边界（当前实现即未完成面）：
 
@@ -2248,13 +2249,17 @@ ACP `toolCallId` 是桥的分段 id。方案与决策见 `my-docs/tool-call-star
   原 `CapExhausted` 终止错误（不执行未确认调用）。纯文本的自动续写见下一节，默认关闭。
 - 原生 Responses 线已同样接入（2026-12-17 第三轮）：`response.incomplete(max_output_tokens)`
   的 `response.output` **最后一项**若是参数被截断的 `function_call`/`custom_tool_call`
-  （status 非 completed），解码器发同一条合成 `invalid` 调用 + `Completed{end_turn:false}`；
-  若是带正文的 `message`，发续写标记 + 正文 Done + `Completed{end_turn:false}`（标记先于
-  Done，core 关闭续写时与旧行为一致）；`output` 为空、只有 reasoning、或最后一项已完成
-  （截在两项之间）时仍是 `CapExhausted`。实现为 `process_responses_event_all`
-  （一帧可产多事件；SSE 与 WebSocket 两个泵都改用它），原单事件
-  `process_responses_event` 保留给其余路径与测试。原生线之前已流出该条目的 `Added` 与
-  参数 delta，但不执行、不入历史（Done 只认合成项）。
+  （status 非 completed），解码器发 typed `TruncatedToolCalls` 事件 + `Completed{end_turn:false}`；
+  若是带正文的 `message`，发 typed `TextContinuation` 事件 + 正文 Done +
+  `Completed{end_turn:false}`（typed 事件先于 Done，core 关闭续写时与旧行为一致）；
+  `output` 为空、只有 reasoning、或最后一项已完成（截在两项之间）时仍是 `CapExhausted`。
+  实现为 `process_responses_event_all`（一帧可产多事件；SSE 与 WebSocket 两个泵都改用它），
+  原单事件 `process_responses_event` 保留给其余路径与测试。原生线之前已流出该条目的
+  `Added` 与参数 delta，但不执行、不入历史。**2026-12-18**：`response.output_item.done`
+  若 item 仍 `status:"incomplete"`，解码为 `OutputItemIncomplete`，core 不把它当已确认条目
+  （不记录、不调度工具）；早卡在采样结束时按 `Unconfirmed` 收尾。压缩用的
+  `drain_to_completed` / 远端压缩收集器对 typed recovery 一律返回 `CapExhausted` 且不写
+  checkpoint（压缩没有续写语义）。
 - 同一 turn 的跨多次 sampling 计数保存在 turn 内；恢复错误不向用户界面显示原始英文。
 - 合成 invalid 调用不产生用户可见工具卡片/不执行；服务端适配器不需要为该恢复路径
   新增协议变更（成功恢复后仍是普通工具调用事件）。
@@ -2300,19 +2305,41 @@ WARN——但它仍持久化到 rollout，实时 `item/completed` 通知也照�
 > 不续写也不报错；它少撞上限是因为默认输出上限 32,000 而非 8096）。需要时由平台按部署/智能体下发。
 
 桥在 `FinishReason::Length` **且有已流式正文、无任何缓冲工具调用**时不再抛
-`CapExhausted`：先发一条合成 `developer` 消息（文本 `_nuwax_output_continuation`，第二个
-文本块是 JSON 的 `OutputContinuationPayload{response_id, reported_usage}`），再正常收尾
-正文 Done，最后 `Completed{end_turn:false}`。core 在 `handle_output_item_done` 拦截该标记：
+`CapExhausted`：先发内部类型化的 `OutputCapRecovery::TextContinuation{response_id,
+reported_usage}`，再正常收尾正文 Done，最后 `Completed{end_turn:false}`。core 的
+`handle_output_cap_recovery` 处理该事件（不是 ResponseItem，模型/工具文本无法伪造该形状）：
 不记录、不显示；开启 `features.output_continuation` 且预算未耗尽时置
 `continuation_pending` 并 `needs_follow_up`，下一次 `run_sampling_request` 构造 prompt 时
 把 `OUTPUT_CONTINUATION_INSTRUCTION` 作为**临时** developer 项追加到该次请求（不进历史，
-Chat 线按既有规则并入领先 system）；关闭或预算耗尽时在标记处返回 `CapExhausted`
+Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `CapExhausted`
 （带桥给的 response_id/usage），并由 `Session::account_cap_exhausted_sampling` 做与流错误
-完全相同的用量记账 + CapPartial 诊断——所以**标记先于正文 Done**：不续写时正文不会被
-收尾成 AgentMessage、不入历史，与旧行为逐字节一致。续写与工具截断恢复共享
-`OutputRecovery.recoveries`（每 turn 2 次）。已知限制：续写的文本是新的一段助手消息
-卡片（不新增用户气泡），不是同一卡片继续增长；`response_id` 为空时用量记录沿用
-`response_key`。配置见 NUWAX-HARNESS.md §4。
+完全相同的用量记账 + CapPartial 诊断——所以 **typed 事件先于正文 Done**：不续写时正文不会
+被收尾成 AgentMessage、不入历史，与旧行为逐字节一致。续写与工具截断恢复共享
+`OutputRecovery.recoveries`（每 turn 2 次）。传输重试期间同一逻辑续写采样的每次尝试都会
+重新带上该临时指令（只在进入该逻辑采样时消费一次 `continuation_pending`）。已知限制：
+续写的文本是新的一段助手消息卡片（不新增用户气泡），不是同一卡片继续增长；
+`response_id` 为空时用量记录沿用 `response_key`。配置见 NUWAX-HARNESS.md §4。
+
+### 7.x 2026-12-18 Codex 复核后的修正
+
+- **恢复信号不再伪装成模型条目**：新增 `ResponseEvent::OutputCapRecovery(OutputCapRecovery)`
+  与 `OutputItemIncomplete(ResponseItem)`；解码器不再合成带 marker 的 developer message
+  或 `invalid` FunctionCall。core 只在 typed 事件上构造合成工具调用；模型或工具输出即使
+  复制 `_nuwax_truncated_tool_call` / `_nuwax_output_continuation` 也走普通条目路径，不消耗
+  恢复预算、不置续写状态。
+- **压缩不消费截断输出**：`drain_to_completed`（本地/迁移压缩）与远端压缩 v2 收集器遇到
+  typed recovery 返回 `CapExhausted`（按携带的 response_id/usage 记账），不把半截摘要写入
+  历史或 checkpoint。
+- **早卡终态**：typed 截断恢复不再调用 `confirm`，native 的未完成 `output_item.done` 也不
+  确认早卡，故预算耗尽/恢复后早卡以 `unconfirmed`（failed，未执行）收尾而不是
+  `not_executed`（completed）。
+- **适配器后台别名**：失败轮保留后台 `openToolCalls` 时 `ToolCallStarts.release` 也保留
+  对应 `callId→startId` 别名；真实 `item/completed` 落回早卡后 `releaseCall` 释放别名，
+  session dispose 时 `clear`。
+- **客户端 v3.5.0 回补**：`release/v3.5.0` 上 `de6a903d` 的合并覆盖了 `a73b48d6` 的
+  `output_limit` 判定，2026-12-18 在最终发布树 `9dece29e` 重新补回 `shouldFailTurn` 与
+  `outputLimitFailureMessage`（`SYS_USER_LANG` 中/英文案），并由 `acpSessionFailure.test`
+  覆盖真实 legacy prompt result 形状。
 
 ## 8. 版本与发布
 

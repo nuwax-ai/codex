@@ -527,7 +527,9 @@ fn response_event_records_turn_ttft(event: &ResponseEvent) -> bool {
         | ResponseEvent::ReasoningSummaryPartAdded { .. }
         | ResponseEvent::RateLimits(_)
         | ResponseEvent::ModelsEtag(_)
-        | ResponseEvent::ReasoningControl(_) => false,
+        | ResponseEvent::ReasoningControl(_)
+        | ResponseEvent::OutputCapRecovery(_)
+        | ResponseEvent::OutputItemIncomplete(_) => false,
         ResponseEvent::ToolCallStarted { .. } => false,
     }
 }

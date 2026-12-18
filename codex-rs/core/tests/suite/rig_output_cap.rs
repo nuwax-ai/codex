@@ -525,6 +525,78 @@ async fn chat_capped_text_continues_in_the_same_turn_when_enabled() -> Result<()
     Ok(())
 }
 
+/// Fork (nuwax-codex, 2026-12-18): a retryable stream error on the first
+/// transport attempt of the logical continuation sampling must rebuild the
+/// prompt with the same transient continuation instruction. Consuming it once
+/// before the retry loop would silently drop the instruction on the retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continuation_instruction_survives_a_transport_retry() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let cut = responses::sse(vec![
+        responses::ev_response_created("resp_retry_cut"),
+        responses::ev_message_item_added("msg_retry_cut", ""),
+        responses::ev_output_text_delta("The first half,"),
+        json!({
+            "type": "response.incomplete",
+            "response": {
+                "id": "resp_retry_cut",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {"input_tokens": 2, "output_tokens": 32, "total_tokens": 34},
+                "output": [{
+                    "type": "message", "id": "msg_retry_cut", "role": "assistant",
+                    "status": "incomplete",
+                    "content": [{"type": "output_text", "text": "The first half,"}]
+                }]
+            }
+        }),
+    ]);
+    let transient = responses::sse_failed(
+        "resp_retry_transient",
+        "server_error",
+        "temporary stream failure",
+    );
+    let rest = responses::sse(vec![
+        responses::ev_response_created("resp_retry_rest"),
+        responses::ev_message_item_added("msg_retry_rest", ""),
+        responses::ev_output_text_delta(" and here is the rest."),
+        responses::ev_completed_with_tokens("resp_retry_rest", 21),
+    ]);
+    let mock = responses::mount_sse_sequence(&server, vec![cut, transient, rest]).await;
+    let (test, _env) =
+        cap_test_instance_with_features(&server.uri(), WireApi::Responses, |features| {
+            features
+                .enable(codex_features::Feature::OutputContinuation)
+                .expect("enable output continuation");
+        })
+        .await?;
+    let outcome = run_turn_until_complete(&test, "continue after a transient retry").await?;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3, "cut, failed transport attempt, success");
+    assert_eq!(outcome.turn_error, None, "the retried turn succeeds");
+    assert_eq!(
+        outcome.agent_deltas, "The first half, and here is the rest.",
+        "only one continuation is appended and its text lands once"
+    );
+    assert!(
+        !requests[0].body_contains_text("cut off by the output token limit"),
+        "the original sampling has no continuation instruction"
+    );
+    for (index, request) in requests.iter().enumerate().skip(1) {
+        assert!(
+            request.body_contains_text("cut off by the output token limit"),
+            "continuation attempt {index} carries the instruction: {}",
+            request.body_json()
+        );
+        assert!(
+            request.body_contains_text("The first half,"),
+            "continuation attempt {index} still replays the cut text"
+        );
+    }
+    Ok(())
+}
+
 /// Fork (NW-566): the bridge signals a tool call the moment its name arrives,
 /// core links it to the confirmed item and resolves it once the sampling ends
 /// without an item taking it over (`update_plan` shows no card of its own).
@@ -1427,6 +1499,91 @@ async fn responses_cut_tool_call_recovers_with_model_visible_error() -> Result<(
     assert!(
         !follow_up.contains("\"command\":[\"ech"),
         "the half arguments are never replayed: {follow_up}"
+    );
+    Ok(())
+}
+
+/// Fork (nuwax-codex, 2026-12-18): an endpoint may send
+/// `response.output_item.done` with the item still marked `incomplete`
+/// before the terminal `response.incomplete`. That Done is not a
+/// confirmation: the item must never reach the tool router, and the early
+/// card resolves `unconfirmed` once the terminal becomes typed recovery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_incomplete_item_done_never_executes_before_terminal() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let first = responses::sse(vec![
+        responses::ev_response_created("resp_incomplete_done"),
+        json!({
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {"type": "function_call", "call_id": "call_partial_done", "name": "shell", "arguments": ""}
+        }),
+        json!({
+            "type": "response.function_call_arguments.delta",
+            "item_id": "call_partial_done",
+            "delta": "{\"command\":[\"ech"
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {"type": "function_call", "id": "fc_partial_done", "call_id": "call_partial_done",
+                     "name": "shell", "status": "incomplete", "arguments": "{\"command\":[\"ech"}
+        }),
+        json!({
+            "type": "response.incomplete",
+            "response": {
+                "id": "resp_incomplete_done",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {"input_tokens": 4, "output_tokens": 64, "total_tokens": 68},
+                "output": [
+                    {"type": "function_call", "id": "fc_partial_done", "call_id": "call_partial_done",
+                     "name": "shell", "status": "incomplete", "arguments": "{\"command\":[\"ech"}
+                ]
+            }
+        }),
+    ]);
+    let second = responses::sse(vec![
+        responses::ev_response_created("resp_after_incomplete_done"),
+        responses::ev_message_item_added("msg_after_done", ""),
+        responses::ev_output_text_delta("split into smaller pieces"),
+        responses::ev_completed_with_tokens("resp_after_incomplete_done", 21),
+    ]);
+    let log = mount_capturing_sequence(&server, "/v1/responses", vec![first, second]).await?;
+    let (test, _env) = cap_test_instance(&server.uri(), WireApi::Responses).await?;
+    let outcome = run_turn_until_complete(&test, "recover an incomplete done item").await?;
+
+    use codex_protocol::protocol::ToolCallStartResolution::*;
+    let resolutions: Vec<_> = outcome
+        .tool_call_starts
+        .iter()
+        .map(|(start_id, call_id, resolution)| (start_id.clone(), call_id.clone(), *resolution))
+        .collect();
+    assert!(
+        resolutions
+            .iter()
+            .any(|(_, _, resolution)| *resolution == Unconfirmed),
+        "the early card ends unconfirmed, not completed: {resolutions:?}"
+    );
+    assert!(
+        resolutions
+            .iter()
+            .all(|(_, _, resolution)| *resolution != NotExecuted),
+        "the incomplete Done must not confirm the call: {resolutions:?}"
+    );
+    assert_eq!(outcome.exec_begun, 0, "the cut tool must never execute");
+    assert_eq!(outcome.completed_tool_items, Vec::<String>::new());
+    assert_eq!(log.posts(), 2, "the recovered sampling continues once");
+    assert_eq!(outcome.turn_error, None, "the recovered turn succeeds");
+    let requests = log.requests();
+    let follow_up = String::from_utf8_lossy(&requests[1].body);
+    assert!(
+        follow_up.contains("Output token limit reached") && follow_up.contains("were not executed"),
+        "the model receives the bounded truncation error: {follow_up}"
+    );
+    assert!(
+        !follow_up.contains("\"command\":[\"ech"),
+        "the cut arguments never enter history or the next request: {follow_up}"
     );
     Ok(())
 }

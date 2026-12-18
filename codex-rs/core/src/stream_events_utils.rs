@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 
+use codex_api::OutputCapRecovery;
 use codex_extension_api::ExtensionData;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::ResponseItemId;
@@ -25,11 +26,9 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result;
 use codex_protocol::memory_citation::MemoryCitation;
-use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::MessagePhase;
-use codex_protocol::models::OUTPUT_CONTINUATION_MARKER;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::TRUNCATED_TOOL_CALL_MARKER;
@@ -365,88 +364,6 @@ pub(crate) async fn handle_output_item_done(
         ctx.step_context.turn.tool_call_starts.confirm(&call_id);
     }
 
-    if let Some(payload) = text_continuation_marker(&item) {
-        // Opt-in (`features.output_continuation`): every continuation is
-        // another paid sample, so the default stays the structured failure
-        // until the product side accepts the cost. Either way the response id
-        // and usage the bridge reported for the cut sampling stay exact.
-        let feature_enabled = ctx
-            .step_context
-            .turn
-            .config
-            .features
-            .enabled(codex_features::Feature::OutputContinuation);
-        let budget_left =
-            ctx.output_recovery.recoveries.load(Ordering::Relaxed) < MAX_OUTPUT_RECOVERIES;
-        if !feature_enabled || !budget_left {
-            return Err(CodexErr::new(CodexErrorDetails::CapExhausted {
-                message: "Output token limit reached; increase max_tokens before retrying"
-                    .to_string(),
-                response_id: payload.response_id,
-                reported_usage: payload.reported_usage,
-            }));
-        }
-        ctx.output_recovery
-            .recoveries
-            .fetch_add(1, Ordering::Relaxed);
-        ctx.output_recovery
-            .continuation_pending
-            .store(true, Ordering::Relaxed);
-        // Neither recorded nor shown: the streamed text was already finalized
-        // above this marker, and the next request carries the instruction.
-        output.needs_follow_up = true;
-        return Ok(output);
-    }
-
-    if let Some(message) = truncated_tool_call_error(&item) {
-        if ctx.output_recovery.recoveries.load(Ordering::Relaxed) >= MAX_OUTPUT_RECOVERIES {
-            return Err(CodexErr::new(CodexErrorDetails::CapExhausted {
-                message: "Output token limit reached; increase max_tokens before retrying"
-                    .to_string(),
-                response_id: None,
-                reported_usage: None,
-            }));
-        }
-        ctx.output_recovery
-            .recoveries
-            .fetch_add(1, Ordering::Relaxed);
-        let call_id = match &item {
-            ResponseItem::FunctionCall { call_id, .. } => call_id.clone(),
-            _ => unreachable!("truncated_tool_call_error only matches FunctionCall"),
-        };
-        ctx.sess
-            .services
-            .executed_tool_calls
-            .observe_non_dispatched_call(&item);
-        record_completed_response_item(
-            ctx.sess.as_ref(),
-            ctx.step_context.as_ref(),
-            &item,
-            ctx.model_output_provenance.as_ref(),
-        )
-        .await;
-        let tool_error = ResponseItem::FunctionCallOutput {
-            id: None,
-            call_id: Some(call_id),
-            name: None,
-            namespace: None,
-            output: FunctionCallOutputPayload {
-                body: FunctionCallOutputBody::Text(message),
-                ..Default::default()
-            },
-            internal_chat_message_metadata_passthrough: None,
-        };
-        ctx.sess
-            .record_conversation_items(
-                &ctx.step_context.turn,
-                &ctx.step_context.settings.model_info,
-                &[tool_error],
-            )
-            .await;
-        output.needs_follow_up = true;
-        return Ok(output);
-    }
-
     match ctx.step_context.tool_router.build_tool_call(item.clone()) {
         // The model emitted a tool call; log it, persist the item immediately, and queue the tool execution.
         Ok(Some(call)) => {
@@ -585,61 +502,116 @@ pub(crate) async fn handle_output_item_done(
     Ok(output)
 }
 
-/// The bridge-synthesized developer item for a text cut by the output cap,
-/// with the response id / usage report the bridge attached. Recognized by
-/// its exact leading text, so a model or provider cannot forge it through
-/// ordinary assistant text.
-fn text_continuation_marker(
-    item: &ResponseItem,
-) -> Option<codex_protocol::models::OutputContinuationPayload> {
-    let ResponseItem::Message { role, content, .. } = item else {
-        return None;
+/// Fork (nuwax-codex, 2026-12-18): decoder-originated output-cap recovery.
+/// Keeping the signal typed means neither a model `invalid` call nor text in
+/// a model/tool message can enter this path. The synthetic `invalid` call
+/// below is constructed here, from the trusted event alone, and exists only
+/// to feed a bounded error back to the model; it never reaches the router.
+pub(crate) async fn handle_output_cap_recovery(
+    ctx: &mut HandleOutputCtx,
+    recovery: OutputCapRecovery,
+) -> Result<OutputItemResult> {
+    let mut output = OutputItemResult::default();
+    let (response_id, reported_usage, kind) = match recovery {
+        OutputCapRecovery::TextContinuation {
+            response_id,
+            reported_usage,
+        } => (response_id, reported_usage, None),
+        OutputCapRecovery::TruncatedToolCalls {
+            call_id,
+            tool_names,
+            error,
+            response_id,
+            reported_usage,
+        } => (
+            response_id,
+            reported_usage,
+            Some((call_id, tool_names, error)),
+        ),
     };
-    if role != "developer" {
-        return None;
+    let budget_left =
+        ctx.output_recovery.recoveries.load(Ordering::Relaxed) < MAX_OUTPUT_RECOVERIES;
+    let feature_enabled = kind.is_some()
+        || ctx
+            .step_context
+            .turn
+            .config
+            .features
+            .enabled(codex_features::Feature::OutputContinuation);
+    if !feature_enabled || !budget_left {
+        // Either the cap was spent or plain-text continuation is disabled.
+        // The event carried the response id and usage of the capped sample
+        // so the terminal error has the same accounting as a stream cap.
+        return Err(CodexErr::new(CodexErrorDetails::CapExhausted {
+            message: "Output token limit reached; increase max_tokens before retrying".to_string(),
+            response_id,
+            reported_usage,
+        }));
     }
-    match content.as_slice() {
-        [ContentItem::OutputText { text, .. }] if text == OUTPUT_CONTINUATION_MARKER => {
-            Some(codex_protocol::models::OutputContinuationPayload::default())
+    ctx.output_recovery
+        .recoveries
+        .fetch_add(1, Ordering::Relaxed);
+    match kind {
+        None => {
+            ctx.output_recovery
+                .continuation_pending
+                .store(true, Ordering::Relaxed);
+            // Neither recorded nor shown: the streamed text is finalized by
+            // the normal message Done after this event, and the next request
+            // carries the transient continuation instruction.
+            output.needs_follow_up = true;
         }
-        [
-            ContentItem::OutputText { text, .. },
-            ContentItem::OutputText { text: payload, .. },
-        ] if text == OUTPUT_CONTINUATION_MARKER => serde_json::from_str(payload).ok(),
-        _ => None,
-    }
-}
-
-/// A bridge-synthesized invalid call from a length terminal. It exists only
-/// to carry a model-visible error; it must never reach the tool router or UI.
-fn truncated_tool_call_error(item: &ResponseItem) -> Option<String> {
-    let ResponseItem::FunctionCall {
-        name, arguments, ..
-    } = item
-    else {
-        return None;
-    };
-    if name != TRUNCATED_TOOL_CALL_NAME {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_str(arguments).ok()?;
-    if value
-        .get(TRUNCATED_TOOL_CALL_MARKER)
-        .and_then(serde_json::Value::as_bool)
-        != Some(true)
-    {
-        return None;
-    }
-    Some(
-        value
-            .get("error")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(
-                "Output token limit reached; the tool call was not executed. \
-                 Retry with smaller tool calls.",
+        Some((call_id, tool_names, error)) => {
+            let arguments = serde_json::json!({
+                TRUNCATED_TOOL_CALL_MARKER: true,
+                "tools": tool_names,
+                "error": error,
+            })
+            .to_string();
+            let item = ResponseItem::FunctionCall {
+                encrypted_content: None,
+                status: None,
+                id: None,
+                name: TRUNCATED_TOOL_CALL_NAME.to_string(),
+                namespace: None,
+                arguments,
+                encrypted_function_args: None,
+                call_id: call_id.clone(),
+                internal_chat_message_metadata_passthrough: None,
+            };
+            ctx.sess
+                .services
+                .executed_tool_calls
+                .observe_non_dispatched_call(&item);
+            record_completed_response_item(
+                ctx.sess.as_ref(),
+                ctx.step_context.as_ref(),
+                &item,
+                ctx.model_output_provenance.as_ref(),
             )
-            .to_string(),
-    )
+            .await;
+            let tool_error = ResponseItem::FunctionCallOutput {
+                id: None,
+                call_id: Some(call_id),
+                name: None,
+                namespace: None,
+                output: FunctionCallOutputPayload {
+                    body: FunctionCallOutputBody::Text(error),
+                    ..Default::default()
+                },
+                internal_chat_message_metadata_passthrough: None,
+            };
+            ctx.sess
+                .record_conversation_items(
+                    &ctx.step_context.turn,
+                    &ctx.step_context.settings.model_info,
+                    &[tool_error],
+                )
+                .await;
+            output.needs_follow_up = true;
+        }
+    }
+    Ok(output)
 }
 
 pub(crate) async fn handle_non_tool_response_item(

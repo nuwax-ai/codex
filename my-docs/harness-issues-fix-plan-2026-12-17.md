@@ -303,3 +303,38 @@
 3. **NW-566** 工具早开始态：仍按 12-14 方案推进，未开工。
 4. **Java 平台侧独立 OUTPUT_LIMIT 状态**（可选）：见 §7.2 末段。
 5. **真实 qwen4 实网验证**：本次只跑了 mock 集成/单元；要把新引擎+适配器+客户端一起构建并用同一提示词再跑真机验证（建议先单独构建临时二进制，不动当前发布的 0.18.90 / 1.2.77 / beta.19）。技能目录按用户决定不做。
+
+### 7.5 2026-12-18 Codex 复核修正
+
+> §7.1–§7.4 中关于"合成 developer 标记 / marker 拦截"的记录是历史实现；最终实现见下，
+> 以代码与 FORK.md §7.x 为准。
+
+Codex 复核发现并已修：
+1. **压缩会消费截断摘要**：`drain_to_completed`（主压缩和迁移压缩）与
+   `compact_remote_v2::collect_compaction_output` 对 typed recovery 返回 `CapExhausted`
+   并记账，不写半截 checkpoint；新增 `compaction_output_cap_does_not_replace_history`。
+2. **未完成 `output_item.done` 提前进工具层**：decoder 对 `status:"incomplete"` 发
+   `ResponseEvent::OutputItemIncomplete`，core 不把它当 Done（不 record、不 dispatch）；
+   新增 core 集成 `responses_incomplete_item_done_never_executes_before_terminal`
+   断言零执行、零半截调用入历史、早卡 `Unconfirmed`。
+3. **恢复标记可伪造**：移除基于 marker 文本的识别，改为内部类型化
+   `ResponseEvent::OutputCapRecovery(OutputCapRecovery::{TruncatedToolCalls,TextContinuation})`；
+   synthetic `invalid` 调用只由 core 从可信事件构造，普通模型/工具输出无法触发恢复。
+4. **工具恢复预算耗尽漏记 usage**：typed 事件携带 `response_id/reported_usage`，预算耗尽
+   返回的 `CapExhausted` 保留它们；unit test 断言。
+5. **纯文本续写指令在传输重试中丢失**：`run_sampling_request` 在本地标志中记住本次逻辑
+   采样已消费 `continuation_pending`，重试重建 prompt 时继续携带指令；新增集成
+   `continuation_instruction_survives_a_transport_retry`（3 次请求：截断 → 可重试失败 →
+   成功续写）。
+6. **适配器失败轮丢弃后台早卡别名**：`ToolCallStarts.release(sessionId, keepCallIds)` 保留
+   存活后台调用的别名，`item/completed` 发完更新后 `releaseCall` 清理；session dispose 清理；
+   新增 `tool-call-starts.test.ts` 用真实 `AcpClientDelivery` 包装回归。
+7. **客户端 release/v3.5.0 回退**：`de6a903d` 覆盖 `a73b48d6` 的 `output_limit` 判失败与
+   文案；已在基于 `origin/release/v3.5.0` 的最终树补回（`9dece29e`）。
+
+## 8. 当前发布/分支状态（2026-12-18 复核后）
+
+- 引擎主修复曾发 `0.18.92`；上述 1–5 项为本次复核后新提交，尚未发新版本。
+- 适配器 `dev` 含后台别名修复，尚未发新版本。
+- 客户端 `release/v3.5.0` 本地已 fast-forward/rebase 到 origin 并含依赖升级 + 失败判定修复；
+  未推远端/未发 beta。

@@ -248,6 +248,90 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
     Ok(())
 }
 
+/// Fork (nuwax-codex, 2026-12-18): a compaction sampling that hits the output
+/// cap must return the structured cap error and leave the conversation
+/// untouched. The typed recovery signal must never be collected as an
+/// ordinary summary/message item or written as a checkpoint.
+#[tokio::test]
+async fn compaction_output_cap_does_not_replace_history() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let mut provider =
+        ModelProviderInfo::create_openai_provider(Some(format!("{}/v1", server.uri())));
+    provider.provider_id = Some(codex_model_provider_info::OPENAI_PROVIDER_ID.to_string());
+    let (session, turn, _events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+        Vec::new(),
+        move |config| {
+            config.model = Some("gpt-5.2".to_string());
+            config.model_provider = provider;
+            config.model_provider.supports_websockets = false;
+        },
+    )
+    .await;
+    let original = user_message("Keep this original question");
+    session
+        .record_conversation_items(&turn, turn.model_info(), &[original])
+        .await;
+    let before: Vec<ResponseItem> = session.clone_history().await.raw_items().cloned().collect();
+    let body = responses::sse(vec![
+        responses::ev_message_item_added("msg_partial", ""),
+        responses::ev_output_text_delta("partial summary that must not persist"),
+        json!({
+            "type": "response.incomplete",
+            "response": {
+                "id": "resp_compact_cut",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {"input_tokens": 2, "output_tokens": 10, "total_tokens": 12},
+                "output": [{
+                    "type": "message", "id": "msg_partial", "role": "assistant",
+                    "status": "incomplete",
+                    "content": [{"type": "output_text", "text": "partial summary that must not persist"}]
+                }]
+            }
+        }),
+    ]);
+    let mock = responses::mount_sse_once(&server, body).await;
+    let step = session
+        .capture_step_context(turn, &tokio_util::sync::CancellationToken::new())
+        .await?;
+    let world_state = Arc::new(
+        session
+            .build_world_state_for_step(&step, /*new_window*/ true)
+            .await?,
+    );
+    let result = run_compact_task(
+        Arc::clone(&session),
+        step,
+        world_state,
+        vec![UserInput::Text {
+            text: "Summarize the conversation.".to_string(),
+            text_elements: Vec::new(),
+        }],
+    )
+    .await;
+    let err = result.expect_err("a capped compaction must fail, not save a partial summary");
+    assert!(
+        matches!(err.details(), CodexErrorDetails::CapExhausted { .. }),
+        "the compaction keeps the structured output cap error: {err:?}"
+    );
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "the capped attempt is not retried"
+    );
+    let after: Vec<ResponseItem> = session.clone_history().await.raw_items().cloned().collect();
+    assert_eq!(
+        after, before,
+        "a capped compaction must not replace or append conversation history"
+    );
+    assert!(
+        !serde_json::to_string(&after)?.contains("partial summary that must not persist"),
+        "the cut summary must never enter a checkpoint"
+    );
+    Ok(())
+}
+
 /// Extreme downshift (FORK.md §5.3): a conversation that grew to ~800K tokens
 /// must survive migration onto a 32K llama.cpp-class window. One migration
 /// pass hides at most `migration_compact_max_ranges` spans of `max_span`

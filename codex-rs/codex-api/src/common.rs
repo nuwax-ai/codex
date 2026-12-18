@@ -6,6 +6,7 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
 use codex_protocol::protocol::ModelVerification;
 use codex_protocol::protocol::RateLimitSnapshot;
+use codex_protocol::protocol::ReportedResponseUsage;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TurnModerationMetadataEvent;
 use codex_protocol::protocol::W3cTraceContext;
@@ -77,6 +78,26 @@ pub struct MemorySummarizeOutput {
 #[derive(Clone, Debug)]
 pub struct ResponseId(pub String);
 
+/// Fork (nuwax-codex, 2026-12-18): an output-cap terminal reported by one of
+/// our decoders, kept out of `ResponseItem` so trusted recovery never shares
+/// a shape with text a model or tool can produce. Core consumes it as a
+/// recovery signal; compaction treats it as a capped response and never
+/// records a partial summary.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum OutputCapRecovery {
+    TruncatedToolCalls {
+        call_id: String,
+        tool_names: Vec<String>,
+        error: String,
+        response_id: Option<String>,
+        reported_usage: Option<ReportedResponseUsage>,
+    },
+    TextContinuation {
+        response_id: Option<String>,
+        reported_usage: Option<ReportedResponseUsage>,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ResponseEvent {
     Created {
@@ -85,6 +106,14 @@ pub enum ResponseEvent {
     },
     SafetyBuffering(SafetyBuffering),
     OutputItemDone(ResponseItem),
+    /// Typed decoder-originated output-cap recovery signal (never persisted,
+    /// never shown as an item). Compaction fails on it; ordinary turns apply
+    /// the shared output recovery budget.
+    OutputCapRecovery(OutputCapRecovery),
+    /// An `output_item.done` frame whose item still carried
+    /// `status: "incomplete"`. It is not a confirmed output item: the
+    /// terminal `response.incomplete` frame decides recovery or failure.
+    OutputItemIncomplete(ResponseItem),
     OutputItemAdded(ResponseItem),
     /// Emitted when the server includes `OpenAI-Model` on the stream response.
     /// This can differ from the requested model when backend safety routing applies.

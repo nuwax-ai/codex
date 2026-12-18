@@ -411,6 +411,32 @@ async fn collect_compaction_output(
             },
         };
         let Some(event) = event else { break };
+        // Fork (nuwax-codex, 2026-12-18): a capped decoder terminal is never
+        // a complete remote-compaction result. Route it through the same
+        // cap-error accounting as a stream `CapExhausted` and never record a
+        // partial compaction item as output.
+        let event = match event {
+            Ok(ResponseEvent::OutputCapRecovery(recovery)) => {
+                let (response_id, reported_usage) = match &recovery {
+                    codex_api::OutputCapRecovery::TruncatedToolCalls {
+                        response_id,
+                        reported_usage,
+                        ..
+                    }
+                    | codex_api::OutputCapRecovery::TextContinuation {
+                        response_id,
+                        reported_usage,
+                    } => (response_id, reported_usage),
+                };
+                Err(CodexErr::new(CodexErrorDetails::CapExhausted {
+                    message: "Output token limit reached; increase max_tokens before retrying"
+                        .to_string(),
+                    response_id: response_id.clone(),
+                    reported_usage: reported_usage.clone(),
+                }))
+            }
+            other => other,
+        };
         if let Err(err) = &event {
             let incomplete_usage = match err.details() {
                 CodexErrorDetails::ResponseIncomplete(incomplete) => incomplete.token_usage.clone(),

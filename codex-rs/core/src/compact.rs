@@ -924,6 +924,36 @@ struct CompactionResponse {
     output: Vec<ResponseItem>,
 }
 
+async fn account_compaction_cap_exhausted(
+    sess: &Session,
+    turn_context: &TurnContext,
+    response_key: &str,
+    response_id: Option<&str>,
+    reported_usage: Option<&codex_protocol::protocol::ReportedResponseUsage>,
+) {
+    // Fork cap terminal carries the same reported usage an incomplete
+    // response would; account it before the terminal propagates (mirrors the
+    // sampling path).
+    if let Some(usage) = sess
+        .record_cap_exhausted_usage(turn_context, response_key, response_id, reported_usage)
+        .await
+        && let Err(accounting_error) = sess
+            .record_token_usage_info(
+                turn_context,
+                &turn_context.initial_settings,
+                Some(&usage),
+                TokenUsageContext::SpendingOnly,
+            )
+            .await
+    {
+        tracing::warn!(
+            error = %accounting_error,
+            "failed to account a capped compaction's usage"
+        );
+    }
+    sess.send_token_count_event(turn_context).await;
+}
+
 async fn drain_to_completed(
     sess: &Session,
     turn_context: &TurnContext,
@@ -961,6 +991,39 @@ async fn drain_to_completed(
             ));
         };
         match event {
+            // Fork (nuwax-codex, 2026-12-18): a decoder-originated cap
+            // terminal is never a summary. Compaction has no continuation
+            // and writes no checkpoint from partial output; the typed event
+            // is handled before any following message Done can enter
+            // `output`, and the carried report keeps terminal accounting
+            // exact.
+            Ok(ResponseEvent::OutputCapRecovery(recovery)) => {
+                let (response_id, reported_usage) = match &recovery {
+                    codex_api::OutputCapRecovery::TruncatedToolCalls {
+                        response_id,
+                        reported_usage,
+                        ..
+                    }
+                    | codex_api::OutputCapRecovery::TextContinuation {
+                        response_id,
+                        reported_usage,
+                    } => (response_id.as_deref(), reported_usage.as_ref()),
+                };
+                account_compaction_cap_exhausted(
+                    sess,
+                    turn_context,
+                    response_key,
+                    response_id,
+                    reported_usage,
+                )
+                .await;
+                return Err(CodexErr::new(CodexErrorDetails::CapExhausted {
+                    message: "Output token limit reached; increase max_tokens before retrying"
+                        .to_string(),
+                    response_id: response_id.map(str::to_owned),
+                    reported_usage: reported_usage.cloned(),
+                }));
+            }
             // Keep each attempt isolated until the response completes successfully.
             Ok(ResponseEvent::OutputItemDone(item)) => output.push(item),
             Ok(ResponseEvent::ServerReasoningIncluded(included)) => {
@@ -1027,32 +1090,14 @@ async fn drain_to_completed(
                     ..
                 } = e.details()
                 {
-                    // Fork cap terminal carries the same reported usage an
-                    // incomplete response would; account it before the
-                    // terminal propagates (mirrors the sampling path).
-                    if let Some(usage) = sess
-                        .record_cap_exhausted_usage(
-                            turn_context,
-                            response_key,
-                            response_id.as_deref(),
-                            reported_usage.as_ref(),
-                        )
-                        .await
-                        && let Err(accounting_error) = sess
-                            .record_token_usage_info(
-                                turn_context,
-                                &turn_context.initial_settings,
-                                Some(&usage),
-                                TokenUsageContext::SpendingOnly,
-                            )
-                            .await
-                    {
-                        tracing::warn!(
-                            error = %accounting_error,
-                            "failed to account a capped compaction's usage"
-                        );
-                    }
-                    sess.send_token_count_event(turn_context).await;
+                    account_compaction_cap_exhausted(
+                        sess,
+                        turn_context,
+                        response_key,
+                        response_id.as_deref(),
+                        reported_usage.as_ref(),
+                    )
+                    .await;
                 }
                 return Err(e);
             }
