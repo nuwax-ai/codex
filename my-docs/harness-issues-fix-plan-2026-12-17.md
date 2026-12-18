@@ -355,3 +355,19 @@ Codex 复核发现并已修：
 - 停流测试 provider 重试数与只接受一次连接的 raw gateway 对齐（stream/request retries=0）；
   单跑 10.8s 通过，整组 39 条顺序执行 39/39 通过；-j4 高负载下 timing 用例仍可能触及 25s
   墙钟上限。
+
+### 7.7 发布 `v0.18.93` / 适配器 `1.2.79`（2026-12-19）
+
+- 引擎 `v0.18.93`（`dad5765540`，Gitea run 454）已发布到 npm `latest`，隔离安装
+  `nuwax-harness --version` 返回 `0.18.93`，`gitHead=dad5765540`；run 454 六平台 +
+  `verify artifacts` + `publish npm` 全部成功。
+- Windows runner 已迁到 `192.168.31.54`（`windows-31-54`）。踩坑与修复：旧
+  `C:\ci\run-runner-fixed.cmd` 是 LF 行尾，PATH 设置未生效，Git Bash 没覆盖 WindowsApps
+  的 WSL bash 桩；改为 CRLF/明确 Git Bash PATH 后正常；另外新机需全局安装
+  `nuwax-ossutil`（此前自定义 prefix 安装出的 `.cmd` 无执行位，workflow 的 `[ -x ]`
+  检测失败）。
+- 适配器 `dev@3ea833ee`（tag `v1.2.79`，GitHub Release 已创建，Actions run
+  `50359187089` 三 job 全绿）已发布 npm `latest`；依赖锁定引擎 `0.18.93`，隔离安装
+  同时拿到 `1.2.79` + `0.18.93`；完整 unit 2779/2779、`tsc --noEmit` 通过。
+- 发布前全仓 `cargo check --workspace --tests` 通过；适配器依赖更新后全套单测通过。
+  客户端仓库本轮未动（不在此 npm 发布范围）。

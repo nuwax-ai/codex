@@ -21,8 +21,14 @@
 |---|---|---|
 | `192.168.31.23`（公司 Ubuntu 24，双 2T 外接盘） | **Gitea Server + Linux runner** | 数据与构建缓存都放 2T 盘 |
 | `192.168.31.26`（Mac mini） | **macOS runner** | 两个 darwin 目标；Apple Silicon 上交叉 `x86_64-apple-darwin` 可行 |
-| `192.168.32.235`（Windows） | **Windows runner** | 两个 msvc 目标 |
+| `192.168.31.54`（Windows 11，`soddygo`） | **Windows runner** | `windows-31-54`，当前矩阵的 `x86_64-pc-windows-msvc` |
 | `192.168.31.41` / `192.168.31.45` | 备用 Linux runner | 公司机器装常驻服务需先获批 |
+
+Windows runner 的启动脚本 `C:\ci\run-runner-fixed.cmd` 必须保持 CRLF，并把
+`C:\Program Files\Git\mingw64\bin` / `usr\bin` / `bin` 放在 PATH 前面，否则 Git Bash
+会被 `WindowsApps` 的 WSL `bash.exe` 桩抢占；同时确保默认 npm 全局前缀里有可执行的
+`nuwax-ossutil`（`command -v nuwax-ossutil` 能命中）。本机 runner 注册名
+`windows-31-54`，标签 `windows-host:host`。
 
 ## 1. 体检目标机器（只读）
 

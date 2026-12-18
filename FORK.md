@@ -2363,6 +2363,23 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 
 ## 8. 版本与发布
 
+**`v0.18.93` → `dad5765540` 已发布（2026-12-19，Gitea run 454）**：发布第二轮 Codex 复核
+修复（responses `output_item.done` 显式未完成工具调用不确认、typed 截断的
+`PostModelRequest` 用量记账、停流用例重试夹具对齐）和第三轮别名生命周期修复（后台早卡别名
+跨 prompt 退出/后续成功轮保留，会话关闭按 session 释放）。首次 run 仅 Windows 失败于
+新构建机旧环境（`C:\ci\run-runner-fixed.cmd` 为 LF 行尾导致 PATH 行无效，命中
+WindowsApps 的 WSL bash 桩；改成 CRLF 后 Git Bash 生效），第二次 Windows 又因
+`nuwax-ossutil` 未在 PATH/可执行检测路径失败；在 `192.168.31.54`（`windows-31-54`）
+安装全局 `nuwax-ossutil` 后单 job 重跑通过。最终 run 454 六个平台、verify artifacts、
+publish npm 全绿；回查 npm `latest=0.18.93`、`gitHead=dad5765540`，隔离安装
+`nuwax-harness --version` 输出 `0.18.93`。配套适配器
+`@nuwax-ai/nuwax-harness-acp-ts@1.2.79`（`dev@3ea833ee`，tag `v1.2.79`，GitHub Release
+与 npm latest 均已确认）锁定引擎 `0.18.93`，包含后台早卡别名生命周期修复；隔离安装
+同时得到适配器 `1.2.79` / 引擎 `0.18.93`。全仓 `cargo check --workspace --tests` 通过；
+适配器 unit 2779/2779、`tsc --noEmit` 和 GitHub Actions `publish.yml` verify/typecheck 通过。
+当前 Windows runner 机器：`192.168.31.54`（`C:\ci\act_runner\run-runner-fixed.cmd` 需保持
+CRLF 并把 Git Bash 放在 PATH 前；`nuwax-ossutil` 装在默认 npm 全局前缀）。
+
 **`v0.18.92` → `c397f100c6` 已发布（2026-12-18，Gitea 发布链，run 448）**：新增
 `NUWAX_OUTPUT_CONTINUATION=true|false`（控制纯文本截断自动续写，默认关，与 nuwaxcode 对齐；
 经 ACP 适配器原样透传）。六平台构建、verify artifacts、publish npm 一次通过（8/8）。回查 npm
