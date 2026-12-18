@@ -2316,6 +2316,12 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时在标�
 
 ## 8. 版本与发布
 
+**`v0.18.92` → `c397f100c6` 已发布（2026-12-18，Gitea 发布链，run 448）**：新增
+`NUWAX_OUTPUT_CONTINUATION=true|false`（控制纯文本截断自动续写，默认关，与 nuwaxcode 对齐；
+经 ACP 适配器原样透传）。六平台构建、verify artifacts、publish npm 一次通过（8/8）。回查 npm
+`latest = 0.18.92`；隔离安装后 `--version` 为 `0.18.92`，`NUWAX_OUTPUT_CONTINUATION=yes` 启动即报
+`Invalid NUWAX_OUTPUT_CONTINUATION value`，`=true` 被接受。内容为 v0.18.91 全部改动加本变量。
+
 **`v0.18.91` → `05b7bd0920` 已发布（2026-12-18，Gitea 发布链，run 444）**：输出上限截断恢复
 （rig 与原生 Responses 两线、纯文本续写 `features.output_continuation` 默认关）、结构化
 `outputLimitExceeded` 错误、工具调用开始信号（§7.x 各节）。首次运行 `aarch64-unknown-linux-musl`
