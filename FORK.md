@@ -2321,6 +2321,11 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时在标�
 经 ACP 适配器原样透传）。六平台构建、verify artifacts、publish npm 一次通过（8/8）。回查 npm
 `latest = 0.18.92`；隔离安装后 `--version` 为 `0.18.92`，`NUWAX_OUTPUT_CONTINUATION=yes` 启动即报
 `Invalid NUWAX_OUTPUT_CONTINUATION value`，`=true` 被接受。内容为 v0.18.91 全部改动加本变量。
+配套适配器 `@nuwax-ai/nuwax-harness-acp-ts@1.2.78`（`dev@10aa8544`，GitHub Release 已发，npm latest
+1.2.78）锁定本引擎：`outputLimitExceeded` → `output_limit` 会话失败（legacy 客户端不再收到英文正文）、
+failed turn 不伪造后台命令卡失败、AIR 早建工具卡（NW-566）。用 npm 上的 1.2.78 + 其锁定引擎对 MiMo
+复验：命令条目前 ~0.3s 出现早建卡并同卡完成；输出超限为 `_meta.codex.sessionFailure.kind=output_limit`，
+无英文正文。客户端 `release/v3.4.0@a73b48d6` 含本地化文案，尚未进 beta。
 
 **`v0.18.91` → `05b7bd0920` 已发布（2026-12-18，Gitea 发布链，run 444）**：输出上限截断恢复
 （rig 与原生 Responses 两线、纯文本续写 `features.output_continuation` 默认关）、结构化
