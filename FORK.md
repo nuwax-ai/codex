@@ -2347,10 +2347,12 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `ToolCallStarts`；`AcpClientDelivery.closeSession(sessionId)` 用 `releaseSession` 按
   session 强制释放。`turn/completed` 把仍存活后台项的 callId 在 `ToolCallStarts` 标为
   `longLived`（`markBackground`），因此后续正常完成的 turn 结束也不会清其别名；
-  `openToolCalls` 仍保持原语义（failed 用 `clearExceptBackground`，其余 `clear`）以免
-  provider restart 误判旧 turn 项；真实 `item/completed` 发送后 `releaseCall` 删除该调用
-  别名。被 interrupt/`finishOutstanding` 判 failed 的调用同步 `releaseCall`。避免 prompt
-  返回、下一轮成功结束或另一会话事件误清早卡。
+  `openToolCalls` 在 failed/completed 轮结束都用 `clearExceptBackground` 保留运行中的
+  后台命令及别名（第四次复核补齐成功轮），interrupted 或重启收尾失败后才移除；真实
+  `item/completed` 发送后 `releaseCall` 删除该调用别名。被 interrupt/`finishOutstanding`
+  判 failed 的调用同步 `releaseCall`。避免 prompt 返回、下一轮成功结束或另一会话事件
+  误清早卡；provider restart 对已无前台 turn 的会话失败全部留存后台调用，仍有前台 turn
+  时只失败该 turn 的项，避免误判更早结束轮的后台项。
 - **显式未完成的工具 Done**：`response.output_item.done` 的 function/custom/local_shell/
   client `tool_search_call` 若 `status:"in_progress"`（或任何 item `status:"incomplete"`）都转为
   `OutputItemIncomplete`，不确认、不路由；缺省 status 与 completed 保持旧兼容行为。
@@ -2378,6 +2380,26 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   下发终态、不泄漏 `callId` 及别名已清除。
 - **Done 过滤补上客户端工具搜索**：`response.output_item.done` 的 in_progress 守卫新增
   `tool_search_call`（core 会调度 `execution:"client"` 的此类调用），缺省/completed 兼容不变。
+
+第四次复核（2026-12-20 下午，未发版）：
+
+- **后台调用跨成功轮保留并随重启收尾**：`CodexEventHandler` 在 completed/failed 轮结束
+  都保留 `openToolCalls` 中的后台命令（仅 interrupted 全清）；因此后台命令跨过一次或多次
+  成功轮后，`providers/set` 仍能失败它并发终态。重启时有前台 turn 则把当前 turn id 传给
+  `finishOutstanding`，只收尾被截断的当前轮，不误伤更早结束轮；无前台 turn 则收尾全部留存
+  后台调用。新增成功轮后重启、失败轮后成功轮再重启的 v1 AIR 回调和 v2 completed-turn 回归。
+- **尚未交接条目的早卡重启收尾去重**：`ToolCallStarts.finishOutstanding` 对没有对应
+  `openToolCalls` 条目的未终态早卡直接按 `startId` 发 `failed` 并移除映射；已被真实条目
+  接管的卡（`callId` 或 `startId` 在 `openToolCalls` 中）跳过，由条目清理经别名下发
+  一次。新增“仅 started / linked 未 item/started / 已被接管三者并存”的重启回归，断言
+  三个原早卡 ID 各收到一次失败且无 `call-*` 泄漏。
+- **WebSocket 预热夹具按 `generate:false` 分流**：测试服务器新增
+  `start_websocket_server_with_prewarm`，对 `generate:false` 请求返回单独的预热响应脚本
+  而不消耗实际对话脚本；恢复回归按 `generate != false` 过滤实际请求，再断言截断请求与
+  恢复请求的完整历史和 `previous_response_id`。默认特性与 `--features rust-rig` 重新编译
+  后均通过，原有正常增量 WS 用例在同次默认特性下通过；全仓
+  `cargo check --workspace --tests` 4m11s 通过。适配器全量单测 2784/2784，
+  `tsc --noEmit` 通过。
 
 ## 8. 版本与发布
 

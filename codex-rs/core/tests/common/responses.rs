@@ -1349,6 +1349,34 @@ pub async fn start_websocket_server(connections: Vec<Vec<Vec<Value>>>) -> WebSoc
 pub async fn start_websocket_server_with_headers(
     connections: Vec<WebSocketConnectionConfig>,
 ) -> WebSocketTestServer {
+    start_websocket_server_inner(
+        connections
+            .into_iter()
+            .map(|connection| (connection, Vec::new()))
+            .collect(),
+    )
+    .await
+}
+
+/// Like [`start_websocket_server_with_headers`], but serves `generate: false`
+/// prewarm requests from `prewarm_responses[connection_index]` without consuming
+/// the connection's turn responses. If a prewarm response list is empty, a
+/// prewarm request consumes the next regular response as before.
+pub async fn start_websocket_server_with_prewarm(
+    connections: Vec<WebSocketConnectionConfig>,
+    prewarm_responses: Vec<Vec<Vec<Value>>>,
+) -> WebSocketTestServer {
+    assert_eq!(
+        connections.len(),
+        prewarm_responses.len(),
+        "each scripted connection needs one prewarm response list"
+    );
+    start_websocket_server_inner(connections.into_iter().zip(prewarm_responses).collect()).await
+}
+
+async fn start_websocket_server_inner(
+    connections: Vec<(WebSocketConnectionConfig, Vec<Vec<Value>>)>,
+) -> WebSocketTestServer {
     let start = std::time::Instant::now();
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -1385,7 +1413,7 @@ pub async fn start_websocket_server_with_headers(
                 pending.front().cloned()
             };
 
-            let Some(connection) = connection else {
+            let Some((connection, prewarm_responses)) = connection else {
                 continue;
             };
 
@@ -1448,14 +1476,17 @@ pub async fn start_websocket_server_with_headers(
             handlers.spawn(async move {
                 let close_after_requests = connection.close_after_requests;
                 let mut response_complete = false;
-                let mut batches = connection.requests.into_iter().peekable();
-                while let Some(request_events) = batches.peek() {
+                let mut batches = VecDeque::from(connection.requests);
+                let mut prewarm_batches = VecDeque::from(prewarm_responses);
+                while !batches.is_empty() {
                     let message = ws_stream.next().await;
                     let Some(Ok(message)) = message else {
                         break;
                     };
+                    let mut is_prewarm = false;
                     if let Some(body) = parse_ws_request_body(message) {
                         let late_interrupt = response_complete && body["type"] == "response.interrupt";
+                        is_prewarm = body.get("generate").and_then(Value::as_bool) == Some(false);
                         let mut log = requests.lock().unwrap();
                         if let Some(connection_log) = log.get_mut(connection_index) {
                             connection_log.push(WebSocketRequest { body });
@@ -1494,6 +1525,16 @@ pub async fn start_websocket_server_with_headers(
                             continue;
                         }
                     }
+                    let request_events = if is_prewarm && !prewarm_batches.is_empty() {
+                        prewarm_batches
+                            .pop_front()
+                            .expect("prewarm batch checked above")
+                    } else {
+                        let Some(request_events) = batches.pop_front() else {
+                            break;
+                        };
+                        request_events
+                    };
 
                     eprintln!(
                         "[ws test server +{}ms] connection={} sending batch_size={} event_types={:?} audio_data={:?}",
@@ -1509,7 +1550,7 @@ pub async fn start_websocket_server_with_headers(
                             .find_map(|event| event.get("delta").and_then(Value::as_str)),
                     );
                     for event in request_events {
-                        let Ok(payload) = serde_json::to_string(event) else {
+                        let Ok(payload) = serde_json::to_string(&event) else {
                             continue;
                         };
                         let gate = gates.lock().unwrap().remove(&payload);
@@ -1524,7 +1565,6 @@ pub async fn start_websocket_server_with_headers(
                             Some("response.completed" | "response.incomplete" | "response.failed")
                         );
                     }
-                    batches.next();
                 }
 
                 if close_after_requests {

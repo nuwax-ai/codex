@@ -388,3 +388,25 @@ Codex 复核发现并已修：
   4 类工具；codex-api 定向 4/4 通过。
 - 引擎单测/编译：`websocket_continuation_reports_unavailable_response_state`、WS 恢复回归、
   原有正常增量 WS 用例单跑通过；全仓 `cargo check --workspace --tests` 通过。
+
+### 7.9 第四次 Codex 复核修正（2026-12-20 下午，未发版）
+
+- ACP 后台调用生命周期补齐：completed 轮结束不再 `clear()` 丢后台条目，与 failed 一样用
+  `clearExceptBackground` 保留 `openToolCalls` 和早卡别名到真实完成/引擎退出/会话关闭；
+  interrupted 语义保持全清。provider restart 仍对无前台会话清全部留存后台，但有前台
+  turn 时只失败当前 turnId 的项，旧 D2「成功轮项不误伤」仍 16/16 通过。新增两个顺序回归：
+  后台所在成功轮后直接重启、失败轮后另一轮成功结束再重启，均断言按原 `seg-bg` 收到
+  `failed` 且 `call-bg` 别名释放；另加 v2 无早卡 completed-turn 后台项重启回归。
+- ACP 参数生成期早卡：`ToolCallStarts.finishOutstanding(sessionId, message,
+  hasTrackedItem)` 在 open 清理前遍历会话早卡，无对应 open 条目的未终态卡（含只发
+  `turn/toolCall/started`、或 sent linked 尚无 `item/started`）直接按 `startId` 发
+  `failed` 并清理 `byStart/startByCallId`；已接管的卡跳过以避免重复，由 item 清理通过
+  别名发一次并 `releaseCall`。回归同时构造 orphan、linked-no-item、linked-with-item
+  三张卡，重启后收到恰好 `seg-orphan/seg-linked/seg-taken` 三条 failed。
+- WebSocket 预热夹具：`core/tests/common/responses.rs` 新增
+  `start_websocket_server_with_prewarm`，服务器按请求 `generate:false` 路由到预热脚本且
+  不消耗实际 `requests`；既有 `with_headers` 用空预热脚本保持原行为。新恢复用例改用该
+  函数，按 `generate != false` 筛出实际截断/恢复请求，不再把预热包当首请求。验证：
+  默认特性恢复回归 1/1、正常增量 1/1；`--features rust-rig` 重新编译恢复回归 1/1
+  （Server request log 显示实际仅两请求）；`cargo check --workspace --tests` 通过；
+  适配器全量 unit 2784/2784、`tsc --noEmit` 通过。当前 npm 仍为 0.18.93 / 1.2.79。

@@ -62,6 +62,7 @@ use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::start_websocket_server;
 use core_test_support::responses::start_websocket_server_with_headers;
+use core_test_support::responses::start_websocket_server_with_prewarm;
 use core_test_support::responses_metadata as test_responses_metadata;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::RecordingUserInstructionsProvider;
@@ -72,7 +73,7 @@ use futures::StreamExt;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use pretty_assertions::assert_eq;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -2250,22 +2251,28 @@ async fn responses_websocket_recovery_resends_full_history_without_previous_resp
             "arguments": "{\"cmd\":\"ls"
         }]
     });
-    let server = start_websocket_server_with_headers(vec![WebSocketConnectionConfig {
-        requests: vec![
-            vec![
-                ev_response_created("resp_ws_cut"),
-                json!({"type": "response.incomplete", "response": truncated_response}),
+    let server = start_websocket_server_with_prewarm(
+        vec![WebSocketConnectionConfig {
+            requests: vec![
+                vec![
+                    ev_response_created("resp_ws_cut"),
+                    json!({"type": "response.incomplete", "response": truncated_response}),
+                ],
+                vec![
+                    ev_response_created("resp_ws_recovered"),
+                    ev_assistant_message("msg_ws_recovered", "Recovered after truncation"),
+                    ev_completed("resp_ws_recovered"),
+                ],
             ],
-            vec![
-                ev_response_created("resp_ws_recovered"),
-                ev_assistant_message("msg_ws_recovered", "Recovered after truncation"),
-                ev_completed("resp_ws_recovered"),
-            ],
-        ],
-        response_headers: Vec::new(),
-        accept_delay: None,
-        close_after_requests: true,
-    }])
+            response_headers: Vec::new(),
+            accept_delay: None,
+            close_after_requests: true,
+        }],
+        vec![vec![vec![
+            ev_response_created("resp_ws_prewarm"),
+            ev_completed("resp_ws_prewarm"),
+        ]]],
+    )
     .await;
     let test = test_codex().build_with_websocket_server(&server).await?;
     test.codex
@@ -2283,15 +2290,19 @@ async fn responses_websocket_recovery_resends_full_history_without_previous_resp
         Some("Recovered after truncation")
     );
 
-    let connections = server.connections();
-    assert_eq!(connections.len(), 1, "one websocket connection");
-    let connection = &connections[0];
+    let connection = server.single_connection();
+    let actual_requests: Vec<_> = connection
+        .iter()
+        .filter(|request| {
+            request.body_json().get("generate").and_then(Value::as_bool) != Some(false)
+        })
+        .collect();
     assert_eq!(
-        connection.len(),
+        actual_requests.len(),
         2,
-        "truncated turn and one recovery request"
+        "truncated turn and one recovery request, excluding any generate:false prewarm"
     );
-    let recovery = connection[1].body_json();
+    let recovery = actual_requests[1].body_json();
     assert_eq!(recovery["type"], json!("response.create"));
     assert_eq!(
         recovery.get("previous_response_id"),
@@ -2299,7 +2310,7 @@ async fn responses_websocket_recovery_resends_full_history_without_previous_resp
         "the recovery request must not continue the truncated response: {recovery}"
     );
     assert!(
-        connection[0].body_json()["input"]
+        actual_requests[0].body_json()["input"]
             .to_string()
             .contains("recover websocket truncation"),
         "the truncated request carried the turn input"
