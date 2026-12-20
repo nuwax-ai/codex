@@ -2481,6 +2481,23 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 
 ## 8. 版本与发布
 
+**`v0.18.94` → `1a8512bb8c` 已发布（2026-12-21，Gitea run 463）**：发布 Responses WebSocket
+截断恢复修复（恢复后的首个请求重发完整历史且不携带旧 `previous_response_id`）、
+`tool_search_call` 未完成 Done 过滤，以及多次 ACP 复核对应的引擎侧文档/测试夹具更新。
+Gitea run 463 六个平台（`aarch64-apple-darwin`、`x86_64-apple-darwin`、
+`x86_64-unknown-linux-gnu`、`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`、
+`x86_64-pc-windows-msvc`）、`verify artifacts` 与 `publish npm` 全部成功；回查 npm
+`latest=0.18.94`、`gitHead=1a8512bb8c7988685ba7e67ffa75bcd6c1de3546`，隔离安装
+`nuwax-harness --version` 输出 `0.18.94`。配套适配器
+`@nuwax-ai/nuwax-harness-acp-ts@1.2.80`（`dev@811ac5f1`，tag `v1.2.80`，GitHub Actions
+run `50655365277` verify/publish/create-release 三 job 全绿）锁定引擎 `0.18.94`，包含
+多轮 ACP 复核修复：后台调用只按引擎存活列表确认、跨成功/失败轮与 provider 重启/自动崩溃
+收尾工具卡和早卡别名、普通/prompt 失败轮不误报后台进程退出、后台列表查询按需 1 秒有界、
+查询失败/空列表/旧代次异常不破坏已确认状态；隔离安装同时得到适配器 `1.2.80` / 引擎
+`0.18.94`。发布前验证：适配器全量单测 2802/2802、完整 typecheck、build、pack 通过；引擎
+`cargo check --workspace --tests` 通过，定向 `codex-api` 解码 4/4、core client WebSocket
+3/3、WebSocket 截断恢复（`--features rust-rig`）1/1 通过。
+
 **`v0.18.93` → `dad5765540` 已发布（2026-12-19，Gitea run 454）**：发布第二轮 Codex 复核
 修复（responses `output_item.done` 显式未完成工具调用不确认、typed 截断的
 `PostModelRequest` 用量记账、停流用例重试夹具对齐）和第三轮别名生命周期修复（后台早卡别名
