@@ -413,8 +413,9 @@ Codex 复核发现并已修：
 
 ### 7.10 第五次 Codex 复核修正（2026-12-20 晚，未发版）
 
-- `CodexSessionToolCalls` 把背景判定拆成独立 `background: commandExecution.processId !==
-  null`，不再用 `hasTerminal` 代替。终端字段 `hasTerminal` 仍决定 `terminal_exit`。
+- `CodexSessionToolCalls` 把背景判定拆成独立 `background`（仅
+  `commandExecution.processId` 为非空字符串；缺失/空/`null` 都按前台），不再用
+  `hasTerminal` 代替。终端字段 `hasTerminal` 仍决定 `terminal_exit`。
   completed/failed 轮的 `clearExceptBackground` 保留真实后台；`processId:null` 的旧轮
   前台命令在轮结束清理，旧 D2 不误报测试仍通过。`finishOutstandingExceptBackground`
   对带终端前台项补 `_meta.terminal_exit`，新增单测覆盖。
@@ -429,6 +430,6 @@ Codex 复核发现并已修：
   新增 v2 unowned 与 v2 prompt-owned 两条 `outputLimitExceeded` 回归，均让后台
   `bg-old`（processId 42）跨成功轮存活、下一轮失败时 `fg-fail` 变 failed，而 `bg-old`
   从未 failed、无 process-exited 文案，后续真实 `item/completed` 正常变为 completed。
-- 最终验证：适配器完整 unit 2788/2788、`tsc --noEmit` 0；定向早期/失败/重启/compaction
+- 最终验证：适配器完整 unit 2789/2789、`tsc --noEmit` 0；定向早期/失败/重启/compaction
   110/110（包含 subagent 与 collab 路由）。引擎、客户端本轮未动；npm 仍 `0.18.93` /
   `1.2.79`。
