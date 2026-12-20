@@ -371,3 +371,20 @@ Codex 复核发现并已修：
   同时拿到 `1.2.79` + `0.18.93`；完整 unit 2779/2779、`tsc --noEmit` 通过。
 - 发布前全仓 `cargo check --workspace --tests` 通过；适配器依赖更新后全套单测通过。
   客户端仓库本轮未动（不在此 npm 发布范围）。
+
+### 7.8 第三次 Codex 复核修正（2026-12-20，未发版）
+
+- Responses WebSocket 截断恢复：`LastResponse` 增加 `continuation_allowed`，映射流遇到
+  `OutputCapRecovery` / `OutputItemIncomplete` 即标 false；`prepare_websocket_request`
+  返回 `NonIncrementalReason::UnconfirmedOutput`，恢复后的首个请求走完整历史、不带
+  `previous_response_id`。新增 WS 回归用真实 `response.incomplete(max_output_tokens)`，
+  复现旧问题（请求带 `previous_response_id=resp_ws_cut`、仅发合成 pair），修复后断言完整
+  输入、无旧响应引用。
+- 适配器 provider restart：`finishOutstandingToolCalls` 改为无条件收尾（失败轮已结束、
+  无前台 turn 时也失败遗留后台 `openToolCalls`），每条终态发完 `releaseCall`；新增 ACP v1
+  AIR 失败轮后台早卡回归（`providers/set`）断言按 `seg-bg` 发 `failed`、不泄漏 `call-bg`、
+  别名已释放。适配器单测 2780/2780，`tsc` 通过。
+- Done in_progress 过滤器加入 `tool_search_call`（客户端可调度的工具搜索），兼容测试扩展为
+  4 类工具；codex-api 定向 4/4 通过。
+- 引擎单测/编译：`websocket_continuation_reports_unavailable_response_state`、WS 恢复回归、
+  原有正常增量 WS 用例单跑通过；全仓 `cargo check --workspace --tests` 通过。

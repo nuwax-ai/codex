@@ -986,6 +986,7 @@ fn websocket_incremental_reuse_tracks_raw_result_metadata() -> anyhow::Result<()
             .send(super::LastResponse {
                 response_id: "previous-response".to_string(),
                 items_added: Vec::new(),
+                continuation_allowed: true,
             })
             .unwrap();
         session.websocket_session.last_response_rx = Some(receiver);
@@ -1056,8 +1057,23 @@ fn websocket_continuation_reports_unavailable_response_state() {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     sender
         .send(super::LastResponse {
+            response_id: "recovered-response".to_string(),
+            items_added: Vec::new(),
+            continuation_allowed: false,
+        })
+        .unwrap();
+    session.websocket_session.last_response_rx = Some(receiver);
+    assert_eq!(
+        session.prepare_websocket_request(&request).err(),
+        Some(NonIncrementalReason::UnconfirmedOutput),
+    );
+
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    sender
+        .send(super::LastResponse {
             response_id: String::new(),
             items_added: Vec::new(),
+            continuation_allowed: true,
         })
         .unwrap();
     session.websocket_session.last_response_rx = Some(receiver);

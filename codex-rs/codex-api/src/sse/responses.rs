@@ -591,7 +591,7 @@ pub fn process_responses_event(
             if let Some(item_val) = event.item {
                 // Fork (nuwax-codex, 2026-12-18): an item explicitly marked
                 // incomplete is not a confirmed item. The same applies to a
-                // function/custom/shell tool call whose Done still says
+                // function/custom/shell/client tool-search call whose Done still says
                 // `in_progress` (some compatible gateways send this before
                 // the terminal frame). Do not hand such a call to core
                 // before the terminal: the `response.incomplete` handler is
@@ -601,7 +601,12 @@ pub fn process_responses_event(
                 let status = item_val.get("status").and_then(Value::as_str);
                 let tool_call = matches!(
                     item_val.get("type").and_then(Value::as_str),
-                    Some("function_call" | "custom_tool_call" | "local_shell_call")
+                    Some(
+                        "function_call"
+                            | "custom_tool_call"
+                            | "local_shell_call"
+                            | "tool_search_call"
+                    )
                 );
                 let incomplete =
                     status == Some("incomplete") || (tool_call && status == Some("in_progress"));

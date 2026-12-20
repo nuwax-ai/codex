@@ -2228,6 +2228,117 @@ async fn responses_websocket_cap_terminal_fails_once_and_ledgers_usage_presence(
     Ok(())
 }
 
+/// Fork (nuwax-codex, 2026-12-20): after a truncated response, the synthetic
+/// `invalid` call only replaces the cut call in local history. Reusing the
+/// truncated response as `previous_response_id` would leave its half call in
+/// server context beside that synthetic pair, so the first recovery request
+/// must resend the complete history without a previous response id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_websocket_recovery_resends_full_history_without_previous_response_id()
+-> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let truncated_response = json!({
+        "id": "resp_ws_cut",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [{
+            "type": "function_call",
+            "id": "fc_ws_cut",
+            "call_id": "call_ws_cut",
+            "name": "exec_command",
+            "status": "incomplete",
+            "arguments": "{\"cmd\":\"ls"
+        }]
+    });
+    let server = start_websocket_server_with_headers(vec![WebSocketConnectionConfig {
+        requests: vec![
+            vec![
+                ev_response_created("resp_ws_cut"),
+                json!({"type": "response.incomplete", "response": truncated_response}),
+            ],
+            vec![
+                ev_response_created("resp_ws_recovered"),
+                ev_assistant_message("msg_ws_recovered", "Recovered after truncation"),
+                ev_completed("resp_ws_recovered"),
+            ],
+        ],
+        response_headers: Vec::new(),
+        accept_delay: None,
+        close_after_requests: true,
+    }])
+    .await;
+    let test = test_codex().build_with_websocket_server(&server).await?;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "recover websocket truncation".into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let observation = run_ws_turn_until_complete(&test).await;
+
+    assert_eq!(observation.turn_error, None, "the recovered turn succeeds");
+    assert_eq!(observation.errors, Vec::<String>::new());
+    assert_eq!(
+        observation.final_agent_message.as_deref(),
+        Some("Recovered after truncation")
+    );
+
+    let connections = server.connections();
+    assert_eq!(connections.len(), 1, "one websocket connection");
+    let connection = &connections[0];
+    assert_eq!(
+        connection.len(),
+        2,
+        "truncated turn and one recovery request"
+    );
+    let recovery = connection[1].body_json();
+    assert_eq!(recovery["type"], json!("response.create"));
+    assert_eq!(
+        recovery.get("previous_response_id"),
+        None,
+        "the recovery request must not continue the truncated response: {recovery}"
+    );
+    assert!(
+        connection[0].body_json()["input"]
+            .to_string()
+            .contains("recover websocket truncation"),
+        "the truncated request carried the turn input"
+    );
+    let input = recovery["input"]
+        .as_array()
+        .expect("recovery carries a full input array");
+    assert!(
+        input
+            .iter()
+            .any(|item| item.to_string().contains("recover websocket truncation")),
+        "the recovery request resends the original user input: {recovery}"
+    );
+    let invalid_call = input
+        .iter()
+        .find(|item| {
+            item["type"] == json!("function_call")
+                && item["name"] == json!("invalid")
+                && item["call_id"] == json!("call_ws_cut")
+        })
+        .unwrap_or_else(|| panic!("missing synthetic invalid call: {recovery}"));
+    assert!(
+        invalid_call
+            .to_string()
+            .contains("_nuwax_truncated_tool_call"),
+        "the synthetic call carries the truncation marker: {invalid_call}"
+    );
+    assert!(
+        input.iter().any(|item| {
+            item["type"] == json!("function_call_output") && item["call_id"] == json!("call_ws_cut")
+        }),
+        "the recovery request carries the synthetic call's result: {recovery}"
+    );
+
+    test.codex.shutdown_and_wait().await?;
+    server.shutdown().await;
+    Ok(())
+}
+
 /// `Op::Interrupt` mid-stream over the websocket transport: after real deltas
 /// were consumed the turn resolves as `TurnAborted` (never a fake
 /// `TurnComplete`), the interrupted connection carries no extra traffic beyond

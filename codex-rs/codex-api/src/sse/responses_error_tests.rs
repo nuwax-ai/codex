@@ -416,6 +416,10 @@ fn unfinished_tool_output_item_done_is_not_confirmed_while_missing_status_stays_
             "local_shell_call",
             json!({"call_id": "call_cut", "action": {"type": "exec", "command": ["echo"]}}),
         ),
+        (
+            "tool_search_call",
+            json!({"call_id": "call_cut", "execution": "client", "arguments": {"query": "deferred tools"}}),
+        ),
     ] {
         let mut item = json!({"type": kind, "id": "item_cut", "status": "in_progress"});
         item.as_object_mut()

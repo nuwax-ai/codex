@@ -355,6 +355,11 @@ pub(crate) struct ResponsesHttpExecutor<'a> {
 struct LastResponse {
     response_id: String,
     items_added: Vec<ResponseItem>,
+    /// False when the response contained an unconfirmed output item (an
+    /// incomplete item or typed output-cap recovery). Its server-side context
+    /// cannot be referenced by `previous_response_id` because local history
+    /// omits/replaces that item; the next request must send the full history.
+    continuation_allowed: bool,
 }
 
 struct WebsocketContinuation {
@@ -388,6 +393,7 @@ enum NonIncrementalReason {
     NoPreviousRequest,
     NoPreviousResponse,
     NoPreviousResponseId,
+    UnconfirmedOutput,
     RequestPropertyChanged {
         reason: &'static str,
     },
@@ -406,6 +412,7 @@ impl NonIncrementalReason {
             Self::NoPreviousRequest => "no_previous_request",
             Self::NoPreviousResponse => "no_previous_response",
             Self::NoPreviousResponseId => "no_previous_response_id",
+            Self::UnconfirmedOutput => "unconfirmed_output",
             Self::RequestPropertyChanged { reason } => reason,
             Self::InputShortened { .. } => "input_shortened",
             Self::InputMismatch { .. } => "input_mismatch",
@@ -419,6 +426,7 @@ impl NonIncrementalReason {
             Self::NoPreviousRequest
             | Self::NoPreviousResponse
             | Self::NoPreviousResponseId
+            | Self::UnconfirmedOutput
             | Self::RequestPropertyChanged { .. } => ("none", "none"),
         }
     }
@@ -1756,6 +1764,9 @@ impl ModelClientSession {
         let last_response = self
             .get_last_response()
             .ok_or(NonIncrementalReason::NoPreviousResponse)?;
+        if !last_response.continuation_allowed {
+            return Err(NonIncrementalReason::UnconfirmedOutput);
+        }
         let items = self.get_incremental_items(request, &last_response)?;
 
         if last_response.response_id.is_empty() {
@@ -3200,6 +3211,7 @@ where
         let collect_output_items =
             last_response_tx.is_some() || inference_trace_attempt.needs_output_items();
         let mut items_added: Vec<ResponseItem> = Vec::new();
+        let mut continuation_allowed = true;
         let mut active_item_id: Option<ResponseItemId> = None;
         let (request_start, mut ttft_ms) = (Instant::now(), None);
         let mut api_stream = api_stream;
@@ -3270,6 +3282,7 @@ where
                         let _ = sender.send(LastResponse {
                             response_id: response_id.clone(),
                             items_added,
+                            continuation_allowed,
                         });
                     }
                     items_added = Vec::new();
@@ -3287,6 +3300,13 @@ where
                     }
                 }
                 Ok(mut event) => {
+                    if matches!(
+                        &event,
+                        ResponseEvent::OutputCapRecovery(_)
+                            | ResponseEvent::OutputItemIncomplete(_)
+                    ) {
+                        continuation_allowed = false;
+                    }
                     if let ResponseEvent::OutputItemAdded(item) = &mut event {
                         if item.id().is_none_or(|id| id.is_empty()) {
                             item.set_id(item.id_prefix().map(ResponseItemId::new));

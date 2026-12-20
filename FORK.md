@@ -2351,8 +2351,8 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   provider restart 误判旧 turn 项；真实 `item/completed` 发送后 `releaseCall` 删除该调用
   别名。被 interrupt/`finishOutstanding` 判 failed 的调用同步 `releaseCall`。避免 prompt
   返回、下一轮成功结束或另一会话事件误清早卡。
-- **显式未完成的工具 Done**：`response.output_item.done` 的 function/custom/local_shell
-  调用若 `status:"in_progress"`（或任何 item `status:"incomplete"`）都转为
+- **显式未完成的工具 Done**：`response.output_item.done` 的 function/custom/local_shell/
+  client `tool_search_call` 若 `status:"in_progress"`（或任何 item `status:"incomplete"`）都转为
   `OutputItemIncomplete`，不确认、不路由；缺省 status 与 completed 保持旧兼容行为。
 - **截断用量的 PostModelRequest 报告**：typed cap recovery 失败分支把
   `account_cap_exhausted_sampling` 返回的 `TokenUsage` 赋给 `request_token_usage`，与普通
@@ -2360,6 +2360,24 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 - **停流用例夹具对齐**：`chat_stalled_stream_after_length_chunk_costs_the_idle_budget`
   的 provider 设 `stream_max_retries=0`、`request_max_retries=0`，与只接受一次连接的
   raw gateway 一致；单跑通过（约 11s）。并行高负载下仍可能压到 25s 墙钟测试上限。
+
+第三次复核（2026-12-20，未发版）：
+
+- **截断恢复后不再续接旧 Responses 上下文**：`map_response_events` 在响应中出现
+  `OutputCapRecovery` 或 `OutputItemIncomplete` 时把该响应的 `LastResponse`
+  标为 `continuation_allowed=false`；下一次 `prepare_websocket_request` 返回
+  `NonIncrementalReason::UnconfirmedOutput`，走完整历史且不带 `previous_response_id`。
+  这样服务端不会再保留被截断的原半截调用与本地合成 `invalid` 调用/结果并存；之后收到正常
+  completed 响应时该标记自然恢复。WebSocket 回归接收真实截断
+  `response.incomplete(max_output_tokens)` 并断言恢复请求无 `previous_response_id`、含完整
+  原始输入与合成调用/结果。
+- **引擎重启收尾失败轮遗留后台早卡**：provider restart 完成旧订阅排空后，无论会话是否还有
+  前台 turn 都调用 `finishOutstandingToolCalls`；因此失败轮已结束、仅保留后台
+  `openToolCalls` 的卡也会按原早卡 ID（`toolCallId=startId`）发 `failed`，并在终态发送后
+  `releaseCall` 释放别名。ACP v1 AIR 失败轮后台早卡的 `providers/set` 回归覆盖了原早卡 ID
+  下发终态、不泄漏 `callId` 及别名已清除。
+- **Done 过滤补上客户端工具搜索**：`response.output_item.done` 的 in_progress 守卫新增
+  `tool_search_call`（core 会调度 `execution:"client"` 的此类调用），缺省/completed 兼容不变。
 
 ## 8. 版本与发布
 
