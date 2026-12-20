@@ -450,3 +450,22 @@ Codex 复核发现并已修：
 - 更新/新增测试：所有真实后台保留回归显式 mock 背景终端列表；新增失败轮 `echo-fg`、
   完成轮 `echo-old`+重启、无 PID 匹配/空列表/回退单测、idle crash AIR 回归。适配器全量
   unit 2793/2793、`tsc --noEmit` 通过；引擎/客户端未动，npm 仍 `0.18.93` / `1.2.79`。
+
+### 7.12 第七次 Codex 复核修正（2026-12-20 深夜，未发版）
+
+- P1：`CodexSessionToolCalls.needsLiveConfirmation()`（仅未确认候选命令）；EventHandler
+  在 `turn/completed` 把该值传给 `asyncTasks.handleNotification`。无候选且无 AIR
+  tracked task 时不发 `thread/backgroundTerminals/list`，纯文本 v1/v2 轮次立即结束。
+  有候选时 `queryLiveTerminals` 用 `withTimeout` 对整次分页读取限 1s；超时记日志、按
+  未确认候选/已确认旧状态继续收尾（`background-terminal-liveness.test.ts` 验证）。
+- P2#1：`applyConfirmedLiveProcesses` 改为单调晋升，确认后的 `background=true` 不会因
+  RPC 失败/空列表被清除；`reconcile`/`captureLiveTerminals` 错误分支不再清空
+  `liveTerminals`。迟到 `item/completed` 继续走早卡别名 `seg-review` 完成一次并释放
+  别名；新增 error 与 empty 两种列表返回的重复终态回归。
+- P2#2：`queryLiveTerminals` 捕获发起时的 `appServer`+generation，并将整段分页读取
+  封装成受 timeout 约束的 promise；每页、成功出参、异常 catch 均走
+  `isCurrentQuery`，旧代次的成功或失败都返回 `null` 且不写缓存。新增旧列表延迟
+  reject、替换后新引擎 `command-new` 快照仍有效的 async-tasks 单测；另增无候选不查询
+  （enabled true/false）与查询失败保留快照单测。
+- 验证：适配器完整 unit 2802/2802、`tsc --noEmit` 通过；新文件 5/5、async-tasks 33/33、
+  `CodexSessionToolCalls` 5/5 通过。引擎/客户端未动；npm 仍 `0.18.93` / `1.2.79`。

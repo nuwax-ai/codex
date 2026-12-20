@@ -2437,9 +2437,11 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `processId`，在 `turn/completed` 前由 `CodexBackgroundTerminalTasks` 查询/等待引擎
   `thread/backgroundTerminals/list`，只把 `itemId` 与 `processId` 同时匹配的条目
   `applyConfirmedLiveProcesses` 标为后台；AIR asyncTasks 启用时复用同一次列表查询，
-  非 AIR 会话也抓取存活列表供判断。真实引擎返回空列表把 `echo` 判为前台：失败轮会收到
+  非 AIR 会话也抓取存活列表供判断（第七次更正：仅当有未确认命令候选或 AIR 任务时才查询，
+  并加 1 秒有界等待）。真实引擎返回空列表把 `echo` 判为前台：失败轮会收到
   failed，成功轮即清除，之后 provider 切换不再误报；无 appServer 查询能力的纯单测夹具
-  保留按候选 processId 回退。列表在 appServer 替换/清理时失效，查询错误按未确认处理。
+  保留按候选 processId 回退。列表在 appServer 替换/清理时失效；第七次更正：查询失败或
+  空列表不清除已确认后台状态，旧 appServer 代次的成功/失败结果都不得修改新快照。
 - **自动 crashed 路径收尾普通工具卡**：`AppServerRecovery` 的 `crashed` 回调对所有**没有
   活动 prompt** 的会话调用 `finishOutstandingToolCalls`，与 `providers/set` 共用 open item
   + 早卡 + 别名释放；活动 prompt 保留其自身的 crash cleanup/取消顺序，避免重复发布
@@ -2451,6 +2453,31 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   （itemId/processId 双匹配、列表清空、无查询能力回退）。
 - 验证：适配器全量单测 2793/2793、`tsc --noEmit` 通过。本轮未改引擎或客户端，npm 仍为
   `0.18.93` / `1.2.79`。
+
+第七次复核（2026-12-20 深夜，未发版）：
+
+- **无候选轮不再等待后台列表，查询有界**：`CodexSessionToolCalls.needsLiveConfirmation()`
+  只在存在 `background=false` 且带候选 `processId` 的命令时为真；`CodexEventHandler` 将其
+  传给 `asyncTasks.handleNotification`。`turn/completed` 若既无未确认候选也无 AIR
+  asyncTasks 正在跟踪的任务，直接返回不查列表，纯文本 ACP v1 `session/prompt` 与 v2
+  `idle` 立即完成。需要查询时 `queryLiveTerminals` 对完整分页读取加
+  `BACKGROUND_TERMINAL_QUERY_TIMEOUT_MS = 1000` 上限，超时只记录错误并让轮次按未确认
+  /已确认旧状态收尾，不会永久挂住。
+- **已确认后台状态单调保留，不再因空/报错列表误判失败**：`applyConfirmedLiveProcesses`
+  只做“确认为后台”的晋升，`background=true` 的条目不会因后续空列表、PID 不匹配或查询
+  失败被降级；`reconcile`/`captureLiveTerminals` 的 catch 不再写入空缓存。成功空列表只
+  表示当前不在存活列表，后台卡保持 `in_progress` 和早卡别名直到真实 `item/completed`
+  或引擎退出/会话关闭。迟到完成按早卡 `startId` 发一次 `completed` 并释放别名，不再先
+  发 `failed` 再向原始 `callId` 发 `completed`。新增列表 error/empty 双场景回归。
+- **旧代次查询失败不再清空新引擎快照**：`queryLiveTerminals` 在发起时捕获
+  `appServer` 实例和 `generation`，`readPages` 内每页及最终成功/异常都用
+  `isCurrentQuery(appServer, generation)` 校验；旧代次的成功返回 `null`、旧代次报错也
+  直接归为过期（不抛错、不写缓存）。新增延迟旧列表 reject 后新引擎 `command-new` 快照
+  保持不变的回归。
+- 验证：适配器全量单测 2802/2802、`tsc --noEmit` 通过；新增
+  `background-terminal-liveness.test.ts` 5 条（v1/v2 纯文本不查询、1s 有界候选等待、
+  error/empty 后台卡迟到完成），async-tasks 增补 4 条跳过/失败保留/旧代次回归。引擎、
+  客户端本轮未动；npm 仍 `0.18.93` / `1.2.79`。
 
 ## 8. 版本与发布
 
