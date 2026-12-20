@@ -405,8 +405,30 @@ Codex 复核发现并已修：
   三张卡，重启后收到恰好 `seg-orphan/seg-linked/seg-taken` 三条 failed。
 - WebSocket 预热夹具：`core/tests/common/responses.rs` 新增
   `start_websocket_server_with_prewarm`，服务器按请求 `generate:false` 路由到预热脚本且
-  不消耗实际 `requests`；既有 `with_headers` 用空预热脚本保持原行为。新恢复用例改用该
+ 不消耗实际 `requests`；既有 `with_headers` 用空预热脚本保持原行为。新恢复用例改用该
   函数，按 `generate != false` 筛出实际截断/恢复请求，不再把预热包当首请求。验证：
   默认特性恢复回归 1/1、正常增量 1/1；`--features rust-rig` 重新编译恢复回归 1/1
   （Server request log 显示实际仅两请求）；`cargo check --workspace --tests` 通过；
   适配器全量 unit 2784/2784、`tsc --noEmit` 通过。当前 npm 仍为 0.18.93 / 1.2.79。
+
+### 7.10 第五次 Codex 复核修正（2026-12-20 晚，未发版）
+
+- `CodexSessionToolCalls` 把背景判定拆成独立 `background: commandExecution.processId !==
+  null`，不再用 `hasTerminal` 代替。终端字段 `hasTerminal` 仍决定 `terminal_exit`。
+  completed/failed 轮的 `clearExceptBackground` 保留真实后台；`processId:null` 的旧轮
+  前台命令在轮结束清理，旧 D2 不误报测试仍通过。`finishOutstandingExceptBackground`
+  对带终端前台项补 `_meta.terminal_exit`，新增单测覆盖。
+- provider restart：`finishOutstandingToolCalls` 不再接收当前 `turnId`，直接
+  `openToolCalls.finishOutstanding(message)` 失败所有仍留存项（旧轮带 processId 后台 +
+  当前前台），并通过早卡别名和 `releaseCall` 收尾；已完成项已由 `item/completed` 删除。
+  新增 v1 AIR 回归：旧轮 `seg-old` 后台 + 新轮 `work-new` 前台同时运行后 `providers/set`，
+  断言两者都出现 `failed`，`seg-old` 使用原早卡 id，无 `call-old` 泄漏且别名清除。
+- 失败轮拆分：新增 `finishFailedTurnToolCalls`（`finishOutstandingExceptBackground` +
+  未接管早卡清理，文案 “the turn ended before it finished.”），替换
+  `trackCodexTurnCompletion` 非 prompt 分支和 `sendIdle` prompt 分支的引擎退出清理。
+  新增 v2 unowned 与 v2 prompt-owned 两条 `outputLimitExceeded` 回归，均让后台
+  `bg-old`（processId 42）跨成功轮存活、下一轮失败时 `fg-fail` 变 failed，而 `bg-old`
+  从未 failed、无 process-exited 文案，后续真实 `item/completed` 正常变为 completed。
+- 最终验证：适配器完整 unit 2788/2788、`tsc --noEmit` 0；定向早期/失败/重启/compaction
+  110/110（包含 subagent 与 collab 路由）。引擎、客户端本轮未动；npm 仍 `0.18.93` /
+  `1.2.79`。

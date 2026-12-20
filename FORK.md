@@ -2385,9 +2385,11 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 
 - **后台调用跨成功轮保留并随重启收尾**：`CodexEventHandler` 在 completed/failed 轮结束
   都保留 `openToolCalls` 中的后台命令（仅 interrupted 全清）；因此后台命令跨过一次或多次
-  成功轮后，`providers/set` 仍能失败它并发终态。重启时有前台 turn 则把当前 turn id 传给
-  `finishOutstanding`，只收尾被截断的当前轮，不误伤更早结束轮；无前台 turn 则收尾全部留存
-  后台调用。新增成功轮后重启、失败轮后成功轮再重启的 v1 AIR 回调和 v2 completed-turn 回归。
+  成功轮后，`providers/set` 仍能失败它并发终态。第五次复核更正：后台进程以
+  `commandExecution.processId != null` 识别（`hasTerminal` 只决定终态是否带
+  `terminal_exit`），重启无条件收尾全部留存项而不按当前 turnId 排除旧轮；已完成条目在
+  `item/completed` 时删除。新增成功轮后重启、失败轮后成功轮再重启的 v1 AIR 回调和 v2
+  completed-turn 回归。
 - **尚未交接条目的早卡重启收尾去重**：`ToolCallStarts.finishOutstanding` 对没有对应
   `openToolCalls` 条目的未终态早卡直接按 `startId` 发 `failed` 并移除映射；已被真实条目
   接管的卡（`callId` 或 `startId` 在 `openToolCalls` 中）跳过，由条目清理经别名下发
@@ -2400,6 +2402,32 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   后均通过，原有正常增量 WS 用例在同次默认特性下通过；全仓
   `cargo check --workspace --tests` 4m11s 通过。适配器全量单测 2784/2784，
   `tsc --noEmit` 通过。
+
+第五次复核（2026-12-20 晚，未发版）：
+
+- **后台进程与“拥有终端字段”分离**：`CodexSessionToolCalls` 条目增加独立 `background`，
+  仅 `commandExecution` 且 `processId != null` 视为可跨轮后台；`hasTerminal` 仅用于终态
+  `_meta.terminal_exit`。普通 foreground shell（`processId:null`）在 completed/failed 轮
+  按前台失败/清理；`finishOutstandingExceptBackground` 也给带终端的 foreground 失败更新
+  补 `terminal_exit`。旧 D2 `exec-1`（`processId:null`）在 turn-a 结束即清除，后续新轮
+  重启不再误报；真实带 `processId` 的后台跨轮保留。
+- **引擎退出收尾全部留存后台**：provider restart 调无 `turnId` 过滤的
+  `finishOutstanding`，所以即使新前台轮正在运行，旧轮仍由旧引擎持有的后台进程也会被
+  `failed` 并按早卡别名发原 `startId`，同时 `releaseCall` 释放 callId 别名；已完成条目
+  已在 `item/completed` 删除，不会重报。新增 v1 AIR 回归：旧轮 `seg-old/call-old`
+  后台（`processId:"42"`）+ 新轮 `work-new` 前台同时重启，断言两者都失败、无 `call-old`
+  泄漏且别名清除。
+- **普通/prompt 失败轮不再冒充引擎退出**：新增 `finishFailedTurnToolCalls`，只对
+  `finishOutstandingExceptBackground` 和未接管早卡发 “Tool call failed: the turn ended
+  before it finished.”，保留运行中后台进程等真实 `item/completed`。非 prompt v2 的
+  `trackCodexTurnCompletion` 与 prompt-owned 的 `sendIdle` 都改用该分支；引擎退出的
+  `finishOutstandingToolCalls` 只留给 provider restart。新增 unowned 和 prompt-owned 两条
+  `outputLimitExceeded` 回归：旧后台 `bg-old` 跨成功轮后经失败轮从未被判 `failed`、
+  不出现 process-exited 文案，并在真实完成时落到 `completed`；本轮前台 `fg-fail` 被
+  `failed`。新增终端前台命令分类单测。
+- 验证：适配器全量单测 2788/2788、`tsc --noEmit` 通过；定向
+  `CodexSessionToolCalls` / provider-restart / session-compaction / tool-call-starts /
+  prompt-v2 97/97 通过。本轮未改引擎或客户端，npm 仍为 `0.18.93` / `1.2.79`。
 
 ## 8. 版本与发布
 
