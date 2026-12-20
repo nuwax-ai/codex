@@ -433,3 +433,20 @@ Codex 复核发现并已修：
 - 最终验证：适配器完整 unit 2789/2789、`tsc --noEmit` 0；定向早期/失败/重启/compaction
   110/110（包含 subagent 与 collab 路由）。引擎、客户端本轮未动；npm 仍 `0.18.93` /
   `1.2.79`。
+
+### 7.11 第六次 Codex 复核修正（2026-12-20 深夜，未发版）
+
+- 后台判定去静态 processId：`commandProcessId` 只提取候选 PID；`CodexSessionToolCalls`
+  通过 `applyConfirmedLiveProcesses(liveMap)` 以 `thread/backgroundTerminals/list` 的
+  `itemId -> processId` 双匹配决定是否跨轮保留。`CodexBackgroundTerminalTasks` 新增
+  `liveTerminals` 缓存，`handleNotification(turn/completed)` 对 AIR 会话 await 现有
+  `reconcile`（复用一次列表查询，不增加异步任务调用数），非 AIR 会话用 raw
+  `queryLiveTerminals` 抓取；真实 appServer 尚无缓存时返回空确认集，只有无
+  `backgroundTerminalPages` 的纯单测 mock 才回退候选 processId。appServer 替换清缓存，
+  列表失败置空确认集。`CodexEventHandler` 在 turn/completed 清理前应用确认结果。
+- 自动 crashed 回调在 `activePrompts` 不含会话时调用 `finishOutstandingToolCalls`；
+  活动 prompt 仍走 `finishPromptAfterAppServerLoss` 及其既有取消顺序。新增 idle v1 AIR
+  自动崩溃测试（`recovery.test.ts`）。
+- 更新/新增测试：所有真实后台保留回归显式 mock 背景终端列表；新增失败轮 `echo-fg`、
+  完成轮 `echo-old`+重启、无 PID 匹配/空列表/回退单测、idle crash AIR 回归。适配器全量
+  unit 2793/2793、`tsc --noEmit` 通过；引擎/客户端未动，npm 仍 `0.18.93` / `1.2.79`。

@@ -2385,11 +2385,11 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 
 - **后台调用跨成功轮保留并随重启收尾**：`CodexEventHandler` 在 completed/failed 轮结束
   都保留 `openToolCalls` 中的后台命令（仅 interrupted 全清）；因此后台命令跨过一次或多次
-  成功轮后，`providers/set` 仍能失败它并发终态。第五次复核更正：后台进程以
-  `commandExecution.processId` 非空字符串识别（`hasTerminal` 只决定终态是否带
-  `terminal_exit`），重启无条件收尾全部留存项而不按当前 turnId 排除旧轮；已完成条目在
-  `item/completed` 时删除。新增成功轮后重启、失败轮后成功轮再重启的 v1 AIR 回调和 v2
-  completed-turn 回归。
+  成功轮后，`providers/set` 仍能失败它并发终态。第五次曾按非空 `processId` 判定后台，
+  第六次更正为以引擎 `thread/backgroundTerminals/list` 确认的 `itemId + processId` 存活项
+  为准；`hasTerminal` 只决定终态是否带 `terminal_exit`。重启无条件收尾全部留存项而不按
+  当前 turnId 排除旧轮；已完成条目在 `item/completed` 时删除。新增成功轮后重启、失败轮后
+  成功轮再重启的 v1 AIR 回调和 v2 completed-turn 回归。
 - **尚未交接条目的早卡重启收尾去重**：`ToolCallStarts.finishOutstanding` 对没有对应
   `openToolCalls` 条目的未终态早卡直接按 `startId` 发 `failed` 并移除映射；已被真实条目
   接管的卡（`callId` 或 `startId` 在 `openToolCalls` 中）跳过，由条目清理经别名下发
@@ -2406,8 +2406,8 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 第五次复核（2026-12-20 晚，未发版）：
 
 - **后台进程与“拥有终端字段”分离**：`CodexSessionToolCalls` 条目增加独立 `background`，
-  仅 `commandExecution` 且 `processId` 为非空字符串视为可跨轮后台（缺失/空/`null`
-  都按前台处理）；`hasTerminal` 仅用于终态
+  第五次按 `commandExecution` 且 `processId` 非空视为可跨轮后台（第六次已改为引擎存活
+  列表确认，见下）；`hasTerminal` 仅用于终态
   `_meta.terminal_exit`。普通 foreground shell（`processId:null`）在 completed/failed 轮
   按前台失败/清理；`finishOutstandingExceptBackground` 也给带终端的 foreground 失败更新
   补 `terminal_exit`。旧 D2 `exec-1`（`processId:null`）在 turn-a 结束即清除，后续新轮
@@ -2429,6 +2429,28 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 - 验证：适配器全量单测 2789/2789、`tsc --noEmit` 通过；定向
   `CodexSessionToolCalls` / provider-restart / session-compaction / tool-call-starts /
   prompt-v2 97/97 通过。本轮未改引擎或客户端，npm 仍为 `0.18.93` / `1.2.79`。
+
+第六次复核（2026-12-20 深夜，未发版）：
+
+- **后台状态改为引擎确认的存活 PID**：实测 unified exec 对所有命令启动时都给非空
+  `processId`（只读 `echo` 也有），不能静态据此判后台。`CodexSessionToolCalls` 改存候选
+  `processId`，在 `turn/completed` 前由 `CodexBackgroundTerminalTasks` 查询/等待引擎
+  `thread/backgroundTerminals/list`，只把 `itemId` 与 `processId` 同时匹配的条目
+  `applyConfirmedLiveProcesses` 标为后台；AIR asyncTasks 启用时复用同一次列表查询，
+  非 AIR 会话也抓取存活列表供判断。真实引擎返回空列表把 `echo` 判为前台：失败轮会收到
+  failed，成功轮即清除，之后 provider 切换不再误报；无 appServer 查询能力的纯单测夹具
+  保留按候选 processId 回退。列表在 appServer 替换/清理时失效，查询错误按未确认处理。
+- **自动 crashed 路径收尾普通工具卡**：`AppServerRecovery` 的 `crashed` 回调对所有**没有
+  活动 prompt** 的会话调用 `finishOutstandingToolCalls`，与 `providers/set` 共用 open item
+  + 早卡 + 别名释放；活动 prompt 保留其自身的 crash cleanup/取消顺序，避免重复发布
+  failed 更新干扰 `session/cancel`。新增空闲 ACP v1 AIR 会话崩溃回归：早卡 `seg-bg` 在
+  未发生 `providers/set` 的自动崩溃后收到原 `startId` 的 `failed`（进程退出文案）。
+- 新增回放回归：`processId` 非空但 `item/completed` 缺失的短命令，失败轮
+  `echo-fg` 收到 failed；成功轮 `echo-old` 被清除且随后 provider 重启不再误报。原后台
+  回归均显式 mock `thread/backgroundTerminals/list` 返回存活项，新增动态确认单测
+  （itemId/processId 双匹配、列表清空、无查询能力回退）。
+- 验证：适配器全量单测 2793/2793、`tsc --noEmit` 通过。本轮未改引擎或客户端，npm 仍为
+  `0.18.93` / `1.2.79`。
 
 ## 8. 版本与发布
 
