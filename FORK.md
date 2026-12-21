@@ -2479,6 +2479,28 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   error/empty 后台卡迟到完成），async-tasks 增补 4 条跳过/失败保留/旧代次回归。引擎、
   客户端本轮未动；npm 仍 `0.18.93` / `1.2.79`。
 
+第八次复核（2026-12-21 上午，未发版）：
+
+- **首次后台确认不确定也保留卡片与早卡别名**：`CodexSessionToolCalls` 为带候选
+  `processId` 的未确认命令增加 `uncertain` 状态。`applyConfirmedLiveProcesses` 未命中
+  存活列表（报错、超时、空列表或 PID 不匹配）时只标记不确定，不再把它当作已证实的前台
+  失败；`finishOutstandingExceptBackground`、`clearExceptBackground` 与
+  `backgroundIds()` 都保留这些条目及其 `ToolCallStarts` 别名。真实 `item/completed`
+  按早卡 `startId` 完成一次并释放别名；只有引擎退出/会话关闭才失败清理。失败轮、成功轮
+  与 prompt 收尾均已覆盖；原先“echo-fg 轮末直接 failed / echo-old 完成后重启不 failed”
+  两条回归按新契约更新为“保留到真实完成或引擎退出”。
+- **超时后的分页共享截止与取消**：`CodexBackgroundTerminalTasks.queryLiveTerminals`
+  在 1 秒截止时通过 `AbortController` 把超时传入 `backgroundTerminalPages`；分页循环在
+  每页前后检查 `signal.aborted` 与 `deadline`，迟到的第一页即使带 `nextCursor` 也不再
+  请求第二页。`CodexAppServerClient.threadBackgroundTerminalsList` 支持
+  `vscode-jsonrpc` `CancellationToken`，`backgroundTerminalPages` 在信号中止时取消正在
+  等待的 RPC（底层 `MessageConnection.sendRequest` 据此发送 `$/cancelRequest`），并把
+  取消错误归一为超时错误；不支持取消的测试 mock 仍会被分页循环的截止检查截断。
+- 验证：适配器全量单测 2807/2807、`tsc --noEmit` 通过；定向 69/69 通过（新增首轮
+  error/timeout/empty 三元回归、失败 prompt 1 秒内 idle 并有界收尾、超时后取消令牌置位
+  且迟到带 cursor 首面不触发第二页、未确认候选跨清理保留及引擎退出清理单测）。引擎与
+  客户端代码未动，未发布新版本；npm 仍 `0.18.94` / `1.2.80`。
+
 ## 8. 版本与发布
 
 **`v0.18.94` → `1a8512bb8c` 已发布（2026-12-21，Gitea run 463）**：发布 Responses WebSocket
