@@ -2626,6 +2626,30 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `21b0ccb0`；仍未推送/未开 PR。平台改动仍为未提交工作树；未部署、未重建 dist、未做
   Electron/真实 Qwen4 验收。
 
+第十四次复核（2026-12-21，补三处边界；引擎与适配器未改，npm 仍 0.18.95）：
+
+- **本地无可见正文时用同一失败快照补最终回答**（前端 `062de26560`）：快照合并补失败
+  原因时分别判断本地 `finalResult.outputText` 与 `text` 的可见正文；二者都不可见且 incoming
+  同轮失败快照有可见回答时，最终回答采用快照回答并追加一次展示原因，本地 `message.text`
+  仍保留工具轨迹/原排版并追加原因；重复合并幂等。此前仅用本地空白/标签文本会令 V2 只剩
+  错误提示。新增回归；外层 pin 提交 `89eb459d`，未推送/未开 PR。
+- **平台统一实时与落库错误展示文案**（平台工作树）：`AgentExecutor` 抽出
+  `resolveErrorDisplayMessage(agentContext, e)`（空/纯空白异常消息回退同一本地化
+  `InternalError` 文案）；`AgentExecutor.chatError` 的持久化 `errorMessage` 与
+  `ChatApplicationServiceImpl` 实时 `ERROR` 事件都调用它，不再一边本地化文案、一边异常类名。
+  新增空消息异常一致性单测。
+- **模型历史剔除 Unicode/HTML 空白失败助手消息**（平台工作树）：`ChatMessageDto` 判定
+  失败助手是否有可见正文时，补充 `&nbsp;/&#160;/&#xA0;`（大小写不敏感）、Unicode
+  `isWhitespace/isSpaceChar`（含 U+00A0/U+3000）与零宽字符处理；只影响是否转换为模型历史，
+  不改写有正文消息发给模型的原文。新增 U+00A0、全角空格、零宽字符、`<p>&#xA0;</p>`/
+  `<p>&nbsp;</p>` 等跳过与可见原文保留回归。
+- 验证：前端 conversation 全套 176 文件/1803 通过、6 skipped，`conversation` 类型检查
+  138 文件 0 diagnostics，`lint:arch` 通过；平台 `core-application`（含改动）编译
+  `BUILD SUCCESS`，定向 JUnit **10/10** 通过。客户端本地分支
+  `codex/fix-failed-turn-terminal-state` HEAD `062de26560`，外层 pin `89eb459d`；平台
+  改动（`core-application`、`core-infra`、`core-adapter`、pom 与测试）仍在工作树未提交；
+  未部署/未重建前端 dist/未做 Electron 或真实 Qwen4 验收。
+
 ## 8. 版本与发布
 
 **`v0.18.95` → `05a714fc9e` 已发布（2026-12-21，Gitea run 470）**：发布工具截断恢复约束
