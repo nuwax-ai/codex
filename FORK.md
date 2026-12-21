@@ -2742,6 +2742,34 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `startsWith("Edit")` 的路径拼接与 `kind: edit` 判断均兼容 `Edit`。适配器仓库（含 `docs`、
   测试数据、`scripts`）无旧标题残留；版本号由 release-please 按提交管理，未手改。
 
+第十八次复核（2026-12-21，修 Codex 指出的三处；引擎、适配器、平台未再改）：
+
+- **[P1] 标题改 `Edit` 不能让旧审批规则失配**（外层仓库 `fdfc0c99`，agent-kit +
+  Electron 桥接测试）：agent-kit `extractToolNameValues` 取 `firstWord(title)`，
+  `extractMatchTargets` 取完整 title；`Edit files`/`Editing files` 的规则失配后会回落到
+  会话默认策略，默认更宽松时等于绕过审批。新增 `legacyToolTitleAliases`：仅当
+  `title.trim()==="Edit"` 且 `kind==="edit"` 时补 `Edit files`/`Editing files` 作为匹配
+  目标，通用规则（完整标题）与带 `tool_kind` 的单目标规则都补；其他带自定义标题的
+  edit 类工具、kind 非 edit 的 `Edit` 标题不补。agent-kit 单测 **22/22**，Electron
+  permission 四个测试文件 **78/78**；`tsc` 156 个错误与改动前数量一致（renderer 既有）。
+  agent-kit 以 `file:` 依赖经 `dist` 被引用，`tsup` 重建后 inode 变化，`node_modules`
+  的硬链接仍是 11-19 的旧产物——本轮已把新 `dist` 同步过去；正式环境需 `pnpm install`
+  重新拷贝才生效。
+- **[P2] 快照恢复不重排工具轨迹**（前端 `027ff7e2bc`）：V2 按 `executeId` 去重并保留最后
+  一次出现，快照正文接在本地轨迹后会把其中重复的卡挪到末尾。新增
+  `stripProcessTagsDuplicatedIn`：接入快照正文前去掉已在本地出现的工具卡标签，只保留
+  本地没有的卡与正文；`finalResult.outputText` 同步用去重后的正文（否则重复卡会留在
+  V2 最终回答里）。新增“本地两张卡、快照只含第一张卡与完整回答”回归，验证顺序、
+  不重复与重复合并幂等。
+- **[P3] 零宽实体夹住真实 `<br>`**（同上）：`&#8203;<br>&#8203;` 原被判可见，V2 最终只剩
+  错误提示。`hasVisibleText` 改为两轮收敛：实体解码出的空白类字符保留真实字符、非空白
+  字符换成私有区占位符，去零宽后再剥边缘真实包装；因此转义的 `&#60;br&#62;` 仍是字面
+  正文，而实体空白夹住的真实 `<br>`/`<p>` 会被剥空。新增 reducer 回退回归。
+- 验证：前端 conversation 全套 176 文件/**1823** 通过、6 skipped；`conversation` 类型检查
+  0 diagnostics；`lint:arch` 通过。外层 pin 提交 `5d360019` → `nuwax@027ff7e2bc`；
+  两层均未推送/未开 PR。平台改动仍未提交；未部署、未重建 dist、未做 Electron 实机或
+  实网 Qwen4 复测。
+
 Qwen4 实网复测（2026-12-21，使用发布的 `0.18.95` 二进制，隔离 `CODEX_HOME` 与 `/tmp`
 PPT 项目副本，原始工作区未改）：
 
