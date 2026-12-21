@@ -2870,6 +2870,26 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `terminalFailureMessage`：输出上限固定文案；上下文类用说明/固定文案；`request` 类带说明用
   说明；其余通用文案、不展示 provider 原文。acp 目录 31 文件 **487 通过**，`tsc` 与基线一致。
 
+第二十二次复核（2026-12-21）：
+
++- **[P2] `category=request` 不能证明 message 是写给用户的说明**（适配器 `9a6016d2`，已推送；
++  Electron 外层 `1b47855d`）：`model_not_found` 等上游诊断同属 `bad_request/request`，上轮的
++  “request 类用说明”会把它直接展示。适配器新增 `userFacingServiceExplanation()`：只有适配器自己
++  为“已知条件、已知补救”写的句子（加密推理不可读、workspace 路由不可达）才在失败记录上带
++  `guidance`；`message` 仍是诊断文本。Electron `terminalFailureMessage` 只认 `guidance`，其余用
++  本地化通用文案。适配器 7 个快照为纯新增 `guidance`（逐条核对），全量 **2817 通过**；Electron
++  acp 目录 31 文件 **488 通过**，`tsc` 与基线一致。
++- **[P3] 前端去重删代码缩进**（前端 `c2d1eed28a`）：按匹配区间拼接，卡片正则止于标签边界，
++  跳过其后空行但保留下一行缩进；未命中原样返回；新增 `displayText.test.ts`（卡片在开头、
++  代码在前/紧跟、无命中、保留本地没有的卡）。前端全量 177 文件/**1835** 通过。
++- **前端走 PR**（用户 2026-12-21 授权“拉分支、提 PR”，不直接改主干）：分支
++  `codex/fix-failed-turn-terminal-state`（基于 `origin/main`，15 个提交）已推送，PR
++  **nuwax-ai/nuwax#327**（目标 `main`，可改 `feat-*`），请 web 前端负责人评审。外层 pin
++  更新为 `c2d1eed28a`。
++- **Electron 专用分支**（按 Codex 建议，本地未推送）：`codex/fix-acp-terminal-failure-and-approval-alias`
++  基于 `44cdad65`（已在 `origin/release/v3.5.0`），cherry-pick 6 个只含 `nuwa-electron-shell` 的提交，
++  web pin 保持基点的 `517397114c`，零非 Electron 文件。是否推送/开 PR 待用户确认合入授权。
++
 Qwen4 实网复测（2026-12-21，使用发布的 `0.18.95` 二进制，隔离 `CODEX_HOME` 与 `/tmp`
 PPT 项目副本，原始工作区未改）：
 
