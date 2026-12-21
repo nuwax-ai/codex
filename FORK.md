@@ -2695,6 +2695,22 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `7853b768`；未推送/未开 PR。平台改动仍为未提交工作树；未部署、未重建 dist、未做
   Electron 或真实 Qwen4 验收。
 
+Qwen4 实网复测（2026-12-21，使用发布的 `0.18.95` 二进制，隔离 `CODEX_HOME` 与 `/tmp`
+PPT 项目副本，原始工作区未改）：
+
+- **基础调用**：本地 `~/.nuwax-harness/config.toml` 的 `qwen4-vllm`（`qwen4-35b-a3b`，
+  `https://m10092.nuwax.com/v1`，OpenAI Chat，`thinking_off=chat_template_kwargs`）配置
+  同样通过 `exec` 使用；最小请求返回 `QWEN4_095_OK`（9112 input / 10 output tokens）。
+- **未压输出上限**：以原 `redesign_ppt/generate_ppt.py` 为输入、要求整体升级极简设计，
+  模型完成 17 次增量文件编辑，脚本通过 `py_compile` 并成功生成 14 页 9.3MB PPT。
+- **输出上限 2048 强制截断**：模型先尝试整份重写并在 `rm` 后创建骨架时触发截断；随后
+  明确转为 “I'll build this incrementally with small patches”，改用小块追加；但每个小块
+  对 2048 仍偏大，预算耗尽后按设计返回 `Output token limit reached`（不无限重试）。
+- **输出上限 4096 恢复成功**：模型先写入设计系统与前 5 页；后续大块触发截断恢复后改为
+  “Splitting into smaller patches — pages 6–8 next”，共 12 次文件编辑完成 824 行脚本
+  （原 516 行），`py_compile` 与结构/越界检查通过，成功生成 14 页 9.3MB PPT；工具序列无
+  未完成大块执行，成功结束（`rc=0`）。真实 Electron UI/平台部署仍未验收。
+
 ## 8. 版本与发布
 
 **`v0.18.95` → `05a714fc9e` 已发布（2026-12-21，Gitea run 470）**：发布工具截断恢复约束
