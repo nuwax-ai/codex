@@ -2501,6 +2501,29 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   且迟到带 cursor 首面不触发第二页、未确认候选跨清理保留及引擎退出清理单测）。引擎与
   客户端代码未动，未发布新版本；npm 仍 `0.18.94` / `1.2.80`。
 
+第九次复核（2026-12-21 上午，未发版）：
+
+- **中断只收尾被中断的 turnId**：`CodexSessionToolCalls.finishOutstandingForTurn` 仅失败
+  所属 `turnId` 等于被中断轮的条目，缺少归属的遗留条目也不误杀；`CodexEventHandler`
+  的 interrupted 分支改用该方法。旧轮保留的 uncertain/background 卡片、早卡别名均保持，
+  当前被中断轮的命令卡按 `"Tool call cancelled."` 收尾并释放自身别名；旧轮真实
+  `item/completed` 仍只向原早卡完成一次。
+- **旧 uncertain 不阻塞后续纯文本轮**：`needsLiveConfirmation(turnId)` 只在指定轮的
+  未确认候选中判断；`CodexEventHandler` 将当前轮判定与 `hasHistoricalCandidates` 传给
+  `CodexBackgroundTerminalTasks`。轮末只有本轮新增候选（或 AIR tracked task）同步等待
+  列表；旧 uncertain 走后台 `reconcile`/`captureLiveTerminals`，纯文本 v2 prompt 立即
+  `idle/end_turn`，旧候选仍保留到真实完成或引擎退出。
+- **限制未回包的列表 RPC**：`CodexAppServerClient` 用 WeakMap 跟踪每个客户端/线程的
+  在途查询与每页 RPC。`backgroundTerminalPages` 以 `awaitWithAbort` 让超时立即结束
+  迭代器并继续发送 `$/cancelRequest`；同线程已有未回包 RPC 时跳过新查询，整连接最多
+  4 个未回包列表 RPC，待原始回包/拒绝后才释放计数并允许后续查询，防止不响应引擎上
+  无限积累待响应记录。真实双端 `vscode-jsonrpc` `MessageConnection` 回归验证取消令牌
+  触发、迭代器及时失败、重叠查询不再发 RPC、回包后计数归零且新查询恢复。
+- 验证：适配器全量单测 2811/2811、`tsc --noEmit` 通过；定向 83/83 通过（新增中断旧轮
+  保留、旧 uncertain 后纯文本不等待、真实连接未回包限流与恢复、turnId 范围清理单测）。
+  本轮未改引擎取消通知处理；引擎、客户端代码未动，未发布新版本；npm 仍
+  `0.18.94` / `1.2.80`。
+
 ## 8. 版本与发布
 
 **`v0.18.94` → `1a8512bb8c` 已发布（2026-12-21，Gitea run 463）**：发布 Responses WebSocket
