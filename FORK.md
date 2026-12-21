@@ -2709,9 +2709,14 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 - **平台可见性过滤数字零宽实体**（平台工作树）：`ChatMessageDto` 通用解码十进制/十六进制
   HTML 实体（支持前导零）后再忽略 Unicode 空白/零宽码点；`&#8203;`、`&#x200B;`、`&#8204;`
   等失败正文不再产生模型历史。有正文的原文保持不改写。
+- **平台编辑工具标题整句本地化**（平台工作树）：`SandboxAgentClient.rewriteTitle` 原先对
+  以 `Edit` 开头的标题做 `replaceFirst("Edit", "编辑文件")`，会把 ACP `FileChangeReporter`
+  的 `Editing files` 改成 `编辑文件ing files`、权限请求的 `Edit files` 改成
+  `编辑文件 files`。现优先精确识别完整短语 `Editing files` / `Edit files`（保留后续路径），
+  不再落回单动词前缀替换；其它 `Edit ...` 标题保持原行为。新增 3 个标题重写回归。
 - 验证：前端 conversation 全套 176 文件/1821 通过、6 skipped；`conversation` 类型检查
   138 文件 0 diagnostics；`lint:arch` 通过；ESLint/Prettier/verify-commit 通过。平台定向
-  JUnit **11/11** 通过。客户端本地分支 HEAD `65276bd4f2`，外层 pin 提交 `ff509c31`；
+  JUnit **14/14** 通过。客户端本地分支 HEAD `65276bd4f2`，外层 pin 提交 `ff509c31`；
   未推送/未开 PR。平台改动仍未提交工作树；未部署、未重建 dist、未做 Electron 或真实
   Qwen4 复测。
 
