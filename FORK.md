@@ -2721,9 +2721,26 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `npm run typecheck` 通过。
 - 验证：前端 conversation 全套 176 文件/1821 通过、6 skipped；`conversation` 类型检查
   138 文件 0 diagnostics；`lint:arch` 通过；ESLint/Prettier/verify-commit 通过。平台定向
-  JUnit **14/14** 通过。客户端本地分支 HEAD `65276bd4f2`，外层 pin 提交 `ff509c31`；
+  JUnit **14/14** 通过。客户端本地分支 HEAD `97d370971d`（在 `65276bd4f2` 上补重复合并
+  幂等断言），外层 pin 提交 `b2c00367`；
   未推送/未开 PR。平台改动仍未提交工作树；未部署、未重建 dist、未做 Electron 或真实
   Qwen4 复测。
+
+第十七次复核的代码走查（2026-12-21，未改行为）：
+
+- 前端 `displayText` / `historyFailureStatus` / `conversationInfoMessageList` 逐行走查，并用临时
+  探针跑了 22 组可见性边界（NBSP/零宽实体的边角位置、前导零、大小写 `x`、代理项、
+  `&#60;br&#62;`、带过程的标签）与多代码块去重，结果均符合预期；`stripDisplayFailureReason`
+  去掉尾部错误块后保留 `\n\n` 属既有行为，调用方均 `trimEnd` 或只用于判空。
+- 漏收 FINAL_RESULT 的恢复分支重复合并幂等（正文与 `finalResult` 均不重复），已补断言。
+- 标题契约 `Editing files`/`Edit files` → `Edit` 的消费者核查：前端 `getToolPresentationKind`
+  以 `kind`/diff 优先、名称正则含 `edit\b`/`编辑`，不受影响；`chatUtils.isFileOperation` 的
+  `title.includes('Edit ')` 只匹配带路径的 `Edit /path`，新旧标题都不命中，无回归；
+  Electron 审批规则（agent-kit `matchToolApprovalRules`）按 `kind` 与 command/tool_name 匹配，
+  title 仅为无 `tool_kind` 规则的兜底目标之一，常规自动审批不受影响；仅当用户自写了
+  以 `Edit files`/`Editing files` 为 glob 的无 kind 规则时需要改成 `Edit`。平台
+  `startsWith("Edit")` 的路径拼接与 `kind: edit` 判断均兼容 `Edit`。适配器仓库（含 `docs`、
+  测试数据、`scripts`）无旧标题残留；版本号由 release-please 按提交管理，未手改。
 
 Qwen4 实网复测（2026-12-21，使用发布的 `0.18.95` 二进制，隔离 `CODEX_HOME` 与 `/tmp`
 PPT 项目副本，原始工作区未改）：
