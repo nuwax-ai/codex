@@ -2829,6 +2829,25 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 - 外层 pin `6426ba8f` → `nuwax@caf70a0fc1`；前端两层与 Electron 改动均本地提交，未推送/未开 PR。
   agent-kit `dist` 已重建并同步到本机 `node_modules`（其他环境需 `pnpm install`）。
 
+第二十次复核（2026-12-21，修 Codex 指出的三处；引擎、平台未改）：
+
+- **[P2] 通用错误同时作为助手正文下发**（适配器 `726f4a87`，已推送 `origin/dev`；Electron 外层
+  `e7919e00`）：新增通用客户端能力 `_meta.codex.terminalFailureMeta: true`（`docs/air-extensions.md`
+  已记）。声明者与 AIR typed 客户端同契约：终态 `error` 通知不再回退成 `agent_message_chunk`
+  文本，失败只挂在 prompt 结果 `_meta.codex.sessionFailure`；未声明的旧客户端保持原文本可见性。
+  能力由 server 在两处构造 `CodexEventHandler` 时显式传入（末尾可选参数，既有调用不受影响）。
+  Electron 初始化声明该能力。真实链路复验（探针同样声明）：失败轮 `transport_lost`、无助手文本；
+  正常编辑轮照常回答。适配器全量 **2816 通过**、typecheck 通过。
+- **[P2] 审批别名开关依赖 agent 自报名**（Electron `e7919e00`）：开启条件改为
+  `agentInfo.name` 匹配 **且** 本机启动配置 `engineName === "nuwax-harness"` 且无
+  `customEngineCommand`；agent-kit `legacyToolTitleAliases` 另要求请求带非空 `locations`
+  （真实 harness 权限报文带路径、无 rawInput；其他引擎缺 `file_path` 时的 `Edit` 不带
+  locations，不被别名）。Electron permission 相关 4 文件 **54 通过**；`tsc` 错误数与基线一致。
+- **[P3] 去重压缩无关空行**（前端 `1b8f0db20e`）：`stripProcessTagsDuplicatedIn` 只替换命中的
+  卡片区间（开头为 `''`，否则 `'\n\n'`），去掉全局 `\n{3,}` 压缩，仅剥首部空白；新增“重复卡
+  后跟含多空行的代码块”回归。前端全量 176 文件/**1825** 通过。
+- 外层 pin `245530f4` → `nuwax@1b8f0db20e`；前端两层与 Electron 改动均本地提交，未推送/未开 PR。
+
 Qwen4 实网复测（2026-12-21，使用发布的 `0.18.95` 二进制，隔离 `CODEX_HOME` 与 `/tmp`
 PPT 项目副本，原始工作区未改）：
 
