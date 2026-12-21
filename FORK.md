@@ -2695,7 +2695,7 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `7853b768`；未推送/未开 PR。平台改动仍为未提交工作树；未部署、未重建 dist、未做
   Electron 或真实 Qwen4 验收。
 
-第十七次复核（2026-12-21，补四处边界；引擎、适配器未改，npm 仍 0.18.95）：
+第十七次复核（2026-12-21，补四处边界并统一编辑工具标题；引擎未改，npm 仍 0.18.95）：
 
 - **漏收 FINAL_RESULT 的快照恢复同时给 V1 补快照正文**（前端 `65276bd4f2`）：
   `canRecoverInterruptedAnswer` 保留本地工具/过程标签时，若本地轨迹没有可见回答正文，
@@ -2714,6 +2714,11 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   的 `Editing files` 改成 `编辑文件ing files`、权限请求的 `Edit files` 改成
   `编辑文件 files`。现优先精确识别完整短语 `Editing files` / `Edit files`（保留后续路径），
   不再落回单动词前缀替换；其它 `Edit ...` 标题保持原行为。新增 3 个标题重写回归。
+- **ACP 适配器统一编辑标题**（适配器 `39c33adb`，已推送 `origin/dev`）：
+  `FileChangeReporter` 的 `FILE_CHANGE_TITLE` 由 `Editing files` 统一为精确的 `Edit`，
+  标准通道权限标题也由 `Edit files` 统一为 `Edit`；完成态仍只更新 `status`。同步更新
+  AIR/普通通道快照及 `docs/air-extensions.md`；全量 **2814/2814 通过（39 skipped）**、
+  `npm run typecheck` 通过。
 - 验证：前端 conversation 全套 176 文件/1821 通过、6 skipped；`conversation` 类型检查
   138 文件 0 diagnostics；`lint:arch` 通过；ESLint/Prettier/verify-commit 通过。平台定向
   JUnit **14/14** 通过。客户端本地分支 HEAD `65276bd4f2`，外层 pin 提交 `ff509c31`；
