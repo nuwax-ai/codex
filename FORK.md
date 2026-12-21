@@ -2580,6 +2580,24 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   单页调用拒绝回归；适配器全量单测 2814/2814、`tsc --noEmit` 通过。平台 `pom.xml` 重复
   `app-platform-file-sdk` 依赖也已移除。
 
+第十二次复核（2026-12-21，修正第十一次的两处展示/上下文缺陷；引擎与适配器未改，npm 仍 0.18.95）：
+
+- **带工具标签的流式正文与完整最终回答分开更新**（前端 `eb7c092436`）：ERROR 到达时
+  `message.text`（含工具/过程标签的流式正文）与 `finalResult.outputText`（完整最终回答）
+  各自独立追加一次错误，不再按原始字符串长度二选一；仅流式正文为空时前者回退到最终回答。
+  从而工具标签撑长流式字符串时也不会覆盖 FINAL_RESULT 已补齐的完整正文。新增该反例回归；
+  前端 conversation 全套 176 文件/1797 通过、`conversation` 类型检查 137 文件 0
+  diagnostics、`lint:arch` 通过。客户端本地分支 `codex/fix-failed-turn-terminal-state`
+  含 `d135e86811` + `eb7c092436`，外层 pin 为 `e645cb48`，未推送/未开 PR。
+- **失败原因单独保存，不进入下一轮模型上下文**（平台工作树）：`ChatMessageDto` 新增展示用
+  `errorMessage`；`AgentExecutor.chatError` 的非取消失败轮只把实际生成正文（空正文保存空串）
+  写入 `text`，错误原因写入 `errorMessage`，仍用 `finished=true` + `finishReason=ERROR`
+  标记失败；取消轮不写失败标记或原因。`ChatMessageDto.toMessages` 仍只转换 `text`，模型历史
+  不再包含「模型输出达到上限」等 UI 提示。前端历史水合按 `finishReason=ERROR` 恢复 Error，
+  并用 `errorMessage` 补展示正文与最小 `finalResult.error/outputText`（无正文用 fenced 形态，
+  已有尾部同文案不重复）。平台定向 JUnit 7/7 通过（含部分正文/空正文的模型上下文断言）；
+  未部署平台、未重建前端 dist，未做 Electron/真实 Qwen4 验收。
+
 ## 8. 版本与发布
 
 **`v0.18.95` → `05a714fc9e` 已发布（2026-12-21，Gitea run 470）**：发布工具截断恢复约束
