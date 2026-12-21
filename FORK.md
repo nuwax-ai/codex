@@ -2653,6 +2653,24 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   改动（`core-application`、`core-infra`、`core-adapter`、pom 与测试）仍在工作树未提交；
   未部署/未重建前端 dist/未做 Electron 或真实 Qwen4 验收。
 
+第十五次复核（2026-12-21，补两处前端可见性边界；引擎、适配器、平台均未改，npm 仍 0.18.95）：
+
+- **快照合并前剥除已追加失败提示再判断本地正文**（前端 `cccdabe925`）：新增
+  `stripDisplayFailureReason`，在快照补失败原因的分支里先去掉本地尾部同一展示错误，再判
+  断本地 `finalResult.outputText` / `text` 是否有可见正文。这样先收到 ERROR 时本地即使
+  只有「工具标签 + 错误提示」，也不会被误判为已有正文，仍会采用同一失败快照中的完整回答；
+  本地工具轨迹与错误提示保留且不重复。新增 ERROR 先到再合并快照的回归，原有先快照/后
+  ERROR、无可见正文回退和幂等回归保持通过。
+- **前端可见性判断忽略零宽字符及 HTML 实体**（同提交）：`displayText` 可见性检查补充
+  字面 U+200B/200C/200D/U+2060/U+FEFF 与 `&#x200B;`/`&#8203;`/`&ZeroWidthSpace;` 等
+  实体；只在判定时忽略，不改写最终选中的正文原文。最终回答仅 `\u200B` 或
+  `<p>&#x200B;</p>`/`<p>&#8203;</p>` 时回退已流出正文并保留排版。新增回归。
+- 验证：前端 conversation 全套 176 文件/1808 通过、6 skipped；`conversation` 类型检查
+  138 文件 0 diagnostics；`lint:arch` 通过；ESLint/Prettier/verify-commit 通过。平台未再改，
+  沿用本轮定向 JUnit 10/10 与 `core-application` 编译通过结果。客户端本地分支
+  `codex/fix-failed-turn-terminal-state` HEAD `cccdabe925`，外层 pin 提交 `8ddc9f74`；
+  未推送/未开 PR。未部署、未重建 dist、未做 Electron 或真实 Qwen4 验收。
+
 ## 8. 版本与发布
 
 **`v0.18.95` → `05a714fc9e` 已发布（2026-12-21，Gitea run 470）**：发布工具截断恢复约束
