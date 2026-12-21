@@ -2890,6 +2890,25 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 +  基于 `44cdad65`（已在 `origin/release/v3.5.0`），cherry-pick 6 个只含 `nuwa-electron-shell` 的提交，
 +  web pin 保持基点的 `517397114c`，零非 Electron 文件。是否推送/开 PR 待用户确认合入授权。
 +
+适配器 1.2.81 发布（2026-12-21，用户授权“检查无误即发布到 npm”）：
+
++- 范围：`fork-codex-acp-ts` dev 上自 1.2.80 后的 8 个提交（含 4 个本轮：标题统一 `Edit`、
++  legacy 客户端终态失败透出、`terminalFailureMeta` 能力、`guidance` 标记）。引擎无代码变化，
++  不重发；Gitea 上没有适配器仓库（`ci/codex-acp-ts` 不存在），沿用该仓库既有的 GitHub Actions
++  tag 驱动发布（与 1.2.80 相同），不是 Gitea 流水线。
++- 发布提交 `7083e061 Release v1.2.81`：适配器 1.2.81、锁定引擎 0.18.94 → **0.18.95**、lock 重新
++  生成、使用指南补说明；annotated tag `v1.2.81`。run `50801569701` verify → publish-to-npm →
++  create-release 全绿。
++- 发布前检查：typecheck、全量 **2817** 通过、clean build；**用构建产物 `dist/index.js`**（非源码）
++  跑真实 Qwen4 三条路径——正常编辑 `end_turn`/标题 `Edit`、声明能力的失败轮
++  `_meta.codex.sessionFailure {transport_lost}` 且无助手文本、read-only 权限请求标题 `Edit`。
++- 发布后核实：公共 npm `latest=1.2.81`（npm 处理约 3 分钟后可见）；tarball shasum
++  `2727559aaed8…` 与 CI 日志一致；包内版本 1.2.81、引擎依赖 0.18.95、4 个文件；发布包
++  `dist/index.js` 与本地验证过的构建 **sha256 逐字节相同**；隔离安装后 ACP initialize 返回
++  `version: 1.2.81`。
++- 待办：Electron 锁文件仍为 1.2.80，需升级到 1.2.81 后才能做安装包验收（1.2.80 会忽略
++  `terminalFailureMeta` 并保持旧行为）。
++
 Qwen4 实网复测（2026-12-21，使用发布的 `0.18.95` 二进制，隔离 `CODEX_HOME` 与 `/tmp`
 PPT 项目副本，原始工作区未改）：
 
