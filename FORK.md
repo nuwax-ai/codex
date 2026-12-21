@@ -2545,9 +2545,10 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   用户轮每个后续请求都追加 transient developer `OUTPUT_TOOL_RETRY_INSTRUCTION`
   （禁止整份重写/删除重建，改为少量增量编辑并逐步验证）；不写历史、不跨用户轮、
   不消耗额外预算，`MAX_OUTPUT_RECOVERIES` 仍为 2，半截补丁仍永不执行。Chat/Responses
-  两条线截断错误文案同步强化。定向测试：core 3/3、codex-api 1/1、rust-rig bridge 1/1
-  通过；`cargo check` 编译通过。集成 rig 测试因本机编译/网络夹具超时未完成，未做实网
-  Qwen4 复测；用户下次 `make harness-local` 会重新构建本地引擎验证实际模型行为。
+  两条线截断错误文案同步强化。定向测试：core 单测 3/3、codex-api 1/1、rust-rig bridge
+  1/1、core `rig_output_cap` 集成（`--features rust-rig`，含半截工具不执行与重试约束
+  断言）1/1 通过。未做实网 Qwen4 复测；用户下次 `make harness-local` 会重新构建本地
+  引擎验证实际模型行为。
 - **失败轮绿勾/重复错误文案**（客户端与平台改动待按分支流程提交）：平台
   `SandboxAgentClient` 错误分支只通过 `AgentException` 结束失败轮，不再先发
   `finished=true` 的错误正文；前端 `nuwax` 的 `reduceTerminalEvent` 对 ERROR 文案与
