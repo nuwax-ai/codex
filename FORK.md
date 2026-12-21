@@ -2791,7 +2791,7 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   本地 `rcoder` 检出里 `agent_session_notify.rs` 把 ACP `tool_call` update 整体序列化为
   `data`（title 原样透传），`SessionPromptError` 形态为 `sessionPromptEnd`+`sub_type=error`+
   `data.message`，与平台消费端一致。沙箱实际部署的中间层版本未能在本地确认。
-- **[未修] 通用失败轮对 legacy 客户端不可见**：把模型端点指向不通地址，引擎重试 5 次后
+- **通用失败轮对 legacy 客户端不可见（已于第十九次修复，见下）**：把模型端点指向不通地址，引擎重试 5 次后
   app-server 发 `turn/completed {status:"failed", error}`（直调 `exec` 也是 `turn.failed`、
   退出码 1），但适配器对未声明 AIR `sessionFailure` 能力的客户端按既有设计返回
   `{"stopReason":"end_turn"}`，`_meta` 只有 `quota`；错误仅在非标准的
@@ -2803,6 +2803,31 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   客户端在 prompt 结果 `_meta.codex.sessionFailure` 透出通用失败，且 Electron
   `shouldFailTurn` 对通用失败也判失败（或 Electron 声明该能力）。
 - 本轮未做：Electron 实机 UI、平台部署、前端用真实捕获数据跑渲染（仅单测）。
+
+第十九次复核（2026-12-21，修 Codex 指出的三处；引擎、平台未改）：
+
+- **[P1] 通用失败轮显示为正常完成**（适配器 `2c4ff94b`，已推送 `origin/dev`；Electron 外层
+  `bca1ad64`）：适配器 `handleFailedTurn` 不再因客户端未声明 AIR `sessionFailure` 能力而跳过，
+  凡 app-server 确认 `turn/completed.status=failed` 都记录终态失败；`turn.error` 为空时用同轮
+  终态 `error` 通知里的真实原因定 kind。`legacyTerminalFailureMeta` 对全部 kind 放行，失败挂在
+  prompt 结果 `_meta.codex.sessionFailure`；legacy 客户端的 `stopReason` 仍为 `end_turn`、仍不发
+  `session_failure` 更新、鉴权失败仍走 `authRequired` 拒绝。通用失败保留原先"伪装成功"路径里
+  的会话兜底标题（仅普通提示词路径；斜杠命令路径与上下文/输出上限三种特例不变）。标准 ACP v2
+  客户端的 idle/error 状态因此带上失败详情（13 个快照纯新增，已逐条目视核对后接受）。
+  Electron：`shouldFailTurn` 对任何带 kind 的终态失败判失败（`rate_limited` 在结果上即“重试
+  耗尽”）；新增 `providerFailureMessage`（中英），非上下文类失败不再落到“上下文窗口不足”
+  文案，也不展示 provider 英文原文。真实链路复验：端点不通 → 结果
+  `_meta.codex.sessionFailure {kind: transport_lost, category: connection}`，Electron 判
+  `shouldFail=true`；正常编辑轮仍 `end_turn`、无 `sessionFailure`。适配器全量 **2815 通过**、
+  typecheck 通过；Electron permission/session-failure 相关 30 文件 **474 通过**。
+- **[P2] 审批别名作用域**（agent-kit + Electron `bca1ad64`）：别名改为调用方显式开启
+  （`legacyFileEditTitleAliases`），默认不补；带 `tool_kind` 的规则恢复只匹配原有字段；
+  `AcpPermissionCoordinator` 仅在握手 `agentInfo.name` 为 `@nuwax-ai/nuwax-harness-acp-ts`
+  时开启，销毁时复位。其他引擎的 `Edit` + `kind: edit` 请求不再命中旧规则。
+- **[P3] 快照去重破坏 Markdown 换行**（前端 `caf70a0fc1`）：删除重复工具卡时用空行顶替，
+  保持块边界；新增“说明段、重复卡、列表”回归。前端全量 176 文件/**1824** 通过。
+- 外层 pin `6426ba8f` → `nuwax@caf70a0fc1`；前端两层与 Electron 改动均本地提交，未推送/未开 PR。
+  agent-kit `dist` 已重建并同步到本机 `node_modules`（其他环境需 `pnpm install`）。
 
 Qwen4 实网复测（2026-12-21，使用发布的 `0.18.95` 二进制，隔离 `CODEX_HOME` 与 `/tmp`
 PPT 项目副本，原始工作区未改）：
