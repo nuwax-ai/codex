@@ -2598,6 +2598,30 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   已有尾部同文案不重复）。平台定向 JUnit 7/7 通过（含部分正文/空正文的模型上下文断言）；
   未部署平台、未重建前端 dist，未做 Electron/真实 Qwen4 验收。
 
+第十三次复核（2026-12-21，修正三个边界；引擎与适配器未改，npm 仍 0.18.95）：
+
+- **按可见正文决定最终回答回退，保留原始排版**（前端 `14dc64e3ca`）：新增会话域
+  `displayText` 纯函数去掉空白/HTML 包装/过程与思考展示标签后判定可见性，V2 的
+  `stripCustomTags` 与终态 ERROR 归约共用。`message.text` 与 `finalResult.outputText`
+  各自按可见性选择回退：两份都有可见正文时分别独立追加错误；最终回答仅空白或只有展示
+  标签时回退到已流出的可见正文，不再因追加错误后变非空而隐藏流式正文；选中的原始文本
+  不 trim，保留换行与缩进。新增空白/展示标签最终回答回退和原始排版保留回归。
+- **漏收 ERROR 时从同一失败快照补展示原因**（前端同上提交）：快照合并保留本地已终态
+  正文与 `finalResult` 时，若 incoming 是同一消息且带 `errorMessage`（或失败终态 error），
+  通过共享 `appendDisplayFailureReason` 分别追加到本地 `text` 与 `finalResult.outputText`，
+  补 `finalResult.error/errorMessage` 并维持 Error 状态；已有尾部同文案不重复，重复快照
+  幂等。新增“先收失败 FINAL_RESULT、后收失败历史快照”回归。
+- **模型历史跳过无可见正文的失败助手消息**（平台工作树）：`ChatMessageDto.toMessages` 对
+  `finishReason=ERROR` 且去掉系统/过程标签、包装和空白后无可见正文的助手消息跳过，不再构造
+  空 `AssistantMessage`；历史落库记录与前端展示保留不动，部分正文失败轮仍照常进入上下文。
+  新增 JSON 往返 + 前后各一成功轮的配对回归，断言模型上下文只保留两轮成功问答且角色交替
+  正常。平台定向 JUnit 8/8 通过。
+- 验证：前端 conversation 全套 176 文件/1801 通过、6 skipped，`conversation` 类型检查
+  138 文件 0 diagnostics，`lint:arch` 通过，pre-commit ESLint/Prettier/verify-commit 通过。
+  客户端本地分支 `codex/fix-failed-turn-terminal-state` HEAD `14dc64e3ca`，外层 pin 提交
+  `30b9c6f6`；仍未推送/未开 PR。平台改动仍为未提交工作树；未部署、未重建 dist、未做
+  Electron/真实 Qwen4 验收。
+
 ## 8. 版本与发布
 
 **`v0.18.95` → `05a714fc9e` 已发布（2026-12-21，Gitea run 470）**：发布工具截断恢复约束
