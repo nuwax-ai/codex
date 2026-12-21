@@ -2643,10 +2643,13 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `isWhitespace/isSpaceChar`（含 U+00A0/U+3000）与零宽字符处理；只影响是否转换为模型历史，
   不改写有正文消息发给模型的原文。新增 U+00A0、全角空格、零宽字符、`<p>&#xA0;</p>`/
   `<p>&nbsp;</p>` 等跳过与可见原文保留回归。
-- 验证：前端 conversation 全套 176 文件/1803 通过、6 skipped，`conversation` 类型检查
+- **复核补修：纯空白流式正文回退可见最终回答**（前端 `4bc824394e`）：`message.text`
+  若只有空白且最终回答可见，回退到最终回答并保留原始排版；若含过程/思考展示标签则即使
+  没有叙述正文仍保留轨迹标签，不被最终回答覆盖。新增该回归。
+- 验证：前端 conversation 全套 176 文件/1804 通过、6 skipped，`conversation` 类型检查
   138 文件 0 diagnostics，`lint:arch` 通过；平台 `core-application`（含改动）编译
   `BUILD SUCCESS`，定向 JUnit **10/10** 通过。客户端本地分支
-  `codex/fix-failed-turn-terminal-state` HEAD `062de26560`，外层 pin `89eb459d`；平台
+  `codex/fix-failed-turn-terminal-state` HEAD `4bc824394e`，外层 pin `4a855e1b`；平台
   改动（`core-application`、`core-infra`、`core-adapter`、pom 与测试）仍在工作树未提交；
   未部署/未重建前端 dist/未做 Electron 或真实 Qwen4 验收。
 
