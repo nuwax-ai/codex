@@ -2848,6 +2848,22 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   后跟含多空行的代码块”回归。前端全量 176 文件/**1825** 通过。
 - 外层 pin `245530f4` → `nuwax@1b8f0db20e`；前端两层与 Electron 改动均本地提交，未推送/未开 PR。
 
+第二十一次复核（2026-12-21，仅 Electron 外层 `d21d0135`；引擎、适配器、平台、前端未改）：
+
+- **[P1] 内置 harness 正常启动路径不开别名**：`agent:init` 把 `nuwax-harness` 归一化为
+  `codex-cli` 再建引擎，上轮的 `engineName === "nuwax-harness"` 永不成立。开关判断抽为
+  `acpLegacyEditTitles.ts#shouldEnableLegacyEditTitleAliases`：握手名称 + `isHarnessEngineId()`
+  + 无自定义命令，单测覆盖 `nuwax-harness`/`codex-cli`/`codex` 三种拼写与自定义命令。
+  去掉 agent-kit 的 `locations` 约束：无关联条目的 harness 审批没有 locations，形状与其他
+  引擎缺 `file_path` 的 `Edit`（同样无 rawInput）无法区分，别名范围交由引擎开关限定，该回退
+  路径同样命中旧规则。`normalizeEngineId` 保持归一化到 `codex-cli`——它是平台下发/会话回传
+  的 wire id，改归一化目标需平台先切；仅修正了“产品名为 nuwax-harness”的误导性注释。
+  Electron 相关 6 文件 **101 通过**，`tsc` 与基线一致。
+- **[P3] 前端工具卡去重删代码缩进**：`nuwax` web 前端不归本组负责（用户 2026-12-21 明确），
+  未改；问题转交：`displayText.ts#stripProcessTagsDuplicatedIn` 的全局 `^\s+` 剥离会删首行
+  缩进，卡片正则吞掉后一行缩进，未命中时也应原样返回。此前该文件上的本地前端提交
+  （`027ff7e2bc`…`1b8f0db20e`，未推送）待负责人决定保留或丢弃。
+
 Qwen4 实网复测（2026-12-21，使用发布的 `0.18.95` 二进制，隔离 `CODEX_HOME` 与 `/tmp`
 PPT 项目副本，原始工作区未改）：
 
