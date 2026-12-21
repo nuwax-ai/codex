@@ -2671,6 +2671,30 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   `codex/fix-failed-turn-terminal-state` HEAD `cccdabe925`，外层 pin 提交 `8ddc9f74`；
   未推送/未开 PR。未部署、未重建 dist、未做 Electron 或真实 Qwen4 验收。
 
+第十六次复核（2026-12-21，补三处边界；引擎与适配器未改，npm 仍 0.18.95）：
+
+- **中断恢复补终稿时保留本地工具轨迹**（前端 `a65f097c83`）：`canRecoverInterruptedAnswer`
+  分支在本地存在 `markdown-custom-process/think` 标签时保留本地 `text` 并补失败原因，
+  最终回答继续采用快照 `finalResult`；普通无标签中断轮仍按原契约以协议终稿正文纠正。
+  修复 PROCESSING → ERROR → 历史快照（漏收 FINAL_RESULT）时快照正文覆盖本地工具标签、
+  导致 V2 工具节点消失。新增该回归，既有 stopped/短旧快照/终稿纠正回归保持通过。
+- **异常文案尾随换行不再造成双错误提示**（平台工作树 + 前端）：平台
+  `resolveErrorDisplayMessage` 对展示错误文案 `.trim()`，实时 ERROR 与落库/代码块一致；
+  前端把失败原因尾部匹配抽为 `hasTrailingDisplayFailureReason` 等共享逻辑，reducer、
+  历史水合、快照合并统一识别代码块内带尾随空白的同一错误原因（比较块内容 trim 后相等），
+  已有代码块不再追加裸文案，并保持原文不变。新增尾随换行异常持久化/实时一致与
+  “代码块内多一个空行”回归。
+- **数字 HTML 实体按码点解码判定可见性**（前端同提交）：`displayText` 在可见性检查副本
+  解码 `&#十进制;` / `&#x十六进制;`（支持前导零），再按码点忽略零宽/空白；仅判定不改写
+  展示正文。补齐 `&#8204;`、`&#8205;`、`&#8288;`、`&#65279;`、`&#08203;`、`&#x200C;`
+  等与可见 `&#65;` 保留原文回归。
+- 验证：前端 conversation 全套 176 文件/1819 通过、6 skipped；`conversation` 类型检查
+  138 文件 0 diagnostics；`lint:arch` 通过；ESLint/Prettier/verify-commit 通过。平台
+  `core-application`（含改动）编译 `BUILD SUCCESS`，定向 JUnit **11/11** 通过。客户端
+  本地分支 `codex/fix-failed-turn-terminal-state` HEAD `a65f097c83`，外层 pin 提交
+  `7853b768`；未推送/未开 PR。平台改动仍为未提交工作树；未部署、未重建 dist、未做
+  Electron 或真实 Qwen4 验收。
+
 ## 8. 版本与发布
 
 **`v0.18.95` → `05a714fc9e` 已发布（2026-12-21，Gitea run 470）**：发布工具截断恢复约束
