@@ -2770,6 +2770,40 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   两层均未推送/未开 PR。平台改动仍未提交；未部署、未重建 dist、未做 Electron 实机或
   实网 Qwen4 复测。
 
+真实链路集成验证（2026-12-21，Qwen4-35B-A3B → `0.18.95` → ACP 适配器工作树 `39c33adb`，
+探针脚本 `fork-codex-acp-ts/tmp/e2e-qwen.ts`（git 忽略目录），原始流量在
+`/tmp/qwen-acp-e2e/*.ndjson`）：
+
+- **编辑标题**：真实 `apply_patch` 编辑发出 `tool_call {title:"Edit", kind:"edit"}`，完成更新
+  只带 `status`；read-only 模式下真实 `session/request_permission` 的 `toolCall.title` 也是
+  `"Edit"`。用上一个适配器提交 `6e78f48e`（临时 worktree）同样跑出 `title:"Editing files"`。
+  两份真实事件固化为平台 `SandboxAgentClientAcpToolCallContractTest`（经反射调用
+  `buildComponentExecutingDto`）：新标题 → `编辑文件`；旧标题 → `编辑文件`。反向验证：临时
+  去掉 `rewriteTitle` 的完整短语匹配后，旧标题用例产出 **`编辑文件ing files`**（即用户截图
+  的文案），恢复后通过。平台定向 JUnit **16/16**。
+- **审批规则**：把真实权限请求喂给构建出的 agent-kit（`dist`），无 `tool_kind` 与
+  `tool_kind=edit` 两种规则下 `Edit files` / `Editing files` / `Edit` / `Edit*` 均按预期命中。
+- **截断恢复（ACP 路径）**：`NUWAX_MAX_OUTPUT_TOKENS=800`、要求一次性写入 6000 字长文：
+  首次超大补丁被截断后模型原话“明白，改为单次 apply_patch 但分块增量追加内容”，随后
+  10 次 `Edit` 小步完成，28KB 文件，`end_turn`。另一轮同上限但模型自行改为分步读取后
+  未动手即 `end_turn`——低上限不必然导致失败，失败复现需逼出超大工具调用。
+- **中间层**：平台不直接对接适配器，而是订阅沙箱 `/computer/progress/{session}` SSE；
+  本地 `rcoder` 检出里 `agent_session_notify.rs` 把 ACP `tool_call` update 整体序列化为
+  `data`（title 原样透传），`SessionPromptError` 形态为 `sessionPromptEnd`+`sub_type=error`+
+  `data.message`，与平台消费端一致。沙箱实际部署的中间层版本未能在本地确认。
+- **[未修] 通用失败轮对 legacy 客户端不可见**：把模型端点指向不通地址，引擎重试 5 次后
+  app-server 发 `turn/completed {status:"failed", error}`（直调 `exec` 也是 `turn.failed`、
+  退出码 1），但适配器对未声明 AIR `sessionFailure` 能力的客户端按既有设计返回
+  `{"stopReason":"end_turn"}`，`_meta` 只有 `quota`；错误仅在非标准的
+  `session_info_update._meta.codex.error` 里。Electron 客户端初始化只声明
+  `clientCapabilities:{terminal:true}`（legacy），其引擎用真实结果跑
+  `readSessionFailureMeta → null`，会当作正常完成；`session_info_update` 也只按原名转发，
+  不会触发引擎监听的 `subType:"error"`。输出上限/上下文耗尽有特例透出（原始事故因此
+  可见），网络/网关类失败则走不到。属跨仓库协议语义，待决策后再改：适配器对 legacy
+  客户端在 prompt 结果 `_meta.codex.sessionFailure` 透出通用失败，且 Electron
+  `shouldFailTurn` 对通用失败也判失败（或 Electron 声明该能力）。
+- 本轮未做：Electron 实机 UI、平台部署、前端用真实捕获数据跑渲染（仅单测）。
+
 Qwen4 实网复测（2026-12-21，使用发布的 `0.18.95` 二进制，隔离 `CODEX_HOME` 与 `/tmp`
 PPT 项目副本，原始工作区未改）：
 
