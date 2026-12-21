@@ -2557,7 +2557,41 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   前端 conversation 全套 175 文件/1787 通过、类型检查通过；平台定向 JUnit 3/3 通过。
   未重建前端 dist / Electron，未做真实 UI 验收。
 
+第十一次复核（2026-12-21，引擎 0.18.95 已发；客户端/平台修复仍在工作树）：
+
+- **迟到 ERROR 不再丢失完整正文**：`reduceTerminalEvent` 处理 ERROR 时比较流式正文与
+  `finalResult.outputText`，保留更长/完整的一份再追加一次错误，并同步回
+  `finalResult.outputText`；避免 FINAL_RESULT 已补齐后半段后被较短的流式片段覆盖。
+  新增“流式只有开头 + ERROR 迟到”回归。前端 conversation 全套 176 文件/1795 通过、
+  `conversation` 类型检查 137 文件 0 diagnostics、`lint:arch` 通过。
+- **重开历史失败轮恢复失败终态**：平台 `AgentExecutor.chatError` 对非取消失败轮沿用
+  `ChatMessageDto` 既有字段落库 `finished=true` + `finishReason="ERROR"`，把已生成正文与
+  错误原因按去重口径并入助手消息 `text`（空正文保存 fenced 错误正文；取消轮不写失败标记）。
+  前端新增 `hydrateHistoryFailureStatus`，在各历史水合入口（runtime/legacy 初始、分页、
+  snapshot，以及 ConversationAgent 终态 reload）将缺 `status` 且 `finishReason=ERROR`
+  的 ASSISTANT 消息恢复为 `Error` 并补最小 `finalResult(success=false)`，保留已生成内容与
+  错误原因；成功轮、取消轮、未知 finishReason 与已有实时 status 不受影响。平台定向 JUnit
+  7/7（新增失败落库/去重/空正文/取消 4 条）、前端全套 176 文件/1795 通过。旧失败历史没有
+  `finishReason` 无法回溯；其他编排循环未改；未部署平台/未重建前端 dist，未做 Electron 验收。
+- **ACP 单页列表调用纳入同一限额**（适配器 `6e78f48e`）：未回包请求计数与额度校验移到
+  `CodexAppServerClient.sendRequest`，所有 `thread/backgroundTerminals/list`（含分页、
+  更新 system prompt 的直接单页调用）共用每线程与整连接上限，达 4 个未回包请求时在发包前
+  抛 `BackgroundTerminalListDeferredError`，不回退成空列表。新增真实双端 `vscode-jsonrpc`
+  单页调用拒绝回归；适配器全量单测 2814/2814、`tsc --noEmit` 通过。平台 `pom.xml` 重复
+  `app-platform-file-sdk` 依赖也已移除。
+
 ## 8. 版本与发布
+
+**`v0.18.95` → `05a714fc9e` 已发布（2026-12-21，Gitea run 470）**：发布工具截断恢复约束
+跨压缩保留（turn 级 `tool_retry_constraint_active`，同轮后续请求 transient 注入增量编辑
+约束，预算仍为 2、半截补丁不执行），以及 Chat/Responses 截断错误文案强化。发布前
+`cargo check --workspace --tests` 通过（16m18s）；core 恢复单测 3/3、codex-api 1/1、
+rust-rig bridge 1/1、core `rig_output_cap` 集成（`--features rust-rig`）1/1 通过。
+首次 Windows job（`1206`）被调度到缺 V8 缓存的 `windows-31-42` 而失败；单 job 重跑后由
+`windows-31-54` 完成，最终六平台构建、`verify artifacts`、`publish npm` 全部成功。回查 npm
+`latest=0.18.95`、`gitHead=05a714fc9ebee24dde7f8f0e074a9bc27f53e861`；从 npm registry
+全新隔离安装 `@nuwax-ai/nuwax-harness@0.18.95`，`nuwax-harness --version` 输出 `0.18.95`。
+未做实网 Qwen4 复测，未同步发布适配器新版本（引擎修复不含客户端/平台展示改动）。
 
 **`v0.18.94` → `1a8512bb8c` 已发布（2026-12-21，Gitea run 463）**：发布 Responses WebSocket
 截断恢复修复（恢复后的首个请求重发完整历史且不携带旧 `previous_response_id`）、
