@@ -2890,6 +2890,18 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
 +  基于 `44cdad65`（已在 `origin/release/v3.5.0`），cherry-pick 6 个只含 `nuwa-electron-shell` 的提交，
 +  web pin 保持基点的 `517397114c`，零非 Electron 文件。是否推送/开 PR 待用户确认合入授权。
 +
+Electron 改动合入 `release/v3.5.0`（2026-12-21，用户指示“先 pull 再 merge”）：
+
++- 外层 `nuwax-client`：切到 `release/v3.5.0`，`git pull --ff-only` 到 `e0c40743`（同事新增 4 个
++  CI/打包提交，与 Electron 源码不相交）；`--no-ff` 合并 Electron 专用分支
++  `codex/fix-acp-terminal-failure-and-approval-alias`（6 个提交）→ 合并提交 **`cc6a7eb7`**，已推送。
++  变更 12 个文件全部在 `nuwa-electron-shell/` 下；`nuwax` web 子模块 pin 保持 release 原值
++  `517397114c`（前端修复仍走 nuwax-ai/nuwax#327 评审）。合并树上 agent-kit **22** 通过、Electron
++  engines 目录 40 文件 **629** 通过、`tsc` 156 与基线一致且合并触及文件 0 错误。
++- 未包含：Electron 锁文件仍锁适配器 1.2.80（`terminalFailureMeta` 相关修复需升到 1.2.81 才
++  生效，待用户决定）；20:24 本地工作分支上由 `scripts/client/update.mjs` 产生的
++  `336fa5f9`（仅 `nuwax-dist` 指针）不属于本次合并。
+
 适配器 1.2.81 发布（2026-12-21，用户授权“检查无误即发布到 npm”）：
 
 +- 范围：`fork-codex-acp-ts` dev 上自 1.2.80 后的 8 个提交（含 4 个本轮：标题统一 `Edit`、
