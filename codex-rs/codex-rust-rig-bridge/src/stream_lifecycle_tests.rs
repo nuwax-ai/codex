@@ -702,6 +702,10 @@ fn length_terminal_with_cut_tool_becomes_recoverable_invalid_tool_error() {
         "retry guidance: {error}"
     );
     assert!(
+        error.contains("Do not resend the whole file"),
+        "retry guidance must forbid another whole-file write: {error}"
+    );
+    assert!(
         events.iter().any(|event| matches!(
             event,
             ResponseEvent::Completed {

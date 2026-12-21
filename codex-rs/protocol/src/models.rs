@@ -67,6 +67,17 @@ pub const OUTPUT_CONTINUATION_INSTRUCTION: &str = "Your previous reply was cut o
     Keep the same format (close any open code block or list rather than reopening it). If what \
     remains is long, finish the most important part first.";
 
+/// Transient instruction appended to every request in a turn after a tool
+/// call in that turn was cut off by the output token limit. It is derived
+/// from turn-scoped recovery state rather than from the tool error in history:
+/// compaction replaces the history (including the synthetic tool error), but
+/// the retry constraint must still reach the model afterwards.
+pub const OUTPUT_TOOL_RETRY_INSTRUCTION: &str = "An earlier tool call in this turn was cut off \
+    by the output token limit and was not executed. Do not retry it as one whole-file rewrite, \
+    and do not delete or recreate the file to get around the limit. Make several small tool \
+    calls instead: for a large file, write only a few small incremental edits per call and \
+    verify each one succeeded before continuing.";
+
 mod configuration_update;
 mod executed_tool_calls;
 

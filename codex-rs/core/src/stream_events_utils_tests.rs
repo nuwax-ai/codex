@@ -374,6 +374,12 @@ async fn truncated_tool_call_is_fed_back_to_model_without_dispatch_and_is_bounde
         );
         assert!(output.last_agent_message.is_none());
     }
+    assert!(
+        ctx.output_recovery
+            .tool_retry_constraint_active
+            .load(std::sync::atomic::Ordering::Relaxed),
+        "a rejected truncated call leaves a persistent turn-scoped retry constraint"
+    );
 
     let reported_usage = ReportedResponseUsage {
         normalized: Some(TokenUsage {
@@ -421,6 +427,12 @@ async fn truncated_tool_call_is_fed_back_to_model_without_dispatch_and_is_bounde
             .recoveries
             .load(std::sync::atomic::Ordering::Relaxed),
         2
+    );
+    assert!(
+        ctx.output_recovery
+            .tool_retry_constraint_active
+            .load(std::sync::atomic::Ordering::Relaxed),
+        "exhausting the budget does not silently clear the retry constraint"
     );
 
     let history = session.clone_history().await;
@@ -496,6 +508,12 @@ async fn text_continuation_marker_is_hidden_transient_and_bounded_when_enabled()
 
     // Nothing of the marker reached the transcript: the instruction is transient.
     let history = session.clone_history().await;
+    assert!(
+        !ctx.output_recovery
+            .tool_retry_constraint_active
+            .load(std::sync::atomic::Ordering::Relaxed),
+        "a plain-text continuation is not a truncated tool call"
+    );
     assert!(
         history.raw_items().all(|item| !matches!(
             item,

@@ -887,7 +887,8 @@ pub(crate) fn handle_stream_terminal(
                 let error = format!(
                     "Output token limit reached. The following tool calls from this response were \
                      not executed: {details}. Retry with smaller tool calls; split long writes \
-                     into chunks."
+                     into chunks. Do not resend the whole file; make a few small incremental \
+                     edits instead and verify each one before continuing."
                 );
                 let call_id = truncated_tools
                     .first()

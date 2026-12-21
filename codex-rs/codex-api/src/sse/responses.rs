@@ -508,7 +508,8 @@ fn recover_max_output_tokens(event: &ResponsesStreamEvent) -> Option<Vec<Respons
             let error = format!(
                 "Output token limit reached. The following tool calls from this response were not \
                  executed: {tool} (arguments truncated after {raw_bytes} bytes). Retry with smaller \
-                 tool calls; split long writes into chunks."
+                 tool calls; split long writes into chunks. Do not resend the whole file; make a \
+                 few small incremental edits instead and verify each one before continuing."
             );
             Some(vec![
                 ResponseEvent::OutputCapRecovery(OutputCapRecovery::TruncatedToolCalls {

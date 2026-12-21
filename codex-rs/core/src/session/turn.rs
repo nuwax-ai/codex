@@ -2310,33 +2310,11 @@ async fn run_sampling_request(
         sess.services
             .executed_tool_calls
             .attach_to_prompt(&mut prompt_input, &mut executed_tool_calls_by_output);
-        // Fork (2026-12-17): a plain-text sampling cut by the output limit
-        // continues the same turn. The instruction is transient — appended to
-        // this one request only, never recorded — so it cannot leak into later
-        // turns or the transcript. The cut text itself was already finalized
-        // into history, so the model continues from it.
-        if !continuation_instruction
-            && output_recovery
-                .continuation_pending
-                .swap(false, Ordering::Relaxed)
-        {
-            continuation_instruction = true;
-        }
-        if continuation_instruction {
-            prompt_input.push(ResponseItem::Message {
-                id: None,
-                role: "developer".to_string(),
-                content: vec![ContentItem::OutputText {
-                    text: codex_protocol::models::OUTPUT_CONTINUATION_INSTRUCTION.to_string(),
-                    annotations: None,
-                    logprobs: None,
-                }],
-                phase: None,
-                internal_chat_message_metadata_passthrough: None,
-                encrypted_content: None,
-                status: None,
-            });
-        }
+        append_output_recovery_instructions(
+            &mut prompt_input,
+            &output_recovery,
+            &mut continuation_instruction,
+        );
         let mut prompt = build_prompt(
             prompt_input,
             step_context.as_ref(),
@@ -2437,6 +2415,71 @@ async fn run_sampling_request(
         }
         retry??;
         turn_context.turn_timing_state.record_sampling_retry();
+    }
+}
+
+/// Fork (nuwax-codex): append the transient instructions that keep
+/// output-cap recovery constraints visible to the model.
+///
+/// The plain-text continuation instruction is consumed once per logical
+/// continuation sampling (and re-applied on transport retries). The truncated
+/// tool-call retry constraint is re-derived from turn-scoped recovery state
+/// on every request instead: its synthetic call/output error lives in
+/// history, and a mid-turn compaction replaces that history with a summary.
+/// Keeping the constraint transient means it can never leak into history or a
+/// later user turn, while still surviving any number of compactions within
+/// the turn that incurred the cut.
+fn append_output_recovery_instructions(
+    prompt_input: &mut Vec<ResponseItem>,
+    output_recovery: &crate::stream_events_utils::OutputRecovery,
+    continuation_instruction: &mut bool,
+) {
+    // Fork (2026-12-17): a plain-text sampling cut by the output limit
+    // continues the same turn. The instruction is transient — appended to
+    // this one request only, never recorded — so it cannot leak into later
+    // turns or the transcript. The cut text itself was already finalized
+    // into history, so the model continues from it.
+    if !*continuation_instruction
+        && output_recovery
+            .continuation_pending
+            .swap(false, Ordering::Relaxed)
+    {
+        *continuation_instruction = true;
+    }
+    if *continuation_instruction {
+        prompt_input.push(output_recovery_instruction(
+            codex_protocol::models::OUTPUT_CONTINUATION_INSTRUCTION,
+        ));
+    }
+    // Fork (nuwax-codex, 2026-12-21): a truncated tool call's error is a
+    // synthetic call/output pair in history. Compaction replaces that
+    // history with a summary, which discarded the only place the model was
+    // told not to retry the same whole-file write. Re-derive the constraint
+    // from turn-scoped state on every request instead, including after a
+    // mid-turn compaction and after later successful edits.
+    if output_recovery
+        .tool_retry_constraint_active
+        .load(Ordering::Relaxed)
+    {
+        prompt_input.push(output_recovery_instruction(
+            codex_protocol::models::OUTPUT_TOOL_RETRY_INSTRUCTION,
+        ));
+    }
+}
+
+fn output_recovery_instruction(text: &str) -> ResponseItem {
+    ResponseItem::Message {
+        id: None,
+        role: "developer".to_string(),
+        content: vec![ContentItem::OutputText {
+            text: text.to_string(),
+            annotations: None,
+            logprobs: None,
+        }],
+        phase: None,
+        internal_chat_message_metadata_passthrough: None,
+        encrypted_content: None,
+        status: None,
     }
 }
 

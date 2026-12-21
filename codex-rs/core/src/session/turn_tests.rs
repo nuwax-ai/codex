@@ -116,3 +116,114 @@ fn realtime_user_verification_notice_excludes_request_payload() {
         )),
     );
 }
+
+/// Fork (nuwax-codex, 2026-12-21): a truncated tool call's synthetic error is
+/// a call/output pair in history. Compaction replaces that history with a
+/// summary, so the retry constraint must be re-derived from turn-scoped
+/// recovery state on every later request instead of relying on that pair.
+#[test]
+fn truncated_tool_retry_constraint_is_reinjected_after_compaction() {
+    use std::sync::atomic::Ordering;
+
+    let recovery = crate::stream_events_utils::OutputRecovery::default();
+    let mut continuation_instruction = false;
+    let mut prompt_input = Vec::new();
+    append_output_recovery_instructions(
+        &mut prompt_input,
+        &recovery,
+        &mut continuation_instruction,
+    );
+    assert!(
+        prompt_input.is_empty(),
+        "the retry constraint is absent before any truncated tool call"
+    );
+
+    recovery
+        .tool_retry_constraint_active
+        .store(true, Ordering::Relaxed);
+
+    // Simulate a mid-turn compaction: the synthetic invalid call and its
+    // tool error are replaced by the handoff summary. The old feedback is no
+    // longer anywhere in the model-visible history.
+    let compacted_history: Vec<ResponseItem> = crate::compact::build_compacted_history(
+        Vec::new(),
+        &[],
+        "handoff summary without the truncated tool error",
+    )
+    .into_iter()
+    .map(codex_history::ResponseItemEnvelope::into_item)
+    .collect();
+    let compacted_text = compacted_history
+        .iter()
+        .flat_map(|item| match item {
+            ResponseItem::Message { content, .. } => content
+                .iter()
+                .filter_map(|part| match part {
+                    ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(compacted_text.contains("handoff summary"));
+    assert!(!compacted_text.contains("Output token limit reached"));
+    assert!(!compacted_text.contains("not executed"));
+
+    let mut prompt_input = compacted_history.clone();
+    append_output_recovery_instructions(
+        &mut prompt_input,
+        &recovery,
+        &mut continuation_instruction,
+    );
+    let injected: Vec<_> = prompt_input
+        .iter()
+        .filter_map(|item| match item {
+            ResponseItem::Message { role, content, .. } if role == "developer" => {
+                content.iter().find_map(|part| match part {
+                    ContentItem::OutputText { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        injected,
+        vec![codex_protocol::models::OUTPUT_TOOL_RETRY_INSTRUCTION],
+        "the retry constraint is reinstated on the post-compaction request"
+    );
+    assert!(
+        compacted_history.iter().all(|item| !matches!(
+            item,
+            ResponseItem::Message { content, .. }
+                if content.iter().any(|part| matches!(
+                    part,
+                    ContentItem::OutputText { text, .. }
+                        if text == codex_protocol::models::OUTPUT_TOOL_RETRY_INSTRUCTION
+                ))
+        )),
+        "the instruction stays transient and is never inserted into history"
+    );
+
+    // Later requests in the same turn keep the constraint too.
+    let mut later_prompt = compacted_history.clone();
+    append_output_recovery_instructions(
+        &mut later_prompt,
+        &recovery,
+        &mut continuation_instruction,
+    );
+    assert!(later_prompt.iter().any(|item| matches!(
+        item,
+        ResponseItem::Message { role, content, .. }
+            if role == "developer"
+                && content.iter().any(|part| matches!(
+                    part,
+                    ContentItem::OutputText { text, .. }
+                        if text == codex_protocol::models::OUTPUT_TOOL_RETRY_INSTRUCTION
+                ))
+    )));
+}

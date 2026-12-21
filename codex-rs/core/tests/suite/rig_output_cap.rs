@@ -1493,8 +1493,13 @@ async fn responses_cut_tool_call_recovers_with_model_visible_error() -> Result<(
     assert!(
         follow_up.contains("Output token limit reached")
             && follow_up.contains("were not executed")
-            && follow_up.contains("Retry with smaller tool calls"),
+            && follow_up.contains("Retry with smaller tool calls")
+            && follow_up.contains("Do not resend the whole file"),
         "the model sees the bounded error: {follow_up}"
+    );
+    assert!(
+        follow_up.contains(codex_protocol::models::OUTPUT_TOOL_RETRY_INSTRUCTION),
+        "the rejected call leaves a retry constraint that forbids another whole-file rewrite: {follow_up}"
     );
     assert!(
         !follow_up.contains("\"command\":[\"ech"),

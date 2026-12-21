@@ -245,6 +245,11 @@ pub(crate) struct OutputRecovery {
     /// Set by the text continuation marker; consumed by the next request's
     /// prompt builder, which appends a transient instruction exactly once.
     pub continuation_pending: AtomicBool,
+    /// Set once a truncated tool call has been rejected in this turn. The
+    /// prompt builder then appends a transient retry constraint to every
+    /// request in the turn. It lives in memory alongside the recovery budget
+    /// instead of in history, so compaction cannot discard it.
+    pub tool_retry_constraint_active: AtomicBool,
 }
 
 pub(crate) const MAX_OUTPUT_RECOVERIES: u8 = 2;
@@ -562,6 +567,9 @@ pub(crate) async fn handle_output_cap_recovery(
             output.needs_follow_up = true;
         }
         Some((call_id, tool_names, error)) => {
+            ctx.output_recovery
+                .tool_retry_constraint_active
+                .store(true, Ordering::Relaxed);
             let arguments = serde_json::json!({
                 TRUNCATED_TOOL_CALL_MARKER: true,
                 "tools": tool_names,

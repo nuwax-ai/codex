@@ -305,6 +305,10 @@ fn native_cut_tool_call_on_output_cap_becomes_the_recoverable_invalid_call() {
     assert_eq!(call_id, "call_cut");
     assert_eq!(tool_names, &vec!["write".to_string()]);
     assert!(error.contains("truncated after 30 bytes"));
+    assert!(
+        error.contains("Do not resend the whole file"),
+        "the recovery error must steer away from another whole-file write: {error}"
+    );
     assert_eq!(response_id.as_deref(), Some("resp_cut"));
     assert!(reported_usage.is_some());
     let ResponseEvent::Completed {

@@ -2261,6 +2261,14 @@ ACP `toolCallId` 是桥的分段 id。方案与决策见 `my-docs/tool-call-star
   `drain_to_completed` / 远端压缩收集器对 typed recovery 一律返回 `CapExhausted` 且不写
   checkpoint（压缩没有续写语义）。
 - 同一 turn 的跨多次 sampling 计数保存在 turn 内；恢复错误不向用户界面显示原始英文。
+- **跨压缩保留重试约束（2026-12-21）**：合成的 invalid 调用 + 配对工具错误是“本调用未执行、
+  请拆小重试”的唯一载体，mid-turn 压缩会用摘要替换整段历史（实测 375/496 两处 compact
+  后该反馈消失，模型再次尝试整份重写并在预算耗尽后失败）。`OutputRecovery` 新增
+  turn 级 `tool_retry_constraint_active`，首次 `TruncatedToolCalls` 恢复后置位，由
+  `run_sampling_request` 对同一 turn 的每个后续请求追加一条 transient `developer`
+  指令（`OUTPUT_TOOL_RETRY_INSTRUCTION`：禁止整份重写或删除后重建，改为少量增量编辑并
+  逐次验证）。该指令**不写历史、不跨用户轮、不占恢复预算**，在压缩后和后续成功编辑后
+  仍会重新注入；Chat/Responses 两条线的截断错误文案也补上了同一句可执行指引。
 - 合成 invalid 调用不产生用户可见工具卡片/不执行；服务端适配器不需要为该恢复路径
   新增协议变更（成功恢复后仍是普通工具调用事件）。
 
@@ -2523,6 +2531,30 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   保留、旧 uncertain 后纯文本不等待、真实连接未回包限流与恢复、turnId 范围清理单测）。
   本轮未改引擎取消通知处理；引擎、客户端代码未动，未发布新版本；npm 仍
   `0.18.94` / `1.2.80`。
+
+第十次复核（2026-12-21，未发版）：
+
+- **ACP 限流跳过区分与逐页校验**（适配器 `517cc3cc`）：`backgroundTerminalPages`
+  在限流跳过或下一页额度不足时抛 `BackgroundTerminalListDeferredError`，不再静默返回
+  空页；`session/close` 不会把跳过当成功空列表直接解绑，而是失败可重试。新增
+  `canReserveBackgroundTerminalListPage` 在每页发出前校验线程/整连接未回包额度，恢复
+  的分页迭代不能发出第 5 个请求。适配器全量单测 2813/2813、`tsc --noEmit` 通过。
+- **工具截断重试约束跨压缩保留**：截断恢复后的“未执行、拆小重试”原先只存在于合成
+  invalid 调用/工具错误中，mid-turn compaction 会把它们替换成摘要。现于
+  `OutputRecovery` 增加 turn 级 `tool_retry_constraint_active`，首次截断恢复后在同一
+  用户轮每个后续请求都追加 transient developer `OUTPUT_TOOL_RETRY_INSTRUCTION`
+  （禁止整份重写/删除重建，改为少量增量编辑并逐步验证）；不写历史、不跨用户轮、
+  不消耗额外预算，`MAX_OUTPUT_RECOVERIES` 仍为 2，半截补丁仍永不执行。Chat/Responses
+  两条线截断错误文案同步强化。定向测试：core 3/3、codex-api 1/1、rust-rig bridge 1/1
+  通过；`cargo check` 编译通过。集成 rig 测试因本机编译/网络夹具超时未完成，未做实网
+  Qwen4 复测；用户下次 `make harness-local` 会重新构建本地引擎验证实际模型行为。
+- **失败轮绿勾/重复错误文案**（客户端与平台改动待按分支流程提交）：平台
+  `SandboxAgentClient` 错误分支只通过 `AgentException` 结束失败轮，不再先发
+  `finished=true` 的错误正文；前端 `nuwax` 的 `reduceTerminalEvent` 对 ERROR 文案与
+  已展示代码块去重并同步 `finalResult.outputText`，FINAL_RESULT `success=false` 不再
+  写回 Complete，历史/渲染 V2 的 `RunOver` 按失败显示“运行出错”并保留已生成内容。
+  前端 conversation 全套 175 文件/1787 通过、类型检查通过；平台定向 JUnit 3/3 通过。
+  未重建前端 dist / Electron，未做真实 UI 验收。
 
 ## 8. 版本与发布
 
