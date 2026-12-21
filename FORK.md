@@ -2616,10 +2616,14 @@ Chat 线按既有规则并入领先 system）；关闭或预算耗尽时返回 `
   空 `AssistantMessage`；历史落库记录与前端展示保留不动，部分正文失败轮仍照常进入上下文。
   新增 JSON 往返 + 前后各一成功轮的配对回归，断言模型上下文只保留两轮成功问答且角色交替
   正常。平台定向 JUnit 8/8 通过。
-- 验证：前端 conversation 全套 176 文件/1801 通过、6 skipped，`conversation` 类型检查
+- **复核补修：轨迹标签保留**（前端 `dc159d0a82`）：可见性判定仅控制
+  `finalResult.outputText` 是否回退；`message.text` 是流式轨迹原文，只要非空就保留工具/
+  过程标签与原始排版再追加错误，避免“仅有工具标签的流式正文”被最终回答替换而丢失轨迹。
+  新增该回归。
+- 验证：前端 conversation 全套 176 文件/1802 通过、6 skipped，`conversation` 类型检查
   138 文件 0 diagnostics，`lint:arch` 通过，pre-commit ESLint/Prettier/verify-commit 通过。
-  客户端本地分支 `codex/fix-failed-turn-terminal-state` HEAD `14dc64e3ca`，外层 pin 提交
-  `30b9c6f6`；仍未推送/未开 PR。平台改动仍为未提交工作树；未部署、未重建 dist、未做
+  客户端本地分支 `codex/fix-failed-turn-terminal-state` HEAD `dc159d0a82`，外层 pin 提交
+  `21b0ccb0`；仍未推送/未开 PR。平台改动仍为未提交工作树；未部署、未重建 dist、未做
   Electron/真实 Qwen4 验收。
 
 ## 8. 版本与发布
