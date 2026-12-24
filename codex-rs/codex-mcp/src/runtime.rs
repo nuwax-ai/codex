@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use async_channel::Sender;
+use codex_config::HostEnvResolver;
 use codex_config::types::McpServerDisabledReason;
 use codex_connectors::ConnectorRuntimeContextKey;
 use codex_connectors::ConnectorRuntimeManager;
@@ -1123,7 +1124,10 @@ impl McpRuntimeContext {
         config: &codex_config::McpServerConfig,
     ) -> Result<Arc<dyn HttpClient>, String> {
         let environment = self.resolve_server_environment(server_name, config)?;
-        self.http_client_for_server(config, environment.as_ref())
+        let resolved = config
+            .resolve_env(server_name, &HostEnvResolver)
+            .map_err(|error| error.to_string())?;
+        self.http_client_for_server(resolved.as_ref(), environment.as_ref())
     }
 
     pub(crate) fn http_client_for_server(

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
+use codex_config::HostEnvResolver;
 use codex_config::McpServerAuth;
 use codex_config::McpServerConfig;
 use codex_config::McpServerTransportConfig;
@@ -95,12 +96,17 @@ pub struct McpAuthStatusEntry {
 }
 
 pub async fn oauth_login_support(
+    server_name: &str,
     transport: &McpServerTransportConfig,
     http_client: Arc<dyn HttpClient>,
     discovery_timeout: OAuthDiscoveryTimeout,
     redirect_mode: StreamableHttpRedirectMode,
 ) -> McpOAuthLoginSupport {
-    let Some(mut config) = oauth_login_candidate(transport) else {
+    let resolved = match transport.resolve_env(server_name, &HostEnvResolver) {
+        Ok(resolved) => resolved,
+        Err(error) => return McpOAuthLoginSupport::Unknown(error.into()),
+    };
+    let Some(mut config) = oauth_login_candidate(resolved.as_ref()) else {
         return McpOAuthLoginSupport::Unsupported;
     };
     match discover_streamable_http_oauth(
@@ -147,12 +153,21 @@ fn oauth_login_candidate(transport: &McpServerTransportConfig) -> Option<McpOAut
 }
 
 pub async fn discover_supported_scopes(
+    server_name: &str,
     transport: &McpServerTransportConfig,
     http_client: Arc<dyn HttpClient>,
     discovery_timeout: OAuthDiscoveryTimeout,
     redirect_mode: StreamableHttpRedirectMode,
 ) -> Option<Vec<String>> {
-    match oauth_login_support(transport, http_client, discovery_timeout, redirect_mode).await {
+    match oauth_login_support(
+        server_name,
+        transport,
+        http_client,
+        discovery_timeout,
+        redirect_mode,
+    )
+    .await
+    {
         McpOAuthLoginSupport::Supported(config) => config.discovered_scopes,
         McpOAuthLoginSupport::Unsupported | McpOAuthLoginSupport::Unknown(_) => None,
     }
@@ -269,6 +284,8 @@ async fn compute_auth_status(
     if !config.enabled {
         return Ok(McpAuthState::Unsupported);
     }
+    let resolved_config = config.resolve_env(server_name, &HostEnvResolver).ok();
+    let config = resolved_config.as_deref().unwrap_or(config);
     if matches!(config.auth, McpServerAuth::EmaAuth) {
         let Some(registration) = config.ema_registration() else {
             return Ok(McpAuthState::Unsupported);

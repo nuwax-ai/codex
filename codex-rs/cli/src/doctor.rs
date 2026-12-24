@@ -11,6 +11,7 @@
 //! mutate user state. That keeps the command safe to run before filing a support
 //! issue or while diagnosing a broken local installation.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -34,6 +35,7 @@ use codex_api::TransportError;
 use codex_api::is_azure_responses_provider;
 use codex_arg0::Arg0DispatchPaths;
 use codex_config::ConfigLoadError;
+use codex_config::HostEnvResolver;
 use codex_config::types::McpServerConfig;
 use codex_config::types::McpServerTransportConfig;
 use codex_core::config::Config;
@@ -1815,6 +1817,22 @@ async fn mcp_check_from_servers(servers: &HashMap<String, McpServerConfig>) -> D
         if disabled_server {
             disabled += 1;
         }
+        let raw_url = match &server.transport {
+            McpServerTransportConfig::StreamableHttp { url, .. } => Some(url.clone()),
+            McpServerTransportConfig::Stdio { .. } => None,
+        };
+        let resolved_server = if disabled_server {
+            Cow::Borrowed(server)
+        } else {
+            match server.resolve_env(name, &HostEnvResolver) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    invalid_config.push(format!("{name}: {error}"));
+                    continue;
+                }
+            }
+        };
+        let server = resolved_server.as_ref();
         match &server.transport {
             McpServerTransportConfig::Stdio {
                 command,
@@ -1900,7 +1918,8 @@ async fn mcp_check_from_servers(servers: &HashMap<String, McpServerConfig>) -> D
                     }
                 }
                 if let Err(err) = mcp_http_probe_url(url).await {
-                    let detail = format!("{name}: {url} ({err})");
+                    let display_url = raw_url.as_deref().unwrap_or(url);
+                    let detail = format!("{name}: {display_url} ({err})");
                     if server.required {
                         unreachable_required_http.push(detail);
                     } else {

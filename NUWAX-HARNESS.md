@@ -1067,6 +1067,57 @@ bypass_hook_trust = true
 `true`/`false`，其它值启动失败。**它不能绕过项目信任**：`read-only` 或未受信项目
 的 hook 连发现都不会。开启时每次启动都有一条告警。
 
+### 8.6 MCP 配置：环境变量模板
+
+MCP 的 stdio 与远程 HTTP server 都支持在配置字符串里引用 harness 进程环境变量，
+统一在**建立连接时**解析；`config/read`、`mcp list/get` 和配置写回仍保留原始模板，
+不会把环境值落盘。
+
+支持三种写法：
+
+| 写法 | 变量存在且非空 | 变量为空 | 变量不存在 |
+| --- | --- | --- | --- |
+| `${VAR}` | 使用变量值 | 使用空串 | 可选字段过滤；必填字段报错 |
+| `${VAR:-default}` | 使用变量值 | 使用 `default` | 使用 `default` |
+| `{env:VAR}` | 使用变量值 | 使用空串 | 可选字段过滤；必填字段报错 |
+
+“可选字段”指 HTTP header、stdio `env` 条目、单个 `args` 参数和 `cwd`：引用变量缺失时
+整项过滤，不发送空 header、不注入空环境变量、不保留空参数。`command` 和 HTTP `url`
+是必填字段，缺失变量时必须写 `${VAR:-default}`，否则该 server 启动失败并点名变量。
+语法错误（未闭合、非法变量名、嵌套默认值）始终报错；`\${VAR}` / `\{env:VAR}` 表示
+字面量。`env_vars`、`env_http_headers`、`bearer_token_env_var` 的值本来就是变量名，
+不参与模板展开。
+
+stdio 示例：
+
+```toml
+[mcp_servers.context7]
+command = "${MCP_COMMAND:-npx}"
+args = ["-y", "{env:MCP_PACKAGE}", "${MCP_EXTRA_ARG}"]
+cwd = "${MCP_CWD}"
+
+[mcp_servers.context7.env]
+MCP_TOKEN = "${MCP_TOKEN}"
+OPTIONAL_TOKEN = "${OPTIONAL_TOKEN}"
+```
+
+远程 HTTP 示例：
+
+```toml
+[mcp_servers.context7-remote]
+url = "${CONTEXT7_BASE_URL:-https://mcp.context7.com/mcp}"
+
+[mcp_servers.context7-remote.http_headers]
+"X-Agent-Id" = "${AGENT_ID:-}"
+"Authorization" = "Bearer {env:CONTEXT7_TOKEN}"
+```
+
+同一字符串可以混用多种写法。环境变量值按原样替换，不执行 shell、不做命令替换；
+默认值只能是普通文本，不支持 `${A:-${B}}` 嵌套。变量值变化会参与 MCP 连接身份与
+工具目录缓存指纹，下一次连接/刷新会使用新值。插件 `.mcp.json` 里的 `headers`
+字段会映射到 `http_headers`，因此 Claude Code 风格的 HTTP MCP JSON 也支持同样的
+三种写法。
+
 ## 9. 附录：环境变量速查
 
 **NUWAX_* 直接启动组**（§2；三件套 `NUWAX_BASE_URL`+`NUWAX_WIRE_API`+

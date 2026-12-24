@@ -5,6 +5,8 @@ use super::parse_agent_plugin_mcp_config;
 use super::parse_executor_plugin_mcp_config;
 use super::parse_plugin_mcp_config;
 use codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID;
+use codex_config::McpEnvLookupError;
+use codex_config::McpEnvResolver;
 use codex_config::McpServerConfig;
 use codex_config::McpServerEnvVar;
 use codex_config::McpServerOAuthConfig;
@@ -25,6 +27,172 @@ fn plugin_root() -> PathBuf {
 
 fn plugin_root_uri(plugin_root: &Path) -> PathUri {
     PathUri::from_host_native_path(plugin_root).expect("plugin root URI")
+}
+
+#[derive(Default)]
+struct FakeEnv(HashMap<String, String>);
+
+impl McpEnvResolver for FakeEnv {
+    fn get(&self, name: &str) -> Result<Option<String>, McpEnvLookupError> {
+        Ok(self.0.get(name).cloned())
+    }
+}
+
+#[test]
+fn mcp_json_env_templates_survive_parsing_and_resolve_all_three_styles() {
+    let plugin_root = plugin_root();
+    let stdio_json = r#"{
+      "mcpServers": {
+        "demo": {
+          "command": "npx",
+          "args": ["-y", "${MCP_PACKAGE}", "{env:MCP_PACKAGE_2}"],
+          "env": {
+            "TOKEN": "${MCP_TOKEN}",
+            "DEFAULT": "${MCP_MISSING:-fallback}",
+            "OPCODE": "{env:MCP_OPCODE}"
+          }
+        }
+      }
+    }"#;
+    let outcome =
+        parse_plugin_mcp_config(&plugin_root, stdio_json).expect("plugin MCP JSON should parse");
+    assert!(
+        outcome.errors.is_empty(),
+        "unexpected MCP JSON errors: {:?}",
+        outcome.errors
+    );
+    let stdio = outcome
+        .servers
+        .get("demo")
+        .expect("stdio MCP server should be parsed");
+    let McpServerTransportConfig::Stdio { args, env, .. } = &stdio.transport else {
+        panic!("expected stdio transport");
+    };
+    assert_eq!(
+        args,
+        &vec![
+            "-y".to_owned(),
+            "${MCP_PACKAGE}".to_owned(),
+            "{env:MCP_PACKAGE_2}".to_owned()
+        ]
+    );
+    let env = env.as_ref().expect("stdio env map should be preserved");
+    assert_eq!(env["TOKEN"], "${MCP_TOKEN}");
+    assert_eq!(env["DEFAULT"], "${MCP_MISSING:-fallback}");
+    assert_eq!(env["OPCODE"], "{env:MCP_OPCODE}");
+
+    let fake_env = FakeEnv(HashMap::from([
+        ("MCP_PACKAGE".to_owned(), "package".to_owned()),
+        ("MCP_PACKAGE_2".to_owned(), "package-2".to_owned()),
+        ("MCP_TOKEN".to_owned(), "token".to_owned()),
+        ("MCP_OPCODE".to_owned(), "opcode".to_owned()),
+    ]));
+    let resolved = stdio
+        .resolve_env("demo", &fake_env)
+        .expect("stdio env templates should resolve")
+        .into_owned();
+    let McpServerTransportConfig::Stdio { args, env, .. } = &resolved.transport else {
+        panic!("expected resolved stdio transport");
+    };
+    assert_eq!(
+        args,
+        &vec![
+            "-y".to_owned(),
+            "package".to_owned(),
+            "package-2".to_owned()
+        ]
+    );
+    let env = env.as_ref().expect("resolved env map should be preserved");
+    assert_eq!(env["TOKEN"], "token");
+    assert_eq!(env["DEFAULT"], "fallback");
+    assert_eq!(env["OPCODE"], "opcode");
+
+    let http_json = r#"{
+      "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+      "mcpServers": {
+        "remote": {
+          "type": "streamable-http",
+          "url": "https://example.com/mcp",
+          "headers": {
+            "X-Token": "${MCP_TOKEN}",
+            "X-Default": "${MCP_MISSING:-fallback}",
+            "X-Opcode": "{env:MCP_OPCODE}"
+          }
+        }
+      }
+    }"#;
+    let outcome = parse_agent_plugin_mcp_config(&plugin_root, &plugin_root.join("data"), http_json)
+        .expect("agent plugin MCP JSON should parse");
+    assert!(
+        outcome.errors.is_empty(),
+        "unexpected agent plugin MCP errors: {:?}",
+        outcome.errors
+    );
+    let remote = outcome
+        .servers
+        .get("remote")
+        .expect("remote MCP server should be parsed");
+    let McpServerTransportConfig::StreamableHttp { http_headers, .. } = &remote.transport else {
+        panic!("expected HTTP transport");
+    };
+    let headers = http_headers
+        .as_ref()
+        .expect("HTTP headers should be preserved");
+    assert_eq!(headers["X-Token"], "${MCP_TOKEN}");
+    assert_eq!(headers["X-Default"], "${MCP_MISSING:-fallback}");
+    assert_eq!(headers["X-Opcode"], "{env:MCP_OPCODE}");
+
+    let resolved = remote
+        .resolve_env("remote", &fake_env)
+        .expect("HTTP header templates should resolve")
+        .into_owned();
+    let McpServerTransportConfig::StreamableHttp { http_headers, .. } = &resolved.transport else {
+        panic!("expected resolved HTTP transport");
+    };
+    let headers = http_headers
+        .as_ref()
+        .expect("resolved HTTP headers should be preserved");
+    assert_eq!(headers["X-Token"], "token");
+    assert_eq!(headers["X-Default"], "fallback");
+    assert_eq!(headers["X-Opcode"], "opcode");
+
+    let portable_json = r#"{
+      "mcpServers": {
+        "portable": {
+          "type": "http",
+          "url": "https://example.com/mcp",
+          "headers": {
+            "X-Token": "${MCP_TOKEN}",
+            "X-Default": "${MCP_MISSING:-fallback}",
+            "X-Opcode": "{env:MCP_OPCODE}"
+          }
+        }
+      }
+    }"#;
+    let outcome = parse_plugin_mcp_config(&plugin_root, portable_json)
+        .expect("portable MCP JSON should parse");
+    assert!(
+        outcome.errors.is_empty(),
+        "unexpected portable MCP errors: {:?}",
+        outcome.errors
+    );
+    let portable = outcome
+        .servers
+        .get("portable")
+        .expect("portable HTTP MCP server should be parsed");
+    let resolved = portable
+        .resolve_env("portable", &fake_env)
+        .expect("portable HTTP header templates should resolve")
+        .into_owned();
+    let McpServerTransportConfig::StreamableHttp { http_headers, .. } = &resolved.transport else {
+        panic!("expected resolved portable HTTP transport");
+    };
+    let headers = http_headers
+        .as_ref()
+        .expect("resolved portable HTTP headers should be preserved");
+    assert_eq!(headers["X-Token"], "token");
+    assert_eq!(headers["X-Default"], "fallback");
+    assert_eq!(headers["X-Opcode"], "opcode");
 }
 
 #[test]

@@ -62,8 +62,8 @@ use async_channel::Sender;
 use codex_api::SharedAuthProvider;
 use codex_async_utils::CancelErr;
 use codex_async_utils::OrCancelExt;
+use codex_config::HostEnvResolver;
 use codex_config::McpServerAuth;
-use codex_config::McpServerConfig;
 use codex_config::McpServerTransportConfig;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_config::types::OAuthCredentialsStoreMode;
@@ -1441,7 +1441,12 @@ pub(crate) async fn make_rmcp_client(
     runtime_auth_provider: Option<SharedAuthProvider>,
     protocol_mode: McpProtocolMode,
 ) -> Result<RmcpClient, StartupOutcomeError> {
-    let config = server.config().clone();
+    let config = server
+        .config()
+        .clone()
+        .resolve_env(server_name, &HostEnvResolver)
+        .map_err(|error| StartupOutcomeError::from(anyhow!(error)))?
+        .into_owned();
     if server.credential_policy() == McpCredentialPolicy::ExecutorOnly {
         // Executor HTTP declarations cannot acquire host header helpers through
         // cached registration materialization.
@@ -1489,7 +1494,7 @@ pub(crate) async fn make_rmcp_client(
         resolved_environment.map_err(|err| StartupOutcomeError::from(anyhow!(err)))?;
     let is_local_environment = config.is_local_environment();
     let oauth_credential_name = config.oauth_credential_name(server_name);
-    let McpServerConfig { transport, .. } = config;
+    let transport = config.transport.clone();
 
     match transport {
         McpServerTransportConfig::Stdio {
@@ -1545,7 +1550,7 @@ pub(crate) async fn make_rmcp_client(
             http_headers_helper: _,
         } => {
             let http_client = runtime_context
-                .http_client_for_server(server.config(), resolved_environment.as_ref())
+                .http_client_for_server(&config, resolved_environment.as_ref())
                 .map_err(|error| StartupOutcomeError::from(anyhow!(error)))?;
             let http_client = maybe_with_openai_docs_source_attribution(&url, http_client);
             let executor_resolves_bearer_token = if !is_local_environment
@@ -1596,7 +1601,7 @@ pub(crate) async fn make_rmcp_client(
                 resolved_bearer_token,
                 http_headers,
                 env_http_headers,
-                server.config().oauth.clone(),
+                config.oauth.clone(),
                 store_mode,
                 keyring_backend_kind,
                 http_client,
@@ -1614,12 +1619,250 @@ pub(crate) async fn make_rmcp_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codex_config::McpServerConfig;
+    use codex_exec_server_test_support::environment_manager_without_environments;
     use codex_protocol::mcp::MCP_APP_UI_EXTENSION_ID;
     use codex_protocol::mcp::OPENAI_FORM_EXTENSION_ID;
+    use codex_rmcp_client::ElicitationAction;
+    use codex_rmcp_client::ElicitationResponse;
+    use codex_utils_cargo_bin::cargo_bin;
     use pretty_assertions::assert_eq;
     use rmcp::model::JsonObject;
     use rmcp::model::MetaObject;
     use rmcp::transport::auth::AuthError;
+    use serde_json::json;
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::Request;
+    use wiremock::Respond;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::body_partial_json;
+    use wiremock::matchers::header;
+    use wiremock::matchers::method;
+    use wiremock::matchers::path;
+
+    #[derive(Debug)]
+    struct InitializeResponder;
+
+    impl Respond for InitializeResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: serde_json::Value =
+                serde_json::from_slice(&request.body).unwrap_or_else(|_| json!({}));
+            let id = body.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .insert_header("mcp-session-id", "test-session")
+                .set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "serverInfo": {"name": "wiremock-mcp", "version": "0"}
+                    }
+                }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct ToolsListResponder;
+
+    impl Respond for ToolsListResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: serde_json::Value =
+                serde_json::from_slice(&request.body).unwrap_or_else(|_| json!({}));
+            let id = body.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .insert_header("mcp-session-id", "test-session")
+                .set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {"tools": []}
+                }))
+        }
+    }
+
+    fn runtime_context() -> McpRuntimeContext {
+        McpRuntimeContext::new(
+            Arc::new(environment_manager_without_environments()),
+            std::env::temp_dir(),
+        )
+    }
+
+    async fn initialize_test_client(client: &RmcpClient) -> anyhow::Result<()> {
+        client
+            .initialize(
+                super::mcp_initialize_request_params(
+                    ElicitationCapability::default(),
+                    ClientMcpExtensions::default(),
+                ),
+                Some(Duration::from_secs(5)),
+                Box::new(|_, _| {
+                    async {
+                        Ok(ElicitationResponse {
+                            action: ElicitationAction::Accept,
+                            content: Some(json!({})),
+                            meta: None,
+                        })
+                    }
+                    .boxed()
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stdio_env_args_and_cwd_expand_all_three_env_template_styles() -> anyhow::Result<()> {
+        let server_bin = cargo_bin("test_stdio_server")?;
+        let home_var = if std::env::var_os("HOME").is_some() {
+            "HOME"
+        } else if std::env::var_os("USERPROFILE").is_some() {
+            "USERPROFILE"
+        } else {
+            return Ok(());
+        };
+        let home = std::env::var(home_var)?;
+        let config: McpServerConfig = serde_json::from_value(json!({
+            "command": server_bin.to_string_lossy(),
+            "args": ["${MCP_TEST_MISSING_ARG}", "-y"],
+            "cwd": format!("${{{home_var}}}"),
+            "env": {
+                "MCP_TEST_VALUE": format!("${{{home_var}}}"),
+                "MCP_TEST_DEFAULT": "${MCP_TEST_MISSING:-fallback}",
+                "MCP_TEST_OPCODE": format!("{{env:{home_var}}}")
+            }
+        }))?;
+        let client = make_rmcp_client(
+            /*ema_auth*/ None,
+            "docs",
+            EffectiveMcpServer::from_host_config(config),
+            OAuthCredentialsStoreMode::default(),
+            AuthKeyringBackendKind::default(),
+            McpOAuthRefreshMode::Legacy,
+            runtime_context(),
+            Ok(None),
+            /*runtime_auth_provider*/ None,
+            McpProtocolMode::Legacy,
+        )
+        .await?;
+        initialize_test_client(&client).await?;
+
+        for (env_var, expected) in [
+            ("MCP_TEST_VALUE", home.as_str()),
+            ("MCP_TEST_DEFAULT", "fallback"),
+            ("MCP_TEST_OPCODE", home.as_str()),
+        ] {
+            let result = client
+                .call_tool(
+                    "echo".to_owned(),
+                    Some(json!({"message": "probe", "env_var": env_var})),
+                    |_| Ok(None),
+                    Some(Duration::from_secs(5)),
+                )
+                .await?;
+            let actual = result
+                .structured_content
+                .as_ref()
+                .and_then(|value| value.get("env"))
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing echo env value for {env_var}"))?;
+            assert_eq!(actual, expected);
+        }
+
+        let result = client
+            .call_tool(
+                "cwd".to_owned(),
+                None,
+                |_| Ok(None),
+                Some(Duration::from_secs(5)),
+            )
+            .await?;
+        let actual_cwd = result
+            .structured_content
+            .as_ref()
+            .and_then(|value| value.get("cwd"))
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| anyhow::anyhow!("missing cwd result"))?;
+        assert_eq!(actual_cwd, home);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn streamable_http_headers_expand_all_three_env_template_styles() -> anyhow::Result<()> {
+        let user_var = if std::env::var_os("USER").is_some() {
+            "USER"
+        } else if std::env::var_os("USERNAME").is_some() {
+            "USERNAME"
+        } else {
+            return Ok(());
+        };
+        let user = std::env::var(user_var)?;
+        let expected_authorization = format!("Bearer {user}");
+        let server = MockServer::start().await;
+        let base_url = format!("{}/mcp", server.uri());
+
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .and(header("Authorization", expected_authorization.clone()))
+            .and(body_partial_json(json!({"method": "initialize"})))
+            .respond_with(InitializeResponder)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .and(header("Authorization", expected_authorization.clone()))
+            .and(body_partial_json(
+                json!({"method": "notifications/initialized"}),
+            ))
+            .respond_with(ResponseTemplate::new(202))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .and(header("Authorization", expected_authorization))
+            .and(body_partial_json(json!({"method": "tools/list"})))
+            .respond_with(ToolsListResponder)
+            .mount(&server)
+            .await;
+
+        for authorization in [
+            format!("Bearer ${{{user_var}}}"),
+            format!("Bearer ${{MCP_TEST_MISSING:-{user}}}"),
+            format!("Bearer {{env:{user_var}}}"),
+        ] {
+            let config: McpServerConfig = serde_json::from_value(json!({
+                "url": base_url,
+                "http_headers": {
+                    "Authorization": authorization,
+                    "X-Missing-Optional": "${MCP_TEST_MISSING_HEADER}"
+                }
+            }))?;
+            let runtime_context = runtime_context();
+            let client = make_rmcp_client(
+                /*ema_auth*/ None,
+                "docs",
+                EffectiveMcpServer::from_host_config(config),
+                OAuthCredentialsStoreMode::default(),
+                AuthKeyringBackendKind::default(),
+                McpOAuthRefreshMode::Legacy,
+                runtime_context,
+                Ok(None),
+                /*runtime_auth_provider*/ None,
+                McpProtocolMode::Legacy,
+            )
+            .await?;
+            initialize_test_client(&client).await?;
+            let tools = client
+                .list_tools(/*params*/ None, Some(Duration::from_secs(5)))
+                .await?;
+            assert!(tools.tools.is_empty());
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn startup_outcome_error_identifies_authentication_required() {

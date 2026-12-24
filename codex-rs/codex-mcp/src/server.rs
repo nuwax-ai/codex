@@ -8,6 +8,7 @@ use crate::mcp::NUWAX_APPS_MCP_SERVER_NAME;
 use crate::runtime::McpRuntimeContext;
 use codex_api::SharedAuthProvider;
 use codex_config::AppToolApproval;
+use codex_config::HostEnvResolver;
 use codex_config::McpServerAuth;
 use codex_config::McpServerConfig;
 use codex_config::McpServerOAuthConfig;
@@ -204,6 +205,8 @@ impl McpServerConnectionIdentity {
         previous_identity: Option<&Self>,
     ) -> Self {
         let config = server.config();
+        let resolved_config = config.resolve_env(server_name, &HostEnvResolver).ok();
+        let auth_config = resolved_config.as_deref().unwrap_or(config);
         let valid_http_header_value = |value: &str| {
             value
                 .bytes()
@@ -213,7 +216,7 @@ impl McpServerConnectionIdentity {
             && !matches!(config.auth, McpServerAuth::EmaAuth)
             && (!matches!(config.auth, McpServerAuth::ChatGpt) || config.is_local_environment())
         {
-            match &config.transport {
+            match &auth_config.transport {
                 McpServerTransportConfig::StreamableHttp {
                     url,
                     bearer_token_env_var: None,
@@ -277,8 +280,21 @@ impl McpServerConnectionIdentity {
             ))
         .then(|| runtime_context.local_process_cwd());
         let referenced_environment_variables = match server.credential_policy() {
-            McpCredentialPolicy::HostFallbackAllowed => referenced_environment_variables(config),
-            McpCredentialPolicy::ExecutorOnly => Vec::new(),
+            McpCredentialPolicy::HostFallbackAllowed => {
+                referenced_environment_variables(server_name, config)
+            }
+            McpCredentialPolicy::ExecutorOnly => config
+                .referenced_env_vars(server_name)
+                .map(|names| {
+                    names
+                        .into_iter()
+                        .map(|name| {
+                            let value = std::env::var_os(&name);
+                            (name, value)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         };
         let runtime_auth = runtime_auth_provider.and(auth).cloned();
         let runtime_auth_token = runtime_auth.as_ref().and_then(|auth| auth.get_token().ok());
@@ -368,7 +384,12 @@ impl McpServerConnectionIdentity {
         let Some((store_mode, keyring_backend_kind)) = self.oauth_store else {
             return false;
         };
-        let McpServerTransportConfig::StreamableHttp { url, .. } = &self.transport else {
+        let Ok(resolved_transport) = self.transport.resolve_env(server_name, &HostEnvResolver)
+        else {
+            return false;
+        };
+        let McpServerTransportConfig::StreamableHttp { url, .. } = resolved_transport.as_ref()
+        else {
             return false;
         };
 
@@ -421,7 +442,10 @@ fn same_resolved_environment(
     }
 }
 
-fn referenced_environment_variables(config: &McpServerConfig) -> Vec<(String, Option<OsString>)> {
+fn referenced_environment_variables(
+    server_name: &str,
+    config: &McpServerConfig,
+) -> Vec<(String, Option<OsString>)> {
     let mut names = match &config.transport {
         McpServerTransportConfig::Stdio { env_vars, .. } => env_vars
             .iter()
@@ -439,6 +463,9 @@ fn referenced_environment_variables(config: &McpServerConfig) -> Vec<(String, Op
             .cloned()
             .collect(),
     };
+    if let Ok(template_names) = config.referenced_env_vars(server_name) {
+        names.extend(template_names);
+    }
     names.sort();
     names.dedup();
     names

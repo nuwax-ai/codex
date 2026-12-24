@@ -2937,6 +2937,37 @@ PPT 项目副本，原始工作区未改）：
   （原 516 行），`py_compile` 与结构/越界检查通过，成功生成 14 页 9.3MB PPT；工具序列无
   未完成大块执行，成功结束（`rc=0`）。真实 Electron UI/平台部署仍未验收。
 
+### 7.x MCP 环境变量模板（2026-12-24，未发版）
+
+MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:VAR}` 三种
+环境变量模板，stdio 与远程 HTTP 都生效。展开只作用于 transport 的 `command`、
+`args`、`env` values、`cwd`、`url` 与 `http_headers` values；`env_vars`、
+`env_http_headers`、`bearer_token_env_var` 继续按变量名解析，不参与模板展开。
+
+- `${VAR:-default}` 按 POSIX `:-` 语义：unset 或 empty 使用默认值；`${VAR}` 和
+  `{env:VAR}` 没有默认值。可选字段（header、stdio env 条目、单个 arg、cwd）引用
+  缺失变量时整项过滤；必填的 `command`/`url` 缺失时该 server 启动失败并点名变量。
+- 只做 typed string 展开，不做 TOML/JSON 文本前替换：环境值不能注入新配置字段，
+  原始 layer、`config/read`、`mcp list/get` 与配置写回均保留模板。语法错误、嵌套
+  默认值 fail-fast；`\${VAR}` / `\{env:VAR}` 为字面量转义。插件 `.mcp.json` 的
+  `headers` 字段在规范化时映射到 `http_headers`，Claude Code 风格的 HTTP MCP JSON
+  也走同一套模板展开。
+- 实现：`config/src/mcp_env.rs` 提供解析器与 `McpServerConfig::resolve_env`；
+  `codex-mcp/src/rmcp_client.rs` 在创建 launcher/HTTP client 前解析；
+  `server.rs` 的连接 identity 与 `tool_catalog_cache.rs` 的 fingerprint 纳入模板
+  变量当前值，环境变化后不复用旧连接/旧工具目录。OAuth discovery、credential key、
+  headers helper、ChatGPT trust 检查与 CLI login/logout 使用同一 resolved URL；
+  doctor 对可选缺失变量按过滤后的配置检查，并避免回显 resolved URL。
+- 回归：codex-config 448/448（其中解析器 8 项覆盖三语法、默认值、空值、转义、
+  非法/嵌套、可选过滤与原始配置不变）；codex-mcp 本地集成 3 项：① 真实 stdio
+  子进程用 `test_stdio_server` 验证 `env`/`args`/`cwd` 三种语法展开并回读；②
+  wiremock Streamable HTTP 服务端校验 `Authorization` 的 `${VAR}`、
+  `${VAR:-default}`、`{env:VAR}` 三种写法都真实发出且可完成 initialize/tools-list；
+  ③ 插件 `.mcp.json` 与 Agent Plugins JSON 解析后保留模板并能 resolve 三种语法。
+  另有 identity/缓存定向 2 项；CLI doctor MCP 9/9；CLI/app-server workspace check
+  通过。codex-mcp 全量 289/291，另 2 项为既有环境/品牌快照失败（缺
+  `target/debug/codex`、`codex_apps` 旧命名期望），与本改动无关。
+
 ## 8. 版本与发布
 
 **`v0.18.95` → `05a714fc9e` 已发布（2026-12-21，Gitea run 470）**：发布工具截断恢复约束

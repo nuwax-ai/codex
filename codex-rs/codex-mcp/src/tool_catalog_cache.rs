@@ -326,8 +326,12 @@ impl ToolCatalogIdentity {
         client_context: (&ElicitationCapability, &ClientMcpExtensions),
         connection_identity: Option<(&McpServerConnectionIdentity, McpProtocolMode, bool)>,
     ) -> Option<Self> {
-        let transport =
-            ToolCatalogTransportIdentity::new(config, client_context, connection_identity)?;
+        let transport = ToolCatalogTransportIdentity::new(
+            server_name,
+            config,
+            client_context,
+            connection_identity,
+        )?;
         Some(Self {
             server_name: server_name.to_string(),
             transport,
@@ -349,6 +353,7 @@ enum ToolCatalogTransportIdentity {
 
 impl ToolCatalogTransportIdentity {
     fn new(
+        server_name: &str,
         config: &McpServerConfig,
         client_context: (&ElicitationCapability, &ClientMcpExtensions),
         connection_identity: Option<(&McpServerConnectionIdentity, McpProtocolMode, bool)>,
@@ -417,6 +422,14 @@ impl ToolCatalogTransportIdentity {
                     hasher.update(value_hasher.finish().to_le_bytes());
                 }
             }
+            if let Ok(template_vars) = config.referenced_env_vars(server_name) {
+                for name in template_vars {
+                    hasher.update(name.as_bytes());
+                    let mut value_hasher = DefaultHasher::new();
+                    std::env::var_os(name).hash(&mut value_hasher);
+                    hasher.update(value_hasher.finish().to_le_bytes());
+                }
+            }
             return Some(Self::StreamableHttp {
                 fingerprint: hasher.finalize().into(),
             });
@@ -471,9 +484,51 @@ impl ToolCatalogTransportIdentity {
             std::env::var_os(env_var.name()).hash(&mut value_hasher);
             hasher.update(value_hasher.finish().to_le_bytes());
         }
+        if let Ok(template_vars) = config.referenced_env_vars(server_name) {
+            for name in template_vars {
+                hasher.update(name.as_bytes());
+                let mut value_hasher = DefaultHasher::new();
+                std::env::var_os(name).hash(&mut value_hasher);
+                hasher.update(value_hasher.finish().to_le_bytes());
+            }
+        }
 
         Some(Self::Stdio {
             fingerprint: hasher.finalize().into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stdio_template_changes_transport_fingerprint() {
+        let templated: McpServerConfig = serde_json::from_value(serde_json::json!({
+            "command": "npx",
+            "args": ["${PATH}"],
+        }))
+        .expect("templated stdio config should deserialize");
+        let literal: McpServerConfig = serde_json::from_value(serde_json::json!({
+            "command": "npx",
+            "args": ["literal"],
+        }))
+        .expect("literal stdio config should deserialize");
+        let elicitation = ElicitationCapability::default();
+        let extensions = ClientMcpExtensions::default();
+
+        let templated = ToolCatalogTransportIdentity::new(
+            "docs",
+            &templated,
+            (&elicitation, &extensions),
+            None,
+        )
+        .expect("stdio transport should have a fingerprint");
+        let literal =
+            ToolCatalogTransportIdentity::new("docs", &literal, (&elicitation, &extensions), None)
+                .expect("stdio transport should have a fingerprint");
+
+        assert!(templated != literal);
     }
 }

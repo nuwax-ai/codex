@@ -292,6 +292,14 @@ fn normalize_plugin_mcp_server_value(
         }
     }
 
+    // Claude Code's portable `.mcp.json` spells Streamable HTTP headers as
+    // `headers`; Codex's typed config calls the field `http_headers`.
+    if let Some(JsonValue::Object(headers)) = object.remove("headers") {
+        object
+            .entry("http_headers")
+            .or_insert(JsonValue::Object(headers));
+    }
+
     if let Some(JsonValue::Object(mut oauth)) = object.remove("oauth") {
         if let Some(callback_url) = oauth.remove("callbackUrl") {
             oauth

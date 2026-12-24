@@ -7,6 +7,7 @@ use anyhow::anyhow;
 use anyhow::bail;
 use clap::ArgGroup;
 use clap::builder::TypedValueParser;
+use codex_config::HostEnvResolver;
 use codex_config::types::AppToolApproval;
 use codex_config::types::McpServerAuth;
 use codex_config::types::McpServerConfig;
@@ -385,6 +386,7 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
         RouteAwareHttpClient::new(config.http_client_factory()).with_tls_backend_fallback(),
     );
     let login_support = oauth_login_support(
+        &name,
         &transport,
         Arc::clone(&http_client),
         OAuthDiscoveryTimeout::LOCAL,
@@ -567,6 +569,8 @@ async fn run_login(config: &Config, login_args: LoginArgs) -> Result<()> {
         );
     }
 
+    let server = server.resolve_env(&name, &HostEnvResolver)?;
+    let server = server.as_ref();
     let (url, http_headers, env_http_headers) = match &server.transport {
         McpServerTransportConfig::StreamableHttp {
             url,
@@ -587,6 +591,7 @@ async fn run_login(config: &Config, login_args: LoginArgs) -> Result<()> {
     let explicit_scopes = (!scopes.is_empty()).then_some(scopes);
     let discovered_scopes = if explicit_scopes.is_none() && server.scopes.is_none() {
         discover_supported_scopes(
+            &name,
             &server.transport,
             Arc::clone(&http_client),
             OAuthDiscoveryTimeout::LOCAL,
@@ -669,6 +674,8 @@ async fn run_logout(config: &Config, logout_args: LogoutArgs) -> Result<()> {
         return Ok(());
     }
 
+    let server = server.resolve_env(&name, &HostEnvResolver)?;
+    let server = server.as_ref();
     let url = match &server.transport {
         McpServerTransportConfig::StreamableHttp { url, .. } => url.clone(),
         _ => bail!("OAuth logout is only supported for streamable_http transports."),

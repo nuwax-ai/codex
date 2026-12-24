@@ -288,6 +288,7 @@ impl McpRequestProcessor {
 
             let discovered_scopes = if scopes.is_none() && server.scopes.is_none() {
                 discover_supported_scopes(
+                    &name,
                     &server.transport,
                     Arc::clone(&http_client),
                     codex_rmcp_client::OAuthDiscoveryTimeout::Requested,

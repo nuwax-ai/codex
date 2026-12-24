@@ -27,7 +27,7 @@ fn remote_http_connections_track_host_headers_but_not_executor_bearer_tokens() {
     .expect("remote MCP configuration should deserialize");
 
     assert_eq!(
-        referenced_environment_variables(&config),
+        referenced_environment_variables("docs", &config),
         vec![("PATH".to_string(), std::env::var_os("PATH"))],
     );
 
@@ -38,18 +38,35 @@ fn remote_http_connections_track_host_headers_but_not_executor_bearer_tokens() {
     }))
     .expect("host-resolved remote MCP configuration should deserialize");
     assert_eq!(
-        referenced_environment_variables(&remote_host_bearer),
+        referenced_environment_variables("docs", &remote_host_bearer),
         vec![("PATH".to_string(), std::env::var_os("PATH"))],
     );
 
     config.environment_id = DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string();
     assert_eq!(
-        referenced_environment_variables(&config),
+        referenced_environment_variables("docs", &config),
         vec![
             (
                 "NODE_REPL_AUTH_TOKEN".to_string(),
                 std::env::var_os("NODE_REPL_AUTH_TOKEN"),
             ),
+            ("PATH".to_string(), std::env::var_os("PATH")),
+        ],
+    );
+}
+
+#[test]
+fn connection_identity_tracks_environment_templates() {
+    let config: McpServerConfig = serde_json::from_value(serde_json::json!({
+        "url": "https://example.com/${PATH}",
+        "http_headers": {"X-Agent-Id": "{env:AGENT_ID}"},
+    }))
+    .expect("MCP configuration with templates should deserialize");
+
+    assert_eq!(
+        referenced_environment_variables("docs", &config),
+        vec![
+            ("AGENT_ID".to_string(), std::env::var_os("AGENT_ID")),
             ("PATH".to_string(), std::env::var_os("PATH")),
         ],
     );

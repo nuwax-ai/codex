@@ -169,6 +169,7 @@ async fn maybe_install_mcp_dependencies(
             OAuthDiscoveryTimeout::Requested
         };
         let login_support = oauth_login_support(
+            &name,
             &server_config.transport,
             Arc::clone(&http_client),
             discovery_timeout,

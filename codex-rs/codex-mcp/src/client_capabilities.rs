@@ -25,7 +25,11 @@ pub(crate) fn server_mcp_extensions(
     });
     let network_policy = advertise_network_policy
         && server.is_some_and(|server| {
-            crate::mcp::is_trusted_chatgpt_mcp_server(&server.config().transport, chatgpt_base_url)
+            crate::mcp::is_trusted_chatgpt_mcp_server(
+                server_name,
+                &server.config().transport,
+                chatgpt_base_url,
+            )
         });
     ClientMcpExtensions::new(
         extensions

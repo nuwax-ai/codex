@@ -1896,6 +1896,7 @@ impl PluginRequestProcessor {
                 }
             };
             let login_support = oauth_login_support(
+                &name,
                 &server.transport,
                 Arc::clone(&http_client),
                 OAuthDiscoveryTimeout::LOCAL,

@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use codex_config::ConfigLayerStack;
 use codex_config::Constrained;
+use codex_config::HostEnvResolver;
 use codex_config::McpEnterpriseManagedAuthConfig;
 use codex_config::McpServerAuth;
 use codex_config::McpServerConfig;
@@ -385,10 +386,14 @@ pub fn effective_mcp_servers(
 }
 
 pub(crate) fn is_trusted_chatgpt_mcp_server(
+    server_name: &str,
     transport: &McpServerTransportConfig,
     chatgpt_base_url: &str,
 ) -> bool {
-    let McpServerTransportConfig::StreamableHttp { url, .. } = transport else {
+    let Ok(resolved) = transport.resolve_env(server_name, &HostEnvResolver) else {
+        return false;
+    };
+    let McpServerTransportConfig::StreamableHttp { url, .. } = resolved.as_ref() else {
         return false;
     };
     let Ok(server_url) = url::Url::parse(url) else {
@@ -443,7 +448,11 @@ pub fn effective_mcp_servers_from_configured(
                 .expect("materialized MCP server must have a catalog registration");
             match server.auth.clone() {
                 McpServerAuth::ChatGpt => {
-                    if !is_trusted_chatgpt_mcp_server(&server.transport, &config.chatgpt_base_url) {
+                    if !is_trusted_chatgpt_mcp_server(
+                        &name,
+                        &server.transport,
+                        &config.chatgpt_base_url,
+                    ) {
                         server.auth = McpServerAuth::OAuth;
                     }
                 }
