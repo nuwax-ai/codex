@@ -2970,6 +2970,27 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
 
 ## 8. 版本与发布
 
+**`v0.18.96` → `7058821549` 已发布（2026-12-24，Gitea run 495）**：MCP 配置环境变量插值
+（`${VAR}`、`${VAR:-default}`、`{env:VAR}`，stdio 与远程 HTTP，坏/缺必填配置 fail-fast，
+原始配置保持模板，详见 §7.x）。本地回归：`codex-config` 448/448、`codex-mcp` 289/291
+（2 项既有环境/品牌快照失败，与本次无关）、新增 stdio/wiremock/插件集成 3/3、doctor 9/9、
+`cargo check -p codex-cli -p codex-app-server` 通过。发布流水线排障：
+- 首次 Windows task `1136`/`1140` 落到缺 V8 缓存的 `windows-31-42` 失败；切到 `windows-31-54`
+  后 task `1155` 因本机 `CARGO_HTTP_CHECK_REVOKE`（schannel 吊销服务器离线）导致 cargo
+  更新 registry 失败，设置 `CARGO_HTTP_CHECK_REVOKE=false` 后重跑 task `1156` 成功。
+- `x86_64-unknown-linux-gnu` task `1137` 编译打包成功但 S3 上传偶发网络错误，重跑 task `1153` 成功；
+  `aarch64-unknown-linux-musl` 首次排队/重跑完成，最终六个平台构建全部成功。
+- `verify artifacts`（task `1190`）、`publish npm`（task `1191`）成功；`npm view` 确认
+  `latest=0.18.96`、`gitHead=70588215491fc6d1f809e16d9c7dd22809dac6e9`，全新隔离安装
+  `@nuwax-ai/nuwax-harness@0.18.96` 后 `nuwax-harness --version` 输出 `0.18.96`。
+- 按用户要求优先修复/预置主 Windows runner `windows-31-42`（i9-14900K/128 GB）依赖：
+  V8 归档与 `CARGO_HTTP_CHECK_REVOKE=false` 已种入（sha256 与清单一致），建立 VS 2022
+  BuildTools junction 到 `D:\VS\BuildTools`（`win-build.cmd` 预检通过），`~/.cargo` 配镜像并
+  复用 `D:\cargo\registry`，`~/.rustup` 安装 Rust `1.99.1` 及 components/target；
+  `cargo fetch --locked` 预热通过（crates 经 USTC 镜像下载，GitHub git 依赖经临时代理克隆，
+  `~/.cargo/git` 约 6 GB）。当前 Windows 发布由 `windows-31-42` 优先承接
+  （`windows-31-54` 改为 `win54-backup` 备份标签，不再抢 `windows-host`）。
+
 **`v0.18.95` → `05a714fc9e` 已发布（2026-12-21，Gitea run 470）**：发布工具截断恢复约束
 跨压缩保留（turn 级 `tool_retry_constraint_active`，同轮后续请求 transient 注入增量编辑
 约束，预算仍为 2、半截补丁不执行），以及 Chat/Responses 截断错误文案强化。发布前
