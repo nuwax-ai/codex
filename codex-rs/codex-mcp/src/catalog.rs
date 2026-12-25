@@ -15,6 +15,7 @@ use codex_utils_path_uri::PathUri;
 use crate::McpProtocolMode;
 use crate::NUWAX_APPS_MCP_SERVER_NAME;
 use crate::server::McpCredentialPolicy;
+use crate::server::McpTemplatePolicy;
 
 /// Plugin identity retained with an MCP registration for tool attribution.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +144,7 @@ pub struct McpServerRegistration {
     source: McpServerSource,
     config: McpServerConfig,
     credential_policy: McpCredentialPolicy,
+    template_policy: McpTemplatePolicy,
     protocol_mode: Option<McpProtocolMode>,
     precedence: RegistrationPrecedence,
 }
@@ -156,6 +158,7 @@ impl McpServerRegistration {
             config,
             RegistrationPrecedence::Config,
             McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentAllowed,
         )
     }
 
@@ -168,6 +171,7 @@ impl McpServerRegistration {
             config,
             RegistrationPrecedence::Config,
             McpCredentialPolicy::ExecutorOnly,
+            McpTemplatePolicy::HostEnvironmentDenied,
         )
     }
 
@@ -184,6 +188,7 @@ impl McpServerRegistration {
             config,
             RegistrationPrecedence::Plugin(Reverse(plugin_order)),
             McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentAllowed,
         )
     }
 
@@ -198,7 +203,8 @@ impl McpServerRegistration {
         source_environment_id: &str,
         config: McpServerConfig,
     ) -> Self {
-        let credential_policy = if source_environment_id != DEFAULT_MCP_SERVER_ENVIRONMENT_ID
+        let remote_source = source_environment_id != DEFAULT_MCP_SERVER_ENVIRONMENT_ID;
+        let credential_policy = if remote_source
             && matches!(
                 &config.transport,
                 McpServerTransportConfig::StreamableHttp { .. }
@@ -207,12 +213,18 @@ impl McpServerRegistration {
         } else {
             McpCredentialPolicy::HostFallbackAllowed
         };
+        let template_policy = if remote_source {
+            McpTemplatePolicy::HostEnvironmentDenied
+        } else {
+            McpTemplatePolicy::HostEnvironmentAllowed
+        };
         Self::new(
             name,
             McpServerSource::SelectedPlugin(attribution),
             config,
             RegistrationPrecedence::SelectedPlugin(Reverse(selection_order)),
             credential_policy,
+            template_policy,
         )
     }
 
@@ -227,6 +239,7 @@ impl McpServerRegistration {
             config,
             RegistrationPrecedence::Compatibility,
             McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentAllowed,
         )
     }
 
@@ -245,6 +258,7 @@ impl McpServerRegistration {
             config,
             RegistrationPrecedence::Extension(contribution_order),
             McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentAllowed,
         )
     }
 
@@ -270,6 +284,7 @@ impl McpServerRegistration {
             config,
             RegistrationPrecedence::Extension(contribution_order),
             McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentAllowed,
         )
     }
 
@@ -279,12 +294,14 @@ impl McpServerRegistration {
         config: McpServerConfig,
         precedence: RegistrationPrecedence,
         credential_policy: McpCredentialPolicy,
+        template_policy: McpTemplatePolicy,
     ) -> Self {
         Self {
             name,
             source,
             config,
             credential_policy,
+            template_policy,
             protocol_mode: None,
             precedence,
         }
@@ -582,6 +599,7 @@ impl McpCatalogBuilder {
                             source: registration.source,
                             config: registration.config,
                             credential_policy: registration.credential_policy,
+                            template_policy: registration.template_policy,
                             protocol_mode: registration.protocol_mode,
                         },
                     ))
@@ -607,6 +625,7 @@ pub struct ResolvedMcpServer {
     source: McpServerSource,
     config: McpServerConfig,
     credential_policy: McpCredentialPolicy,
+    template_policy: McpTemplatePolicy,
     protocol_mode: Option<McpProtocolMode>,
 }
 
@@ -621,6 +640,10 @@ impl ResolvedMcpServer {
 
     pub(crate) fn credential_policy(&self) -> McpCredentialPolicy {
         self.credential_policy
+    }
+
+    pub(crate) fn template_policy(&self) -> McpTemplatePolicy {
+        self.template_policy
     }
 
     pub fn protocol_mode(&self) -> Option<McpProtocolMode> {
@@ -700,8 +723,15 @@ impl ResolvedMcpCatalog {
                 McpServerSource::Extension { .. } => RegistrationPrecedence::Extension(0),
             };
             let credential_policy = previous.credential_policy();
-            let mut registration =
-                McpServerRegistration::new(name, source, config, precedence, credential_policy);
+            let template_policy = previous.template_policy();
+            let mut registration = McpServerRegistration::new(
+                name,
+                source,
+                config,
+                precedence,
+                credential_policy,
+                template_policy,
+            );
             registration.protocol_mode = previous.protocol_mode();
             builder.register(registration);
         }

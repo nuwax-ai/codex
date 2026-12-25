@@ -5340,6 +5340,24 @@ fn mcp_init_error_display_identifies_oauth_reauthentication() {
 }
 
 #[test]
+fn startup_auth_display_matches_github_copilot_after_template_resolution() {
+    let configured: McpServerConfig = serde_json::from_value(serde_json::json!({
+        "url": "${MCP_GITHUB_COPILOT_URL_UNSET:-https://api.githubcopilot.com/mcp/}",
+    }))
+    .expect("templated MCP configuration should deserialize");
+    let server = EffectiveMcpServer::from_host_config(configured.clone());
+    let auth_config = resolved_startup_auth_config("github", &server, &configured);
+    let error: StartupOutcomeError = anyhow::anyhow!("Auth required for server").into();
+
+    let display = mcp_init_error_display("github", Some(&auth_config), &error, None);
+
+    assert!(
+        display.contains("GitHub MCP does not support OAuth"),
+        "{display}"
+    );
+}
+
+#[test]
 fn startup_auth_status_uses_the_policy_resolved_url() {
     let configured: McpServerConfig = serde_json::from_value(serde_json::json!({
         "url": "${MCP_STARTUP_AUTH_URL_UNSET:-https://resolved.example/mcp}",

@@ -62,7 +62,7 @@ use crate::runtime::McpRuntimeContext;
 use crate::runtime::McpRuntimeInput;
 use crate::runtime::McpStartupPolicy;
 use crate::server::EffectiveMcpServer;
-use crate::server::McpCredentialPolicy;
+use crate::server::McpTemplatePolicy;
 use crate::tools::ToolInfo;
 
 pub const NUWAX_APPS_MCP_SERVER_NAME: &str = "nuwax_apps";
@@ -389,13 +389,13 @@ pub fn effective_mcp_servers(
 pub(crate) fn is_trusted_chatgpt_mcp_server(
     server_name: &str,
     transport: &McpServerTransportConfig,
-    credential_policy: McpCredentialPolicy,
+    template_policy: McpTemplatePolicy,
     chatgpt_base_url: &str,
 ) -> bool {
-    // Templates are resolved under the server's credential policy, never straight from the
-    // host environment: an executor-owned declaration that carries one is untrusted.
+    // Templates are resolved under the server's template policy, never straight from the
+    // host environment: a remotely supplied declaration that carries one is untrusted.
     let Ok(resolved) =
-        credential_policy.resolve_transport_env(server_name, transport, &HostEnvResolver)
+        template_policy.resolve_transport_env(server_name, transport, &HostEnvResolver)
     else {
         return false;
     };
@@ -457,7 +457,7 @@ pub fn effective_mcp_servers_from_configured(
                     if !is_trusted_chatgpt_mcp_server(
                         &name,
                         &server.transport,
-                        registration.credential_policy(),
+                        registration.template_policy(),
                         &config.chatgpt_base_url,
                     ) {
                         server.auth = McpServerAuth::OAuth;
@@ -467,9 +467,10 @@ pub fn effective_mcp_servers_from_configured(
             }
             (
                 name,
-                EffectiveMcpServer::from_config_with_policy(
+                EffectiveMcpServer::from_config_with_policies(
                     server,
                     registration.credential_policy(),
+                    registration.template_policy(),
                 )
                 .with_agent_plugin(registration.source().is_agent_plugin()),
             )

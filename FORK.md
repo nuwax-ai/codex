@@ -2953,17 +2953,20 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
   `headers` 字段在规范化时映射到 `http_headers`，Claude Code 风格的 HTTP MCP JSON
   也走同一套模板展开。
 - 实现：`config/src/mcp_env.rs` 提供解析器与 `McpServerConfig::resolve_env`。
-  `codex-mcp/src/server.rs` 的 `McpCredentialPolicy::{resolve_config_env,
-  resolve_transport_env}` 是 crate 内唯一读取宿主环境的位置：`HostFallbackAllowed`
-  按宿主环境展开；`ExecutorOnly`（executor 声明的 server、从远程环境选中的插件）
-  只要引用了模板就在任何查找之前拒绝，配置文本来自远端，模板只可能用来外带宿主值。
-  与上游一致，远程来源的 selected **stdio** 插件刻意保留 `HostFallbackAllowed`：显式选择
-  该插件即授权它按变量名转发宿主环境；`source = "remote"` 的变量仍由 executor 读取。
+  `codex-mcp/src/server.rs` 用两个独立权限：`McpCredentialPolicy` 保持上游语义
+  （`HostFallbackAllowed` / `ExecutorOnly`），新增 `McpTemplatePolicy` 决定模板能否读
+  宿主环境。`McpTemplatePolicy::{resolve_config_env, resolve_transport_env}` 是 crate
+  内唯一读取宿主环境展开模板的位置：宿主配置/宿主插件 `HostEnvironmentAllowed`；
+  executor 声明、远程环境选中的插件（HTTP 与 stdio）一律 `HostEnvironmentDenied`，
+  只要引用模板就在任何查找之前拒绝。
+  与上游一致，远程来源的 selected **stdio** 插件在凭据策略上仍保留
+  `HostFallbackAllowed`：上游发现逻辑会把普通 `env_vars` 绑定为 `source = "remote"`
+  并拒绝 `source = "local"`，因此它只能按显式变量名转发，不能借模板取得宿主值。
   上游回归 `selected_plugin_credential_policy_follows_origin_and_survives_catalog_rebuild`
-  明确锁定了这一区分，不能按 HTTP 的策略一刀切。
+  锁定了凭据策略区分；模板权限另行按配置来源判定。
   `EffectiveMcpServer::resolved_config` 由 `make_rmcp_client`、连接 identity、
-  `compute_auth_status`、ChatGPT trust 检查共用，缓存 fingerprint 对 `ExecutorOnly`
-  只纳入变量名。底层 helper（`oauth_login_support`、`discover_supported_scopes`、
+  `compute_auth_status`、ChatGPT trust 检查共用；连接 identity 与缓存 fingerprint
+  都纳入模板权限，远程配置只纳入变量名、不读宿主值。底层 helper（`oauth_login_support`、
   `McpRuntimeContext::resolve_http_client`）不再自行展开，改由各入口展开且只展开一次：
   CLI `mcp add/login/logout`、app-server 的 `mcpServer/oauth/login` 与插件安装、core 的
   skill 依赖安装。展开后的值是数据，不得再展开——转义占位符和环境值里的字面
@@ -3026,6 +3029,18 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
   - 回归：codex-mcp 298/299（唯一失败仍为既有品牌快照），启动诊断/插件来源/指纹
     策略测试通过；CLI MCP 32/32（1 个既有 flaky），新增语法拒绝测试通过；
     app-server OAuth 完整登录回归通过；codex-mcp clippy 通过。
+
+- 第三轮复核修复（2026-12-25，待发版）：
+  - 保留上游 `HostFallbackAllowed` 枚举和远程 selected stdio 的合法执行/显式变量转发；
+    新增独立 `McpTemplatePolicy` 按配置来源决定模板能否展开宿主环境。
+  - 远程 selected stdio 虽为 `HostFallbackAllowed`，但模板权限为
+    `HostEnvironmentDenied`：上游会把普通 `env_vars` 绑定为 `remote` 并拒绝
+    `source = "local"`，所以它不能借模板取得原先拿不到的宿主值。
+  - 连接 identity、缓存指纹、trust 检查、启动诊断统一使用模板权限；stdio 指纹只在
+    `HostEnvironmentAllowed` 时读取环境值。
+  - GitHub Copilot PAT 提示改用展开后的配置匹配 URL，模板指向同一端点时不再错过指引。
+  - 回归：新增远程 stdio `HostFallbackAllowed + HostEnvironmentDenied` 零宿主查找、
+    catalog 模板权限、指纹策略、PAT 模板提示测试；定向 5/5 通过。
 
 ## 8. 版本与发布
 

@@ -42,13 +42,25 @@ pub(crate) enum McpCredentialPolicy {
     ExecutorOnly,
 }
 
+/// Authority to expand environment templates from host configuration. This is independent
+/// of [`McpCredentialPolicy`]: upstream intentionally lets selected remote stdio plugins
+/// forward named host variables, but their declarations are still remote text and must
+/// never use templates to reach host values that upstream's variable binding denies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum McpTemplatePolicy {
+    /// Host-authored configuration may expand templates from the harness environment.
+    HostEnvironmentAllowed,
+    /// Remotely supplied declarations must not reference host templates.
+    HostEnvironmentDenied,
+}
+
 /// Why the environment templates of an MCP server configuration could not be resolved.
 #[derive(Debug)]
 pub enum McpEnvResolutionError {
     /// A template is malformed or references a variable that is not set.
     Template(McpEnvError),
-    /// Executor-owned configuration referenced the host environment through a template.
-    ExecutorTemplate {
+    /// Remotely supplied configuration referenced the host environment through a template.
+    HostEnvironmentDenied {
         server_name: String,
         variables: BTreeSet<String>,
     },
@@ -58,12 +70,12 @@ impl fmt::Display for McpEnvResolutionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Template(error) => write!(f, "{error}"),
-            Self::ExecutorTemplate {
+            Self::HostEnvironmentDenied {
                 server_name,
                 variables,
             } => write!(
                 f,
-                "executor-owned MCP server `{server_name}` must not reference host environment \
+                "remotely supplied MCP server `{server_name}` must not reference host environment \
                  variables through configuration templates ({}); reference them from host \
                  configuration instead",
                 variables
@@ -80,7 +92,7 @@ impl std::error::Error for McpEnvResolutionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Template(error) => Some(error),
-            Self::ExecutorTemplate { .. } => None,
+            Self::HostEnvironmentDenied { .. } => None,
         }
     }
 }
@@ -91,13 +103,14 @@ impl From<McpEnvError> for McpEnvResolutionError {
     }
 }
 
-impl McpCredentialPolicy {
+impl McpTemplatePolicy {
     /// Resolves the environment templates of an authored server configuration.
     ///
-    /// Host-owned configuration reads the harness process environment. Executor-owned
-    /// configuration is returned untouched: its text is supplied by the executor, so a
-    /// template could only ever exfiltrate host values. Such a declaration is refused
-    /// before any lookup happens, malformed templates included.
+    /// Host-authored configuration reads the harness process environment. Remotely supplied
+    /// declarations are returned untouched: their text comes from an executor, so a
+    /// template could reach host values that upstream's explicit variable forwarding does
+    /// not grant. Such a declaration is refused before any lookup happens, malformed
+    /// templates included.
     pub(crate) fn resolve_config_env<'a>(
         self,
         server_name: &str,
@@ -105,9 +118,9 @@ impl McpCredentialPolicy {
         host_env: &dyn McpEnvResolver,
     ) -> Result<Cow<'a, McpServerConfig>, McpEnvResolutionError> {
         match self {
-            Self::HostFallbackAllowed => Ok(config.resolve_env(server_name, host_env)?),
-            Self::ExecutorOnly => {
-                reject_executor_templates(server_name, &config.referenced_env_vars(server_name)?)?;
+            Self::HostEnvironmentAllowed => Ok(config.resolve_env(server_name, host_env)?),
+            Self::HostEnvironmentDenied => {
+                reject_remote_templates(server_name, &config.referenced_env_vars(server_name)?)?;
                 Ok(Cow::Borrowed(config))
             }
         }
@@ -122,26 +135,23 @@ impl McpCredentialPolicy {
         host_env: &dyn McpEnvResolver,
     ) -> Result<Cow<'a, McpServerTransportConfig>, McpEnvResolutionError> {
         match self {
-            Self::HostFallbackAllowed => Ok(transport.resolve_env(server_name, host_env)?),
-            Self::ExecutorOnly => {
-                reject_executor_templates(
-                    server_name,
-                    &transport.referenced_env_vars(server_name)?,
-                )?;
+            Self::HostEnvironmentAllowed => Ok(transport.resolve_env(server_name, host_env)?),
+            Self::HostEnvironmentDenied => {
+                reject_remote_templates(server_name, &transport.referenced_env_vars(server_name)?)?;
                 Ok(Cow::Borrowed(transport))
             }
         }
     }
 }
 
-fn reject_executor_templates(
+fn reject_remote_templates(
     server_name: &str,
     variables: &BTreeSet<String>,
 ) -> Result<(), McpEnvResolutionError> {
     if variables.is_empty() {
         return Ok(());
     }
-    Err(McpEnvResolutionError::ExecutorTemplate {
+    Err(McpEnvResolutionError::HostEnvironmentDenied {
         server_name: server_name.to_owned(),
         variables: variables.clone(),
     })
@@ -152,6 +162,7 @@ fn reject_executor_templates(
 pub struct EffectiveMcpServer {
     config: McpServerConfig,
     credential_policy: McpCredentialPolicy,
+    template_policy: McpTemplatePolicy,
     agent_plugin: bool,
     requires_read_only_mcp_tools: bool,
 }
@@ -159,16 +170,33 @@ pub struct EffectiveMcpServer {
 impl EffectiveMcpServer {
     /// Constructs an effective server from host-owned configuration.
     pub fn from_host_config(config: McpServerConfig) -> Self {
-        Self::from_config_with_policy(config, McpCredentialPolicy::HostFallbackAllowed)
+        Self::from_config_with_policies(
+            config,
+            McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentAllowed,
+        )
     }
 
     pub(crate) fn from_config_with_policy(
         config: McpServerConfig,
         credential_policy: McpCredentialPolicy,
     ) -> Self {
+        let template_policy = match credential_policy {
+            McpCredentialPolicy::HostFallbackAllowed => McpTemplatePolicy::HostEnvironmentAllowed,
+            McpCredentialPolicy::ExecutorOnly => McpTemplatePolicy::HostEnvironmentDenied,
+        };
+        Self::from_config_with_policies(config, credential_policy, template_policy)
+    }
+
+    pub(crate) fn from_config_with_policies(
+        config: McpServerConfig,
+        credential_policy: McpCredentialPolicy,
+        template_policy: McpTemplatePolicy,
+    ) -> Self {
         Self {
             config,
             credential_policy,
+            template_policy,
             agent_plugin: false,
             requires_read_only_mcp_tools: false,
         }
@@ -178,8 +206,13 @@ impl EffectiveMcpServer {
         self.credential_policy
     }
 
+    pub(crate) fn template_policy(&self) -> McpTemplatePolicy {
+        self.template_policy
+    }
+
     /// Resolves the environment templates of the authored configuration under this server's
-    /// credential policy, reading the harness process environment for host-owned servers.
+    /// template policy, reading the harness process environment only for host-authored
+    /// configuration.
     ///
     /// The result must be used as-is. Resolving it again would expand values that only look
     /// like templates, such as an escaped placeholder or an environment value that itself
@@ -196,7 +229,7 @@ impl EffectiveMcpServer {
         server_name: &str,
         host_env: &dyn McpEnvResolver,
     ) -> Result<Cow<'a, McpServerConfig>, McpEnvResolutionError> {
-        self.credential_policy
+        self.template_policy
             .resolve_config_env(server_name, &self.config, host_env)
     }
 
@@ -298,6 +331,7 @@ pub(crate) fn has_explicit_http_authorization(config: &McpServerConfig) -> bool 
 pub(crate) struct McpServerConnectionIdentity {
     auth: McpServerAuth,
     pub(crate) credential_policy: McpCredentialPolicy,
+    pub(crate) template_policy: McpTemplatePolicy,
     transport: McpServerTransportConfig,
     environment_id: String,
     host_plugin_root: Option<PathUri>,
@@ -413,13 +447,14 @@ impl McpServerConnectionIdentity {
                     }
             ))
         .then(|| runtime_context.local_process_cwd());
-        let referenced_environment_variables = match server.credential_policy() {
-            McpCredentialPolicy::HostFallbackAllowed => {
+        let referenced_environment_variables = match server.template_policy() {
+            McpTemplatePolicy::HostEnvironmentAllowed => {
                 referenced_environment_variables(server_name, config)
             }
-            // Executor-owned configuration never contributes host environment values, not
-            // even as a fingerprint: reading one is exactly what the policy forbids.
-            McpCredentialPolicy::ExecutorOnly => Vec::new(),
+            // Remotely supplied configuration never contributes host environment values,
+            // not even as a fingerprint: upstream grants explicit variable forwarding,
+            // not host template authority.
+            McpTemplatePolicy::HostEnvironmentDenied => Vec::new(),
         };
         let runtime_auth = runtime_auth_provider.and(auth).cloned();
         let runtime_auth_token = runtime_auth.as_ref().and_then(|auth| auth.get_token().ok());
@@ -432,6 +467,7 @@ impl McpServerConnectionIdentity {
         Self {
             auth: config.auth.clone(),
             credential_policy: server.credential_policy(),
+            template_policy: server.template_policy(),
             transport: config.transport.clone(),
             environment_id: config.environment_id.clone(),
             host_plugin_root: host_plugin_root.cloned(),
@@ -471,6 +507,7 @@ impl McpServerConnectionIdentity {
         };
         self.auth == other.auth
             && self.credential_policy == other.credential_policy
+            && self.template_policy == other.template_policy
             && self.transport == other.transport
             && self.environment_id == other.environment_id
             && self.host_plugin_root == other.host_plugin_root
@@ -509,7 +546,7 @@ impl McpServerConnectionIdentity {
         let Some((store_mode, keyring_backend_kind)) = self.oauth_store else {
             return false;
         };
-        let Ok(resolved_transport) = self.credential_policy.resolve_transport_env(
+        let Ok(resolved_transport) = self.template_policy.resolve_transport_env(
             server_name,
             &self.transport,
             &HostEnvResolver,

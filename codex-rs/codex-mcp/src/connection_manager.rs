@@ -1069,7 +1069,7 @@ impl McpConnectionSet {
                             let reason = mcp_startup_failure_reason(auth_state, error);
                             let error_str = mcp_init_error_display(
                                 server_name.as_str(),
-                                Some(&configured_config),
+                                Some(&startup_auth_config),
                                 error,
                                 reason,
                             );

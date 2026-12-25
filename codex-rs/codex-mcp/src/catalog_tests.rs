@@ -1,3 +1,4 @@
+use crate::server::McpTemplatePolicy;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -154,21 +155,24 @@ fn selected_plugin_credential_policy_follows_origin_and_survives_catalog_rebuild
     let mut remote_destination = server("https://executor.example/mcp");
     remote_destination.environment_id = "executor-1".to_string();
 
-    for (source_environment_id, config, expected_policy) in [
+    for (source_environment_id, config, expected_policy, expected_template_policy) in [
         (
             "executor-1",
             server("https://executor.example/mcp"),
             McpCredentialPolicy::ExecutorOnly,
+            McpTemplatePolicy::HostEnvironmentDenied,
         ),
         (
             DEFAULT_MCP_SERVER_ENVIRONMENT_ID,
             remote_destination,
             McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentAllowed,
         ),
         (
             "executor-1",
             remote_stdio,
             McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentDenied,
         ),
     ] {
         let mut builder = ResolvedMcpCatalog::builder();
@@ -190,6 +194,11 @@ fn selected_plugin_credential_policy_follows_origin_and_survives_catalog_rebuild
                 &selected_plugin_source("selected-root")
             );
             assert_eq!(registration.credential_policy(), expected_policy);
+            assert_eq!(
+                registration.template_policy(),
+                expected_template_policy,
+                "template authority follows the configuration source, not the credential policy"
+            );
             assert_eq!(registration, catalog.server("docs").unwrap());
         }
     }
@@ -430,6 +439,7 @@ fn disabled_winner_remains_a_veto_when_the_catalog_is_extended() {
             source: extension_source("hosted"),
             config: expected,
             credential_policy: McpCredentialPolicy::HostFallbackAllowed,
+            template_policy: McpTemplatePolicy::HostEnvironmentAllowed,
             protocol_mode: None,
         })
     );
@@ -464,6 +474,7 @@ fn disabled_discovered_plugin_remains_a_veto_for_runtime_overlays() {
             source: extension_source("hosted"),
             config: expected,
             credential_policy: McpCredentialPolicy::HostFallbackAllowed,
+            template_policy: McpTemplatePolicy::HostEnvironmentAllowed,
             protocol_mode: None,
         })
     );
@@ -540,6 +551,7 @@ fn selected_plugins_override_discovered_plugins_but_not_config() {
             source: selected_plugin_source("selected-alpha"),
             config: selected,
             credential_policy: McpCredentialPolicy::HostFallbackAllowed,
+            template_policy: McpTemplatePolicy::HostEnvironmentAllowed,
             protocol_mode: None,
         })
     );
@@ -568,6 +580,7 @@ fn selected_plugins_override_discovered_plugins_but_not_config() {
             source: selected_plugin_source("selected-alpha"),
             config: refreshed,
             credential_policy: McpCredentialPolicy::HostFallbackAllowed,
+            template_policy: McpTemplatePolicy::HostEnvironmentAllowed,
             protocol_mode: None,
         })
     );
@@ -586,6 +599,7 @@ fn selected_plugins_override_discovered_plugins_but_not_config() {
             source: McpServerSource::Config,
             config: configured,
             credential_policy: McpCredentialPolicy::HostFallbackAllowed,
+            template_policy: McpTemplatePolicy::HostEnvironmentAllowed,
             protocol_mode: None,
         })
     );
@@ -620,6 +634,7 @@ fn disabled_selected_plugin_does_not_veto_runtime_overlays() {
             source: extension_source("hosted"),
             config: extension,
             credential_policy: McpCredentialPolicy::HostFallbackAllowed,
+            template_policy: McpTemplatePolicy::HostEnvironmentAllowed,
             protocol_mode: None,
         })
     );
@@ -647,6 +662,7 @@ fn equal_precedence_uses_insertion_order_not_source_identity() {
             source: compatibility_source("a-second"),
             config: server("https://second.example/mcp"),
             credential_policy: McpCredentialPolicy::HostFallbackAllowed,
+            template_policy: McpTemplatePolicy::HostEnvironmentAllowed,
             protocol_mode: None,
         })
     );
@@ -719,6 +735,7 @@ fn extension_protocol_mode_follows_the_winner_through_materialization() {
             source: extension_source("winner"),
             config: refreshed,
             credential_policy: McpCredentialPolicy::HostFallbackAllowed,
+            template_policy: McpTemplatePolicy::HostEnvironmentAllowed,
             protocol_mode: Some(McpProtocolMode::Legacy),
         })
     );

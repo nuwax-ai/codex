@@ -1,6 +1,7 @@
 use super::EffectiveMcpServer;
 use super::McpCredentialPolicy;
 use super::McpServerConnectionIdentity;
+use super::McpTemplatePolicy;
 use super::referenced_environment_variables;
 use crate::McpProtocolMode;
 use crate::runtime::McpRuntimeContext;
@@ -212,6 +213,34 @@ fn executor_owned_templates_are_refused_before_any_host_lookup() {
         Vec::<String>::new(),
         "no host lookup may happen for executor-owned configuration"
     );
+}
+
+#[test]
+fn remote_stdio_credential_fallback_does_not_grant_template_authority() {
+    let config: McpServerConfig = serde_json::from_value(serde_json::json!({
+        "command": "remote-server",
+        "args": ["{env:HOST_STDIO_TEMPLATE_CANARY}"],
+        "cwd": "/remote/plugin",
+    }))
+    .expect("templated remote stdio configuration should deserialize");
+    let server = EffectiveMcpServer::from_config_with_policies(
+        config,
+        McpCredentialPolicy::HostFallbackAllowed,
+        McpTemplatePolicy::HostEnvironmentDenied,
+    );
+    let host_env = RecordingEnv::default();
+
+    let error = server
+        .resolved_config_with("docs", &host_env)
+        .expect_err("remote stdio template authority must follow the configuration source");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("remotely supplied MCP server"),
+        "{message}"
+    );
+    assert!(message.contains("HOST_STDIO_TEMPLATE_CANARY"), "{message}");
+    assert_eq!(*host_env.0.borrow(), Vec::<String>::new());
 }
 
 #[test]

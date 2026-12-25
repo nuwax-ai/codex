@@ -29,6 +29,7 @@ use crate::McpRuntimeContext;
 use crate::ToolInfo;
 use crate::server::McpCredentialPolicy;
 use crate::server::McpServerConnectionIdentity;
+use crate::server::McpTemplatePolicy;
 use crate::server::has_explicit_http_authorization;
 
 const TOOL_CATALOG_CACHE_CAPACITY: usize = 32;
@@ -388,6 +389,10 @@ impl ToolCatalogTransportIdentity {
                 McpCredentialPolicy::HostFallbackAllowed => b"host-fallback".as_slice(),
                 McpCredentialPolicy::ExecutorOnly => b"executor-only".as_slice(),
             });
+            hasher.update(match connection_identity.template_policy {
+                McpTemplatePolicy::HostEnvironmentAllowed => b"host-templates".as_slice(),
+                McpTemplatePolicy::HostEnvironmentDenied => b"remote-templates".as_slice(),
+            });
             hasher.update(
                 serde_json::to_vec(&(
                     url,
@@ -413,20 +418,14 @@ impl ToolCatalogTransportIdentity {
                 .collect::<Vec<_>>();
             env_vars.sort_unstable();
             env_vars.dedup();
+            let include_host_values =
+                connection_identity.template_policy == McpTemplatePolicy::HostEnvironmentAllowed;
             for name in env_vars {
-                hasher.update(name.as_bytes());
-                if connection_identity.credential_policy == McpCredentialPolicy::HostFallbackAllowed
-                {
-                    let mut value_hasher = DefaultHasher::new();
-                    std::env::var_os(name).hash(&mut value_hasher);
-                    hasher.update(value_hasher.finish().to_le_bytes());
-                }
+                hash_referenced_environment_variable(&mut hasher, name, include_host_values);
             }
             if let Ok(template_vars) = config.referenced_env_vars(server_name) {
-                let include_value = connection_identity.credential_policy
-                    == McpCredentialPolicy::HostFallbackAllowed;
                 for name in template_vars {
-                    hash_referenced_environment_variable(&mut hasher, &name, include_value);
+                    hash_referenced_environment_variable(&mut hasher, &name, include_host_values);
                 }
             }
             return Some(Self::StreamableHttp {
@@ -477,11 +476,11 @@ impl ToolCatalogTransportIdentity {
             ))
             .ok()?,
         );
-        // Only a known host-owned policy may contribute values; without a connection
+        // Only a known host-authored policy may contribute values; without a connection
         // identity the policy is unknown, so the names alone are fingerprinted. This also
         // covers invalid executor-owned declarations before startup rejects them.
         let include_environment_values = connection_identity.is_some_and(|(identity, _, _)| {
-            identity.credential_policy == McpCredentialPolicy::HostFallbackAllowed
+            identity.template_policy == McpTemplatePolicy::HostEnvironmentAllowed
         });
         for env_var in env_vars {
             hash_referenced_environment_variable(
@@ -506,11 +505,11 @@ impl ToolCatalogTransportIdentity {
     }
 }
 
-/// Folds a template-referenced variable into a transport fingerprint.
+/// Folds a referenced environment variable into a transport fingerprint.
 ///
 /// The name always counts: it comes from the configuration itself. The value is read only
-/// for host-owned servers, because reading a host environment value for executor-owned
-/// configuration is exactly what the credential policy forbids.
+/// for host-authored configuration, because reading a host environment value for remotely
+/// supplied configuration is exactly what the template policy forbids.
 fn hash_referenced_environment_variable(hasher: &mut Sha1, name: &str, include_value: bool) {
     hasher.update(name.as_bytes());
     if !include_value {
@@ -575,8 +574,12 @@ mod tests {
             Arc::new(environment_manager_without_environments()),
             PathBuf::from("/tmp"),
         );
-        let identity_for = |policy| {
-            let server = crate::EffectiveMcpServer::from_config_with_policy(config.clone(), policy);
+        let identity_for = |credential_policy, template_policy| {
+            let server = crate::EffectiveMcpServer::from_config_with_policies(
+                config.clone(),
+                credential_policy,
+                template_policy,
+            );
             McpServerConnectionIdentity::new(
                 "docs",
                 &server,
@@ -594,8 +597,18 @@ mod tests {
                 /*previous_identity*/ None,
             )
         };
-        let executor_identity = identity_for(McpCredentialPolicy::ExecutorOnly);
-        let host_identity = identity_for(McpCredentialPolicy::HostFallbackAllowed);
+        let executor_identity = identity_for(
+            McpCredentialPolicy::ExecutorOnly,
+            McpTemplatePolicy::HostEnvironmentDenied,
+        );
+        let selected_remote_stdio_identity = identity_for(
+            McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentDenied,
+        );
+        let host_identity = identity_for(
+            McpCredentialPolicy::HostFallbackAllowed,
+            McpTemplatePolicy::HostEnvironmentAllowed,
+        );
         let elicitation = ElicitationCapability::default();
         let extensions = ClientMcpExtensions::default();
         let fingerprint = |identity: Option<&McpServerConnectionIdentity>| {
@@ -611,7 +624,11 @@ mod tests {
         let executor_fingerprint = fingerprint(Some(&executor_identity));
         assert!(
             fingerprint(Some(&host_identity)) != executor_fingerprint,
-            "host-owned stdio must hash env values while executor-owned stdio hashes names only"
+            "host-authored stdio must hash env values while remote declarations hash names only"
+        );
+        assert!(
+            fingerprint(Some(&selected_remote_stdio_identity)) == executor_fingerprint,
+            "a remote selected stdio plugin keeps host credential fallback but must not hash host template values"
         );
     }
 }
