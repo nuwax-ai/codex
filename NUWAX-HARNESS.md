@@ -1123,10 +1123,10 @@ url = "${CONTEXT7_BASE_URL:-https://mcp.context7.com/mcp}"
 时该 server 启动失败并报 `must not reference host environment variables`，期间不会读取
 任何宿主环境变量。要给这类 server 传值，请把它写进宿主配置（`~/.nuwax-harness/config.toml`）。
 
-与上游 Codex 一致，远程来源的 selected **stdio** 插件在变量名转发上保留宿主权限：
-上游会把插件里普通 `env_vars` 绑定为 `source = "remote"` 并拒绝 `source = "local"`，
-所以它只能按显式列出的变量名转发宿主变量，`source = "remote"` 的变量从 executor 读取；
-模板展开权限与此分开，仍然拒绝。
+与上游 Codex 一致，远程来源的 selected **stdio** 插件仍使用 `HostFallbackAllowed` 凭据
+策略，但这**不授予宿主环境变量访问**：上游会把插件声明的普通 `env_vars` 绑定为
+`source = "remote"`、从 executor 读取，显式写 `source = "local"` 会被拒绝。模板展开
+权限与凭据策略分开，对远程 stdio 同样拒绝。
 
 **变量的值是数据，不会再被展开一次。** 值里出现的 `${...}`、`{env:...}` 文本就是字面
 文本，转义写法 `\${VAR}` 展开后得到的也是字面的 `${VAR}`。

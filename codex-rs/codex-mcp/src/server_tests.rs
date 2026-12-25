@@ -120,9 +120,10 @@ fn explicit_authorization_server() -> EffectiveMcpServer {
 fn connection_identity_does_not_reuse_connections_across_credential_policies() {
     let runtime_context = runtime_context();
     let host_server = explicit_authorization_server();
-    let executor_server = EffectiveMcpServer::from_config_with_policy(
+    let executor_server = EffectiveMcpServer::from_config_with_policies(
         host_server.config().clone(),
         McpCredentialPolicy::ExecutorOnly,
+        McpTemplatePolicy::HostEnvironmentDenied,
     );
     let host_identity = connection_identity(&host_server, &runtime_context);
     let executor_identity = connection_identity(&executor_server, &runtime_context);
@@ -150,9 +151,10 @@ fn executor_connection_identity_does_not_capture_host_environment_values() {
         }))
         .expect("remote MCP configuration should deserialize"),
     );
-    let executor_server = EffectiveMcpServer::from_config_with_policy(
+    let executor_server = EffectiveMcpServer::from_config_with_policies(
         host_server.config().clone(),
         McpCredentialPolicy::ExecutorOnly,
+        McpTemplatePolicy::HostEnvironmentDenied,
     );
 
     assert_eq!(
@@ -187,9 +189,10 @@ fn templated_server() -> McpServerConfig {
 
 #[test]
 fn executor_owned_templates_are_refused_before_any_host_lookup() {
-    let server = EffectiveMcpServer::from_config_with_policy(
+    let server = EffectiveMcpServer::from_config_with_policies(
         templated_server(),
         McpCredentialPolicy::ExecutorOnly,
+        McpTemplatePolicy::HostEnvironmentDenied,
     );
     let host_env = RecordingEnv::default();
 
@@ -280,9 +283,10 @@ fn host_owned_templates_resolve_through_the_supplied_environment() {
 #[test]
 fn executor_owned_templates_never_enter_the_connection_identity() {
     let runtime_context = runtime_context();
-    let server = EffectiveMcpServer::from_config_with_policy(
+    let server = EffectiveMcpServer::from_config_with_policies(
         templated_server(),
         McpCredentialPolicy::ExecutorOnly,
+        McpTemplatePolicy::HostEnvironmentDenied,
     );
 
     let identity = connection_identity(&server, &runtime_context);
@@ -302,9 +306,10 @@ fn executor_owned_templates_never_enter_the_connection_identity() {
 fn tool_catalog_cache_does_not_reuse_catalogs_across_credential_policies() {
     let runtime_context = runtime_context();
     let host_server = explicit_authorization_server();
-    let executor_server = EffectiveMcpServer::from_config_with_policy(
+    let executor_server = EffectiveMcpServer::from_config_with_policies(
         host_server.config().clone(),
         McpCredentialPolicy::ExecutorOnly,
+        McpTemplatePolicy::HostEnvironmentDenied,
     );
     let host_identity = connection_identity(&host_server, &runtime_context);
     let executor_identity = connection_identity(&executor_server, &runtime_context);

@@ -1876,7 +1876,11 @@ mod tests {
         let error = match make_rmcp_client(
             /*ema_auth*/ None,
             "executor_declared",
-            EffectiveMcpServer::from_config_with_policy(config, McpCredentialPolicy::ExecutorOnly),
+            EffectiveMcpServer::from_config_with_policies(
+                config,
+                McpCredentialPolicy::ExecutorOnly,
+                crate::server::McpTemplatePolicy::HostEnvironmentDenied,
+            ),
             OAuthCredentialsStoreMode::default(),
             AuthKeyringBackendKind::default(),
             McpOAuthRefreshMode::Legacy,

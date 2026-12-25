@@ -177,17 +177,6 @@ impl EffectiveMcpServer {
         )
     }
 
-    pub(crate) fn from_config_with_policy(
-        config: McpServerConfig,
-        credential_policy: McpCredentialPolicy,
-    ) -> Self {
-        let template_policy = match credential_policy {
-            McpCredentialPolicy::HostFallbackAllowed => McpTemplatePolicy::HostEnvironmentAllowed,
-            McpCredentialPolicy::ExecutorOnly => McpTemplatePolicy::HostEnvironmentDenied,
-        };
-        Self::from_config_with_policies(config, credential_policy, template_policy)
-    }
-
     pub(crate) fn from_config_with_policies(
         config: McpServerConfig,
         credential_policy: McpCredentialPolicy,

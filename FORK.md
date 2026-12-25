@@ -2961,7 +2961,7 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
   只要引用模板就在任何查找之前拒绝。
   与上游一致，远程来源的 selected **stdio** 插件在凭据策略上仍保留
   `HostFallbackAllowed`：上游发现逻辑会把普通 `env_vars` 绑定为 `source = "remote"`
-  并拒绝 `source = "local"`，因此它只能按显式变量名转发，不能借模板取得宿主值。
+  并从 executor 读取，显式 `source = "local"` 会被拒绝；因此它不能借模板取得宿主值。
   上游回归 `selected_plugin_credential_policy_follows_origin_and_survives_catalog_rebuild`
   锁定了凭据策略区分；模板权限另行按配置来源判定。
   `EffectiveMcpServer::resolved_config` 由 `make_rmcp_client`、连接 identity、
