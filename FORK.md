@@ -3068,7 +3068,42 @@ app-server 新增完整 OAuth 登录用例在修复前二进制的基线上失�
 回查 npm `latest=0.18.97`、`gitHead=00055a26140db2c3297dec823f232f10fac08802`；全新隔离
 安装后 `nuwax-harness --version` 输出 `0.18.97`，mac 二进制 sha256 与 `SHA256SUMS` 一致；
 从 S3 下载的 Windows 包 sha256 `fbd2d737a9ee9836aa744ffe9bb1c1fa1e89e83731807c6628c02772efa0d2a6`
-与 `entry.json` 一致。未同步发布适配器/客户端（仍锁定引擎 0.18.96）。
+与 `entry.json` 一致。适配器与客户端 pin 随后同步，见下。
+
+适配器 1.2.83 发布与客户端 pin 更新（2026-12-25，用户指示“加固发布工作流，升级 acp 适配器，
+然后更新客户端 pin”）：
+
+- 适配器 `fork-codex-acp-ts` 发布提交 `d21733c9 Release v1.2.83`：适配器 1.2.83、锁定引擎
+  0.18.96 → **0.18.97**、lock 重新生成、使用指南补 0.18.97 的模板权限说明；annotated tag
+  `v1.2.83`，适配器代码无改动。run `51786825927` verify → publish-to-npm → create-release
+  全绿；npm `latest=1.2.83`。
+- 发布前检查：`generate-types` 重生成的 app-server 类型与 HEAD 语义一致（ClientRequest 113 个
+  方法、Notification 91 个方法，仅 import 顺序不同，已还原）；typecheck 0 错误、全量 **2817**
+  通过、build 通过；三线协议验证 18/18（被测二进制 sha256 `17884eac…27a2` 与 0.18.97 清单一致）。
+- 客户端 pin（两处，锁文件都只换适配器与它带进来的引擎包，无其他漂移）：
+  - `nuwax-client` `release/v3.5.0` 提交 `2e3ae2eb`：
+    `nuwa-electron-shell/crates/agent-electron-client` `^1.2.82 → ^1.2.83`，连同
+    `nuwa-electron-shell/pnpm-lock.yaml` 共 13 增 13 删。
+  - `nuwaclaw` `feature/electron-client-0.8` 提交 `675fb10c`：`crates/agent-electron-client` 与
+    `crates/agent-kit`（peer 依赖）`1.2.82 → 1.2.83`，连同 `pnpm-lock.yaml` 共 15 增 15 删。
+- pin 更新的验证（两个仓库各做一遍）：`pnpm install --frozen-lockfile` 通过；锁文件 integrity
+  与 npm 注册表一致；crate 实际解析到适配器 1.2.83 / 引擎 0.18.97；`prepare:harness` 输出
+  `1.2.83, 引擎 0.18.97`。单测：`nuwax-client` `test:commercial` 380 文件 **4688** 通过、2 跳过，
+  `typecheck:main` 0 错误；`nuwaclaw` 由 pre-commit 钩子跑 Electron 单测 118 文件 **1483** 通过、
+  18 跳过。vendored 引擎的文件哈希与 `SHA256SUMS` 不同是客户端 `prepare-harness.js` 的既有行为
+  （复制后 `codesign --force --sign -` 占位签名）：对清单核对过的二进制单独重签可逐字节复现
+  vendored 文件，签名段之前只有 Mach-O 头部 8 个字节不同。
+- 未做：两个客户端都没有发版（`nuwax-client` 由 `release/v3.5.0` 的下一次构建带入；
+  `nuwaclaw` 需推 `prerelease-v*` / `electron-v*` tag）。`nuwax-client` 仓库级 GitHub Actions
+  处于关闭状态（`actions/permissions` `enabled=false`），推送到 `release/v3.5.0` 不触发任何
+  远端 CI，上面的本地门禁就是这次 bump 的全部验证。
+- 发布工作流加固（`ffec9a076c`，`.gitea/workflows/release.yml`）：新增 `Select a working python3`
+  步骤（商店占位 `python3` 不可用时把真实解释器做成 shim 放到 PATH 首位，找不到则 fail-fast）；
+  上传工具检测接受 `.cmd`，不再只靠 `[ -x ]`；S3 / OSS 上传整体最多 5 次重试。25 个 bash 步块
+  `bash -n` 通过，新增逻辑的本地行为测试 22 条通过。此后在 Windows runner 上发版不再需要上面
+  记录的机器侧补丁。`windows-31-42` 上已装的 `python3.exe` 与 `nuwax-upload` /
+  `nuwax-ossutil` wrapper 保留；wrapper 自带的内层重试（6 次）会与工作流重试（5 次）叠加，
+  最坏约 30 次调用，可按需简化成普通启动器。
 
 **`v0.18.96` → `7058821549` 已发布（2026-12-24，Gitea run 495）**：MCP 配置环境变量插值
 （`${VAR}`、`${VAR:-default}`、`{env:VAR}`，stdio 与远程 HTTP，坏/缺必填配置 fail-fast，
