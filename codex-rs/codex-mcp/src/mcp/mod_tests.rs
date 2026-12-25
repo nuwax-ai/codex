@@ -6,6 +6,7 @@ use crate::connection_manager::tests::create_ready_async_managed_client;
 use crate::mcp::auth::McpAuthStatusEntry;
 use crate::rmcp_client::StartupOutcomeError;
 use crate::server::McpCredentialPolicy;
+use crate::server::McpTemplatePolicy;
 use anyhow::Context;
 use codex_config::Constrained;
 use codex_config::types::AppToolApproval;
@@ -690,6 +691,12 @@ fn effective_mcp_servers_preserve_executor_credential_policy() {
         "bearer_token_env_var": "MCP_EXECUTOR_CREDENTIAL_CANARY",
     }))
     .expect("valid MCP server config");
+    let selected_remote_stdio: McpServerConfig = serde_json::from_value(serde_json::json!({
+        "command": "remote-server",
+        "cwd": "/remote/plugin",
+        "environment_id": "remote",
+    }))
+    .expect("valid remote stdio server config");
     let mut catalog = ResolvedMcpCatalog::builder();
     catalog.register(McpServerRegistration::from_executor_config(
         "executor".to_string(),
@@ -699,6 +706,13 @@ fn effective_mcp_servers_preserve_executor_credential_policy() {
         "host".to_string(),
         server,
     ));
+    catalog.register(McpServerRegistration::from_selected_plugin(
+        "selected_remote_stdio".to_string(),
+        McpPluginAttribution::new("selected@test".to_string(), "Selected".to_string()),
+        /*selection_order*/ 0,
+        "remote",
+        selected_remote_stdio,
+    ));
     config.mcp_server_catalog = catalog.build();
     let effective = effective_mcp_servers(&config, /*auth*/ None);
 
@@ -707,8 +721,24 @@ fn effective_mcp_servers_preserve_executor_credential_policy() {
         McpCredentialPolicy::ExecutorOnly,
     );
     assert_eq!(
+        effective["executor"].template_policy(),
+        McpTemplatePolicy::HostEnvironmentDenied,
+    );
+    assert_eq!(
         effective["host"].credential_policy(),
         McpCredentialPolicy::HostFallbackAllowed,
+    );
+    assert_eq!(
+        effective["host"].template_policy(),
+        McpTemplatePolicy::HostEnvironmentAllowed,
+    );
+    assert_eq!(
+        effective["selected_remote_stdio"].credential_policy(),
+        McpCredentialPolicy::HostFallbackAllowed,
+    );
+    assert_eq!(
+        effective["selected_remote_stdio"].template_policy(),
+        McpTemplatePolicy::HostEnvironmentDenied,
     );
 }
 
