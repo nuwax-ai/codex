@@ -271,6 +271,42 @@ jobs:
             echo "${CI_DATA_ROOT}/tools/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
           fi
 
+      # Windows ships `python3.exe` as a Microsoft Store "app execution alias". When
+      # the Store app is absent the alias is a stub that exits non-zero without
+      # printing anything: the first release built on windows-31-42 (2026-12-25,
+      # task 1233) compiled for 47 minutes and then died silently at
+      # `Package archive`. Put a real interpreter first on PATH instead.
+      - name: Select a working python3
+        shell: bash
+        run: |
+          set -euo pipefail
+          if python3 -c 'import sys' >/dev/null 2>&1; then
+            echo "python3 $(python3 --version 2>&1): $(command -v python3)"
+            exit 0
+          fi
+          real=""
+          for candidate in "$(command -v python || true)" \
+                           "$(py -3 -c 'import sys; print(sys.executable)' 2>/dev/null || true)"; do
+            [ -n "${candidate}" ] || continue
+            if command -v cygpath >/dev/null 2>&1; then
+              candidate="$(cygpath -m "${candidate}")"
+            fi
+            if "${candidate}" -c 'import sys' >/dev/null 2>&1; then
+              real="${candidate}"
+              break
+            fi
+          done
+          [ -n "${real}" ] || {
+            echo "python3 is a non-functional alias and no other Python 3 interpreter was found" >&2
+            exit 1
+          }
+          shim_dir="${CI_CACHE_ROOT}/bin-python3"
+          mkdir -p "${shim_dir}"
+          printf '#!/bin/sh\nexec "%s" "$@"\n' "${real}" > "${shim_dir}/python3"
+          chmod +x "${shim_dir}/python3"
+          echo "${shim_dir}" >> "${GITHUB_PATH}"
+          echo "python3 -> ${real} ($("${real}" --version 2>&1))"
+
       - name: Runner inventory
         shell: bash
         run: bash scripts/gitea-ci/runner-inventory.sh
@@ -441,6 +477,26 @@ jobs:
             echo "no S3 credentials configured; keeping the archive local"
             exit 0
           fi
+          # Git Bash does not set the executable bit on npm's `.cmd` shims, so `-x`
+          # reports them missing even though bash runs them (2026-12-25, task 1238:
+          # "nuwax-upload is not installed" right after a successful `npm install`).
+          tool_usable() {
+            [ -x "$1" ] && return 0
+            case "$1" in *.exe|*.cmd|*.bat) [ -f "$1" ] ;; *) return 1 ;; esac
+          }
+          # The tool starts a fresh multipart upload on every run, so retrying the
+          # whole invocation is safe. Multipart parts have been dropped by a lossy
+          # egress (2026-12-25, task 1239) while single-stream uploads passed.
+          upload_with_retry() {
+            local attempt delay
+            for attempt in 1 2 3 4 5; do
+              if "$@"; then return 0; fi
+              [ "${attempt}" -lt 5 ] || return 1
+              delay=$(( attempt * 5 ))
+              echo "upload attempt ${attempt} failed; retrying in ${delay}s" >&2
+              sleep "${delay}"
+            done
+          }
           tool="$(command -v nuwax-upload || true)"
           if [ -z "${tool}" ]; then
             for candidate in "${CI_DATA_ROOT}/bin/nuwax-upload" \
@@ -449,7 +505,7 @@ jobs:
                              "$HOME/ci/bin/nuwax-upload" \
                              "$HOME/.npm-global/bin/nuwax-upload" \
                              "$HOME/AppData/Roaming/npm/nuwax-upload.cmd"; do
-              [ -x "${candidate}" ] && tool="${candidate}" && break
+              tool_usable "${candidate}" && tool="${candidate}" && break
             done
           fi
           if [ -z "${tool}" ] && command -v npm >/dev/null 2>&1; then
@@ -458,7 +514,7 @@ jobs:
             npm install -g --prefix "${prefix}" nuwax-upload \
               --registry=https://registry.npmmirror.com >/dev/null 2>&1 || true
             for candidate in "${prefix}/bin/nuwax-upload" "${prefix}/nuwax-upload.cmd"; do
-              [ -x "${candidate}" ] && tool="${candidate}" && break
+              tool_usable "${candidate}" && tool="${candidate}" && break
             done
           fi
           [ -n "${tool}" ] || { echo "nuwax-upload is not installed on this runner" >&2; exit 1; }
@@ -472,7 +528,7 @@ jobs:
             --target "${{ matrix.target }}" \
             --base-url "${S3_BASE}/ci-gitea/${VERSION}/${{ matrix.target }}" \
             --out "${entry}"
-          "${tool}" --access-key "${S3_AK}" --secret-key "${S3_SK}" \
+          upload_with_retry "${tool}" --access-key "${S3_AK}" --secret-key "${S3_SK}" \
             --prefix "ci-gitea/${VERSION}/${{ matrix.target }}" \
             "${archive}" "${entry}"
 
@@ -491,13 +547,27 @@ jobs:
             echo "no OSS credentials configured; npm publishing stays unavailable" >&2
             exit 1
           fi
+          tool_usable() {
+            [ -x "$1" ] && return 0
+            case "$1" in *.exe|*.cmd|*.bat) [ -f "$1" ] ;; *) return 1 ;; esac
+          }
+          upload_with_retry() {
+            local attempt delay
+            for attempt in 1 2 3 4 5; do
+              if "$@"; then return 0; fi
+              [ "${attempt}" -lt 5 ] || return 1
+              delay=$(( attempt * 5 ))
+              echo "upload attempt ${attempt} failed; retrying in ${delay}s" >&2
+              sleep "${delay}"
+            done
+          }
           tool="$(command -v nuwax-ossutil || true)"
           if [ -z "${tool}" ]; then
             for candidate in "${CI_DATA_ROOT}/bin/npm-global/bin/nuwax-ossutil" \
                              "${CI_DATA_ROOT}/bin/npm-global/nuwax-ossutil.cmd" \
                              "$HOME/.npm-global/bin/nuwax-ossutil" \
                              "$HOME/AppData/Roaming/npm/nuwax-ossutil.cmd"; do
-              [ -x "${candidate}" ] && tool="${candidate}" && break
+              tool_usable "${candidate}" && tool="${candidate}" && break
             done
           fi
           if [ -z "${tool}" ]; then
@@ -508,10 +578,10 @@ jobs:
             npm install -g --prefix "${prefix}" nuwax-ossutil \
               --registry=https://registry.npmmirror.com >/dev/null 2>&1 || true
             tool="$(command -v nuwax-ossutil || true)"
-            if [ -z "${tool}" ] && [ -x "${prefix}/bin/nuwax-ossutil" ]; then
+            if [ -z "${tool}" ] && tool_usable "${prefix}/bin/nuwax-ossutil"; then
               tool="${prefix}/bin/nuwax-ossutil"
             fi
-            if [ -z "${tool}" ] && [ -x "${prefix}/nuwax-ossutil.cmd" ]; then
+            if [ -z "${tool}" ] && tool_usable "${prefix}/nuwax-ossutil.cmd"; then
               tool="${prefix}/nuwax-ossutil.cmd"
             fi
           fi
@@ -519,7 +589,7 @@ jobs:
           archive="$(ls "${ARTIFACTS_DIR}"/nuwax-codex-"${VERSION}"-"${{ matrix.target }}".* | head -1)"
           "${tool}" config --endpoint oss-rg-china-mainland.aliyuncs.com \
             --key-id "${OSS_AK}" --key-secret "${OSS_SK}" --bucket nuwa-packages
-          "${tool}" upload -r "nuwax-codex/${TAG}" "${archive}"
+          upload_with_retry "${tool}" upload -r "nuwax-codex/${TAG}" "${archive}"
           echo "oss://nuwa-packages/nuwax-codex/${TAG}/$(basename "${archive}")"
 
   # Publishing (OSS upload + npm publish) stays manual until the archives above
