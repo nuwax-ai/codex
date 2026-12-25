@@ -2937,7 +2937,7 @@ PPT 项目副本，原始工作区未改）：
   （原 516 行），`py_compile` 与结构/越界检查通过，成功生成 14 页 9.3MB PPT；工具序列无
   未完成大块执行，成功结束（`rc=0`）。真实 Electron UI/平台部署仍未验收。
 
-### 7.x MCP 环境变量模板（2026-12-24，v0.18.96 首发；凭据边界修复见本节末）
+### 7.x MCP 环境变量模板（2026-12-24，v0.18.96 首发；凭据边界修复随 v0.18.97 发布，见本节末）
 
 MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:VAR}` 三种
 环境变量模板，stdio 与远程 HTTP 都生效。展开只作用于 transport 的 `command`、
@@ -2973,7 +2973,7 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
   `${...}` 第二次都会被替换。OAuth discovery、credential key、headers helper 与
   CLI login/logout 使用同一份展开结果；doctor 对可选缺失变量按过滤后的配置检查，
   并避免回显 resolved URL。
-- v0.18.96 的三处缺陷（2026-12-24 Codex 复核发现，修复待发版）：
+- v0.18.96 的三处缺陷（2026-12-24 Codex 复核发现，修复随 v0.18.97 发布）：
   1. `make_rmcp_client` 在判断凭据策略**之前**就用宿主环境展开了 `url`/`http_headers`，
      其后的检查只限制 `env_http_headers` 和 header helper；连接 identity、
      `compute_auth_status`、ChatGPT trust 检查和缓存 fingerprint 同样不分策略地读取
@@ -2996,7 +2996,7 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
   通过。codex-mcp 全量 289/291，另 2 项为既有环境/品牌快照失败（缺
   `target/debug/codex`、`codex_apps` 旧命名期望），与本改动无关。
 
-- 凭据边界/单次展开修复（2026-12-25，待发版）的验证：
+- 凭据边界/单次展开修复（2026-12-25，v0.18.97 发布）的验证：
   - 策略 helper 用注入 resolver 单测：`ExecutorOnly` 引用模板时**零次宿主查找**直接
     拒绝；`HostFallbackAllowed` 正向对照正常展开；`ExecutorOnly` identity 不含任何
     宿主环境值；`make_rmcp_client` 对 executor 模板在连接前拒绝；OAuth 发现不再二次
@@ -3015,7 +3015,7 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
     对 `${BASE_URL}/mcp` 修复前退出码 1（`relative URL without a base`），修复后成功，
     持久化模板原文且回调从展开后的 URL 推导。
 
-- 第二轮复核修复（2026-12-25，待发版）：
+- 第二轮复核修复（2026-12-25，v0.18.97 发布）：
   - 对比上游最新源码与提交 `c7e80f873f6` 后，**撤回**把远程 selected stdio 统一标为
     `ExecutorOnly` 的过度修复。上游专门用
     `selected_plugin_credential_policy_follows_origin_and_survives_catalog_rebuild`
@@ -3030,7 +3030,7 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
     策略测试通过；CLI MCP 32/32（1 个既有 flaky），新增语法拒绝测试通过；
     app-server OAuth 完整登录回归通过；codex-mcp clippy 通过。
 
-- 第三轮复核修复（2026-12-25，待发版）：
+- 第三轮复核修复（2026-12-25，v0.18.97 发布）：
   - 保留上游 `HostFallbackAllowed` 枚举和远程 selected stdio 的合法执行/显式变量转发；
     新增独立 `McpTemplatePolicy` 按配置来源决定模板能否展开宿主环境。
   - 远程 selected stdio 虽为 `HostFallbackAllowed`，但模板权限为
@@ -3043,6 +3043,32 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
     catalog 模板权限、指纹策略、PAT 模板提示测试；定向 5/5 通过。
 
 ## 8. 版本与发布
+
+**`v0.18.97` → `00055a2614` 已发布（2026-12-25，Gitea run 539）**：MCP 环境变量模板的
+凭据边界与单次展开修复，无适配器侧配套改动。内容为 v0.18.96 全部改动加 6 个提交：
+`85478aaec0`（模板展开统一走凭据策略、OAuth 只展开一次）、`e17126316a`（启动诊断用展开
+配置、`mcp add` 写盘前拒绝模板语法错误、stdio 指纹只在明确授权时读环境值）、
+`3dcfeb9141`（对照上游 `c7e80f873f6` 撤回对远程 selected stdio 的一刀切，保留
+`HostFallbackAllowed`）、`9bc7118590`（新增独立的 `McpTemplatePolicy`，按配置来源判定
+模板权限；GitHub Copilot PAT 提示识别展开后的 URL）、`5f9a340366`（文档与死代码收尾）、
+`00055a2614`（策略传播回归测试）。回归：codex-config + codex-mcp 743/744 → 最终树
+299/300（唯一失败均为既有 `codex_apps` 品牌改名快照）；CLI MCP 32/32（1 个既有 flaky）；
+app-server 新增完整 OAuth 登录用例在修复前二进制的基线上失败、修复后通过；扩展套件里
+4 个 Apps 清单失败和 9 个埋点超时均用修复前源码构建的 `codex-app-server` 复现，确认是
+既有问题。本版是 `windows-31-42` 首次承接正式发布构建，排障记录：
+- 首跑 task `1233`：两个 cargo build 均成功（43m58s + 3m10s），`Package archive` 因该机
+  `python3` 解析到 WindowsApps 的商店占位程序而失败；补 `D:\Python312\python3.exe`。
+- 重跑 `1238`：打包成功，`Upload the archive` 报 `nuwax-upload is not installed`。根因是
+  工作流用 `[ -x ]` 检测工具，而 Git Bash 下 npm 生成的 `.cmd` 没有执行位；在
+  `C:/ci/bin/npm-global/bin/` 提供可执行 wrapper。
+- 重跑 `1239`：S3 multipart 上传多个分片 `error sending request`（同机 20 路并发实测
+  可过，属偶发断流）；wrapper 增加失败重试并在两条出口间交替。
+- 重跑 `1240` 成功：上传 14.8s、OSS 成功；`verify artifacts`（task `1241`）与
+  `publish npm`（task `1242`）成功。
+回查 npm `latest=0.18.97`、`gitHead=00055a26140db2c3297dec823f232f10fac08802`；全新隔离
+安装后 `nuwax-harness --version` 输出 `0.18.97`，mac 二进制 sha256 与 `SHA256SUMS` 一致；
+从 S3 下载的 Windows 包 sha256 `fbd2d737a9ee9836aa744ffe9bb1c1fa1e89e83731807c6628c02772efa0d2a6`
+与 `entry.json` 一致。未同步发布适配器/客户端（仍锁定引擎 0.18.96）。
 
 **`v0.18.96` → `7058821549` 已发布（2026-12-24，Gitea run 495）**：MCP 配置环境变量插值
 （`${VAR}`、`${VAR:-default}`、`{env:VAR}`，stdio 与远程 HTTP，坏/缺必填配置 fail-fast，
