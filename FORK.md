@@ -2957,8 +2957,10 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
   resolve_transport_env}` 是 crate 内唯一读取宿主环境的位置：`HostFallbackAllowed`
   按宿主环境展开；`ExecutorOnly`（executor 声明的 server、从远程环境选中的插件）
   只要引用了模板就在任何查找之前拒绝，配置文本来自远端，模板只可能用来外带宿主值。
-  远程 stdio 仍可执行，但必须显式指定 `cwd`，且 `env_vars` 只能使用 `source = "remote"`；
-  字面 `command`/`args`/`env`/`cwd` 与 executor 侧变量不受影响。
+  与上游一致，远程来源的 selected **stdio** 插件刻意保留 `HostFallbackAllowed`：显式选择
+  该插件即授权它按变量名转发宿主环境；`source = "remote"` 的变量仍由 executor 读取。
+  上游回归 `selected_plugin_credential_policy_follows_origin_and_survives_catalog_rebuild`
+  明确锁定了这一区分，不能按 HTTP 的策略一刀切。
   `EffectiveMcpServer::resolved_config` 由 `make_rmcp_client`、连接 identity、
   `compute_auth_status`、ChatGPT trust 检查共用，缓存 fingerprint 对 `ExecutorOnly`
   只纳入变量名。底层 helper（`oauth_login_support`、`discover_supported_scopes`、
@@ -3011,15 +3013,19 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
     持久化模板原文且回调从展开后的 URL 推导。
 
 - 第二轮复核修复（2026-12-25，待发版）：
-  - 远程选中的插件现在按**配置来源**统一标为 `ExecutorOnly`，不再只覆盖 HTTP。
-    `ExecutorOnly` 的远程 stdio 仍允许执行，但必须显式 `cwd`，`env_vars` 只能用
-    `source = "remote"`；模板在连接前拒绝，宿主 `env_vars` 在 launcher 前拒绝。
+  - 对比上游最新源码与提交 `c7e80f873f6` 后，**撤回**把远程 selected stdio 统一标为
+    `ExecutorOnly` 的过度修复。上游专门用
+    `selected_plugin_credential_policy_follows_origin_and_survives_catalog_rebuild`
+    锁定「远程 HTTP = ExecutorOnly、远程 stdio = HostFallbackAllowed」；远程 stdio
+    显式转发宿主变量是用户选择插件后授予的合法能力，不能按 HTTP 一刀切。
   - 启动失败后的凭据诊断改用同一策略展开后的 URL/header；展示与写回仍用原配置。
   - `mcp add` 写盘前先校验模板语法；未闭合占位符、非法变量名直接失败，合法模板的
     变量缺失仍可保存。
-  - 回归：codex-mcp 298/299（唯一失败仍为既有品牌快照），新增远程 stdio 策略/拒绝
-    宿主变量/启动诊断/插件来源测试通过；CLI MCP 32/32（1 个既有 flaky），新增语法
-    拒绝测试通过；app-server OAuth 完整登录回归通过；codex-mcp clippy 通过。
+  - 工具目录缓存的 stdio 指纹只在策略明确为 `HostFallbackAllowed` 时读取环境值；
+    策略未知或 `ExecutorOnly` 时只哈希变量名，避免在拒绝非法配置前先读宿主环境。
+  - 回归：codex-mcp 298/299（唯一失败仍为既有品牌快照），启动诊断/插件来源/指纹
+    策略测试通过；CLI MCP 32/32（1 个既有 flaky），新增语法拒绝测试通过；
+    app-server OAuth 完整登录回归通过；codex-mcp clippy 通过。
 
 ## 8. 版本与发布
 

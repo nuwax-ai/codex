@@ -1121,9 +1121,10 @@ url = "${CONTEXT7_BASE_URL:-https://mcp.context7.com/mcp}"
 **只有宿主自己的配置会展开模板。** 由 executor 声明的 MCP server，以及从远程环境选中的
 插件，配置文本来自远端，不允许引用模板：出现 `${VAR}` 或 `{env:VAR}` 时该 server 启动
 失败并报 `must not reference host environment variables`，期间不会读取任何宿主环境变量。
-要给这类 server 传值，请把它写进宿主配置（`~/.nuwax-harness/config.toml`）。远程 stdio
-插件仍可在 executor 上运行，但必须显式给出 `cwd`，且 `env_vars` 只能用
-`source = "remote"` 从 executor 读取变量；字面的 `command`/`args`/`env`/`cwd` 不受影响。
+要给这类 server 传值，请把它写进宿主配置（`~/.nuwax-harness/config.toml`）。这与上游
+Codex 一致：远程来源的 selected **stdio** 插件是例外，它保留宿主环境权限——显式选择
+插件即授权按变量名转发宿主变量；`source = "remote"` 的变量则从 executor 读取。因此这类
+stdio 配置里的模板也按宿主环境展开。
 
 **变量的值是数据，不会再被展开一次。** 值里出现的 `${...}`、`{env:...}` 文本就是字面
 文本，转义写法 `\${VAR}` 展开后得到的也是字面的 `${VAR}`。

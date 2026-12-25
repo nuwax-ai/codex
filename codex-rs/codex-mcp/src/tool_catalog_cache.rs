@@ -477,20 +477,26 @@ impl ToolCatalogTransportIdentity {
             ))
             .ok()?,
         );
-        for env_var in env_vars {
-            hasher.update(env_var.name().as_bytes());
-            let mut value_hasher = DefaultHasher::new();
-            std::env::var_os(env_var.name()).hash(&mut value_hasher);
-            hasher.update(value_hasher.finish().to_le_bytes());
-        }
         // Only a known host-owned policy may contribute values; without a connection
-        // identity the policy is unknown, so the names alone are fingerprinted.
-        let include_template_values = connection_identity.is_some_and(|(identity, _, _)| {
+        // identity the policy is unknown, so the names alone are fingerprinted. This also
+        // covers invalid executor-owned declarations before startup rejects them.
+        let include_environment_values = connection_identity.is_some_and(|(identity, _, _)| {
             identity.credential_policy == McpCredentialPolicy::HostFallbackAllowed
         });
+        for env_var in env_vars {
+            hash_referenced_environment_variable(
+                &mut hasher,
+                env_var.name(),
+                include_environment_values,
+            );
+        }
         if let Ok(template_vars) = config.referenced_env_vars(server_name) {
             for name in template_vars {
-                hash_referenced_environment_variable(&mut hasher, &name, include_template_values);
+                hash_referenced_environment_variable(
+                    &mut hasher,
+                    &name,
+                    include_environment_values,
+                );
             }
         }
 
@@ -546,5 +552,66 @@ mod tests {
                 .expect("stdio transport should have a fingerprint");
 
         assert!(templated != literal);
+    }
+
+    #[test]
+    fn executor_owned_stdio_fingerprint_never_hashes_host_env_values() {
+        use codex_config::types::AuthKeyringBackendKind;
+        use codex_config::types::OAuthCredentialsStoreMode;
+        use codex_exec_server_test_support::environment_manager_without_environments;
+        use codex_rmcp_client::McpOAuthRefreshMode;
+
+        if std::env::var_os("PATH").is_none() {
+            return;
+        }
+        let config: McpServerConfig = serde_json::from_value(serde_json::json!({
+            "command": "remote-server",
+            "cwd": "/remote/plugin",
+            "env_vars": ["PATH"],
+            "environment_id": "executor-1",
+        }))
+        .expect("valid remote stdio configuration");
+        let runtime_context = McpRuntimeContext::new(
+            Arc::new(environment_manager_without_environments()),
+            PathBuf::from("/tmp"),
+        );
+        let identity_for = |policy| {
+            let server = crate::EffectiveMcpServer::from_config_with_policy(config.clone(), policy);
+            McpServerConnectionIdentity::new(
+                "docs",
+                &server,
+                /*host_plugin_root*/ None,
+                OAuthCredentialsStoreMode::default(),
+                AuthKeyringBackendKind::default(),
+                McpOAuthRefreshMode::Legacy,
+                &Ok(None),
+                &runtime_context,
+                /*runtime_auth_provider*/ None,
+                /*auth*/ None,
+                /*codex_apps_cache_identity*/ None,
+                ElicitationCapability::default(),
+                ClientMcpExtensions::default(),
+                /*previous_identity*/ None,
+            )
+        };
+        let executor_identity = identity_for(McpCredentialPolicy::ExecutorOnly);
+        let host_identity = identity_for(McpCredentialPolicy::HostFallbackAllowed);
+        let elicitation = ElicitationCapability::default();
+        let extensions = ClientMcpExtensions::default();
+        let fingerprint = |identity: Option<&McpServerConnectionIdentity>| {
+            ToolCatalogTransportIdentity::new(
+                "docs",
+                &config,
+                (&elicitation, &extensions),
+                identity.map(|identity| (identity, McpProtocolMode::Legacy, false)),
+            )
+            .expect("stdio transport should have a fingerprint")
+        };
+
+        let executor_fingerprint = fingerprint(Some(&executor_identity));
+        assert!(
+            fingerprint(Some(&host_identity)) != executor_fingerprint,
+            "host-owned stdio must hash env values while executor-owned stdio hashes names only"
+        );
     }
 }
