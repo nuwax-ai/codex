@@ -6,7 +6,10 @@ use crate::McpProtocolMode;
 use crate::runtime::McpRuntimeContext;
 use crate::tool_catalog_cache::McpToolCatalogCache;
 use codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID;
+use codex_config::McpEnvLookupError;
+use codex_config::McpEnvResolver;
 use codex_config::McpServerConfig;
+use codex_config::McpServerTransportConfig;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_config::types::OAuthCredentialsStoreMode;
 use codex_exec_server_test_support::environment_manager_without_environments;
@@ -158,6 +161,111 @@ fn executor_connection_identity_does_not_capture_host_environment_values() {
     assert_eq!(
         connection_identity(&executor_server, &runtime_context).referenced_environment_variables,
         Vec::new(),
+    );
+}
+
+/// Answers every lookup with a canary and records which variables were asked for, so a test
+/// can prove that a path performed no host lookup at all.
+#[derive(Default)]
+struct RecordingEnv(std::cell::RefCell<Vec<String>>);
+
+impl McpEnvResolver for RecordingEnv {
+    fn get(&self, name: &str) -> Result<Option<String>, McpEnvLookupError> {
+        self.0.borrow_mut().push(name.to_owned());
+        Ok(Some("host-value-canary".to_owned()))
+    }
+}
+
+fn templated_server() -> McpServerConfig {
+    serde_json::from_value(serde_json::json!({
+        "url": "https://executor.example/mcp?key={env:HOST_URL_CANARY}",
+        "http_headers": {"X-Token": "${HOST_HEADER_CANARY}"},
+    }))
+    .expect("templated MCP configuration should deserialize")
+}
+
+#[test]
+fn executor_owned_templates_are_refused_before_any_host_lookup() {
+    let server = EffectiveMcpServer::from_config_with_policy(
+        templated_server(),
+        McpCredentialPolicy::ExecutorOnly,
+    );
+    let host_env = RecordingEnv::default();
+
+    let error = server
+        .resolved_config_with("docs", &host_env)
+        .expect_err("executor-owned configuration must not resolve templates");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("must not reference host environment variables"),
+        "{message}"
+    );
+    assert!(message.contains("HOST_URL_CANARY"), "{message}");
+    assert!(message.contains("HOST_HEADER_CANARY"), "{message}");
+    assert!(
+        !message.contains("host-value-canary"),
+        "the refusal must not echo a host value: {message}"
+    );
+    assert_eq!(
+        *host_env.0.borrow(),
+        Vec::<String>::new(),
+        "no host lookup may happen for executor-owned configuration"
+    );
+}
+
+#[test]
+fn host_owned_templates_resolve_through_the_supplied_environment() {
+    let server = EffectiveMcpServer::from_host_config(templated_server());
+    let host_env = RecordingEnv::default();
+
+    let resolved = server
+        .resolved_config_with("docs", &host_env)
+        .expect("host-owned configuration resolves templates");
+
+    let McpServerTransportConfig::StreamableHttp {
+        url, http_headers, ..
+    } = &resolved.transport
+    else {
+        panic!("the templated server is a streamable HTTP server");
+    };
+    assert_eq!(url, "https://executor.example/mcp?key=host-value-canary");
+    assert_eq!(
+        http_headers
+            .as_ref()
+            .and_then(|headers| headers.get("X-Token"))
+            .map(String::as_str),
+        Some("host-value-canary")
+    );
+    let mut looked_up = host_env.0.into_inner();
+    looked_up.sort();
+    assert_eq!(
+        looked_up,
+        vec![
+            "HOST_HEADER_CANARY".to_string(),
+            "HOST_URL_CANARY".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn executor_owned_templates_never_enter_the_connection_identity() {
+    let runtime_context = runtime_context();
+    let server = EffectiveMcpServer::from_config_with_policy(
+        templated_server(),
+        McpCredentialPolicy::ExecutorOnly,
+    );
+
+    let identity = connection_identity(&server, &runtime_context);
+
+    assert_eq!(identity.referenced_environment_variables, Vec::new());
+    // The authored transport is retained as written; it is never replaced by an expansion.
+    let McpServerTransportConfig::StreamableHttp { url, .. } = &identity.transport else {
+        panic!("the templated server is a streamable HTTP server");
+    };
+    assert_eq!(
+        url,
+        "https://executor.example/mcp?key={env:HOST_URL_CANARY}"
     );
 }
 

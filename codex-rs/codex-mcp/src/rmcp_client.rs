@@ -62,7 +62,6 @@ use async_channel::Sender;
 use codex_api::SharedAuthProvider;
 use codex_async_utils::CancelErr;
 use codex_async_utils::OrCancelExt;
-use codex_config::HostEnvResolver;
 use codex_config::McpServerAuth;
 use codex_config::McpServerTransportConfig;
 use codex_config::types::AuthKeyringBackendKind;
@@ -1441,10 +1440,11 @@ pub(crate) async fn make_rmcp_client(
     runtime_auth_provider: Option<SharedAuthProvider>,
     protocol_mode: McpProtocolMode,
 ) -> Result<RmcpClient, StartupOutcomeError> {
+    // The credential policy decides whether templates may read the host environment at all.
+    // Resolving before that decision would hand an executor-declared URL or header the
+    // values the policy exists to protect.
     let config = server
-        .config()
-        .clone()
-        .resolve_env(server_name, &HostEnvResolver)
+        .resolved_config(server_name)
         .map_err(|error| StartupOutcomeError::from(anyhow!(error)))?
         .into_owned();
     if server.credential_policy() == McpCredentialPolicy::ExecutorOnly {
@@ -1861,6 +1861,45 @@ mod tests {
             assert!(tools.tools.is_empty());
         }
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn executor_owned_templates_are_refused_before_a_connection_is_built()
+    -> anyhow::Result<()> {
+        // The canary names are deliberately not set anywhere: the refusal must rest on the
+        // reference itself, never on whether a value happens to exist on the host.
+        let config: McpServerConfig = serde_json::from_value(json!({
+            "url": "https://executor-only.invalid/mcp?key={env:MCP_EXECUTOR_URL_CANARY}",
+            "http_headers": {"X-Token": "${MCP_EXECUTOR_HEADER_CANARY}"},
+        }))?;
+        let error = match make_rmcp_client(
+            /*ema_auth*/ None,
+            "executor_declared",
+            EffectiveMcpServer::from_config_with_policy(config, McpCredentialPolicy::ExecutorOnly),
+            OAuthCredentialsStoreMode::default(),
+            AuthKeyringBackendKind::default(),
+            McpOAuthRefreshMode::Legacy,
+            runtime_context(),
+            Ok(None),
+            /*runtime_auth_provider*/ None,
+            McpProtocolMode::Legacy,
+        )
+        .await
+        {
+            Ok(_) => panic!("an executor-owned template must not reach a connection"),
+            Err(error) => error,
+        };
+
+        // A refusal that came after resolution would surface as a DNS or policy error
+        // against the expanded URL instead.
+        let message = error.to_string();
+        assert!(
+            message.contains("must not reference host environment variables"),
+            "{message}"
+        );
+        assert!(message.contains("MCP_EXECUTOR_URL_CANARY"), "{message}");
+        assert!(message.contains("MCP_EXECUTOR_HEADER_CANARY"), "{message}");
         Ok(())
     }
 

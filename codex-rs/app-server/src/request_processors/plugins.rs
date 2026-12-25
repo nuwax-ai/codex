@@ -1888,7 +1888,17 @@ impl PluginRequestProcessor {
                 );
                 continue;
             }
-            let http_client = match runtime_context.resolve_http_client(&name, &server) {
+            // Host-installed plugin servers are host configuration. Their templates are
+            // resolved here, once; everything below receives the resolved configuration.
+            let resolved_server = match server.resolve_env(&name, &codex_config::HostEnvResolver) {
+                Ok(resolved_server) => resolved_server,
+                Err(error) => {
+                    warn!("failed to resolve plugin MCP configuration for {name}: {error}");
+                    continue;
+                }
+            };
+            let resolved_server = resolved_server.as_ref();
+            let http_client = match runtime_context.resolve_http_client(&name, resolved_server) {
                 Ok(http_client) => http_client,
                 Err(err) => {
                     warn!("failed to resolve MCP runtime for plugin install {name}: {err}");
@@ -1896,8 +1906,7 @@ impl PluginRequestProcessor {
                 }
             };
             let login_support = oauth_login_support(
-                &name,
-                &server.transport,
+                &resolved_server.transport,
                 Arc::clone(&http_client),
                 OAuthDiscoveryTimeout::LOCAL,
                 redirect_mode,

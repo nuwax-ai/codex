@@ -156,6 +156,17 @@ async fn maybe_install_mcp_dependencies(
 
     let (_, runtime_context) = sess.runtime_mcp_config_and_context(config).await;
     for (name, server_config) in &added {
+        // Skill dependencies are host configuration. Templates are resolved here, once,
+        // and everything below receives the resolved configuration as-is.
+        let resolved_config = match server_config.resolve_env(name, &codex_config::HostEnvResolver)
+        {
+            Ok(resolved_config) => resolved_config,
+            Err(error) => {
+                warn!("failed to resolve MCP dependency configuration for {name}: {error}");
+                continue;
+            }
+        };
+        let server_config = resolved_config.as_ref();
         let http_client = match runtime_context.resolve_http_client(name, server_config) {
             Ok(http_client) => http_client,
             Err(err) => {
@@ -169,7 +180,6 @@ async fn maybe_install_mcp_dependencies(
             OAuthDiscoveryTimeout::Requested
         };
         let login_support = oauth_login_support(
-            &name,
             &server_config.transport,
             Arc::clone(&http_client),
             discovery_timeout,

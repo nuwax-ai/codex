@@ -1,6 +1,9 @@
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -9,6 +12,8 @@ use crate::runtime::McpRuntimeContext;
 use codex_api::SharedAuthProvider;
 use codex_config::AppToolApproval;
 use codex_config::HostEnvResolver;
+use codex_config::McpEnvError;
+use codex_config::McpEnvResolver;
 use codex_config::McpServerAuth;
 use codex_config::McpServerConfig;
 use codex_config::McpServerOAuthConfig;
@@ -35,6 +40,111 @@ pub(crate) enum McpCredentialPolicy {
     HostFallbackAllowed,
     /// Executor-discovered names must never be looked up in the host environment.
     ExecutorOnly,
+}
+
+/// Why the environment templates of an MCP server configuration could not be resolved.
+#[derive(Debug)]
+pub enum McpEnvResolutionError {
+    /// A template is malformed or references a variable that is not set.
+    Template(McpEnvError),
+    /// Executor-owned configuration referenced the host environment through a template.
+    ExecutorTemplate {
+        server_name: String,
+        variables: BTreeSet<String>,
+    },
+}
+
+impl fmt::Display for McpEnvResolutionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Template(error) => write!(f, "{error}"),
+            Self::ExecutorTemplate {
+                server_name,
+                variables,
+            } => write!(
+                f,
+                "executor-owned MCP server `{server_name}` must not reference host environment \
+                 variables through configuration templates ({}); reference them from host \
+                 configuration instead",
+                variables
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for McpEnvResolutionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Template(error) => Some(error),
+            Self::ExecutorTemplate { .. } => None,
+        }
+    }
+}
+
+impl From<McpEnvError> for McpEnvResolutionError {
+    fn from(error: McpEnvError) -> Self {
+        Self::Template(error)
+    }
+}
+
+impl McpCredentialPolicy {
+    /// Resolves the environment templates of an authored server configuration.
+    ///
+    /// Host-owned configuration reads the harness process environment. Executor-owned
+    /// configuration is returned untouched: its text is supplied by the executor, so a
+    /// template could only ever exfiltrate host values. Such a declaration is refused
+    /// before any lookup happens, malformed templates included.
+    pub(crate) fn resolve_config_env<'a>(
+        self,
+        server_name: &str,
+        config: &'a McpServerConfig,
+        host_env: &dyn McpEnvResolver,
+    ) -> Result<Cow<'a, McpServerConfig>, McpEnvResolutionError> {
+        match self {
+            Self::HostFallbackAllowed => Ok(config.resolve_env(server_name, host_env)?),
+            Self::ExecutorOnly => {
+                reject_executor_templates(server_name, &config.referenced_env_vars(server_name)?)?;
+                Ok(Cow::Borrowed(config))
+            }
+        }
+    }
+
+    /// Resolves the environment templates of an authored transport under the same rules as
+    /// [`Self::resolve_config_env`].
+    pub(crate) fn resolve_transport_env<'a>(
+        self,
+        server_name: &str,
+        transport: &'a McpServerTransportConfig,
+        host_env: &dyn McpEnvResolver,
+    ) -> Result<Cow<'a, McpServerTransportConfig>, McpEnvResolutionError> {
+        match self {
+            Self::HostFallbackAllowed => Ok(transport.resolve_env(server_name, host_env)?),
+            Self::ExecutorOnly => {
+                reject_executor_templates(
+                    server_name,
+                    &transport.referenced_env_vars(server_name)?,
+                )?;
+                Ok(Cow::Borrowed(transport))
+            }
+        }
+    }
+}
+
+fn reject_executor_templates(
+    server_name: &str,
+    variables: &BTreeSet<String>,
+) -> Result<(), McpEnvResolutionError> {
+    if variables.is_empty() {
+        return Ok(());
+    }
+    Err(McpEnvResolutionError::ExecutorTemplate {
+        server_name: server_name.to_owned(),
+        variables: variables.clone(),
+    })
 }
 
 /// MCP server after runtime additions have been applied.
@@ -66,6 +176,28 @@ impl EffectiveMcpServer {
 
     pub(crate) fn credential_policy(&self) -> McpCredentialPolicy {
         self.credential_policy
+    }
+
+    /// Resolves the environment templates of the authored configuration under this server's
+    /// credential policy, reading the harness process environment for host-owned servers.
+    ///
+    /// The result must be used as-is. Resolving it again would expand values that only look
+    /// like templates, such as an escaped placeholder or an environment value that itself
+    /// contains `${...}` text.
+    pub fn resolved_config(
+        &self,
+        server_name: &str,
+    ) -> Result<Cow<'_, McpServerConfig>, McpEnvResolutionError> {
+        self.resolved_config_with(server_name, &HostEnvResolver)
+    }
+
+    fn resolved_config_with<'a>(
+        &'a self,
+        server_name: &str,
+        host_env: &dyn McpEnvResolver,
+    ) -> Result<Cow<'a, McpServerConfig>, McpEnvResolutionError> {
+        self.credential_policy
+            .resolve_config_env(server_name, &self.config, host_env)
     }
 
     pub fn with_agent_plugin(mut self, agent_plugin: bool) -> Self {
@@ -205,7 +337,9 @@ impl McpServerConnectionIdentity {
         previous_identity: Option<&Self>,
     ) -> Self {
         let config = server.config();
-        let resolved_config = config.resolve_env(server_name, &HostEnvResolver).ok();
+        let resolved_config = server
+            .resolved_config_with(server_name, &HostEnvResolver)
+            .ok();
         let auth_config = resolved_config.as_deref().unwrap_or(config);
         let valid_http_header_value = |value: &str| {
             value
@@ -283,18 +417,9 @@ impl McpServerConnectionIdentity {
             McpCredentialPolicy::HostFallbackAllowed => {
                 referenced_environment_variables(server_name, config)
             }
-            McpCredentialPolicy::ExecutorOnly => config
-                .referenced_env_vars(server_name)
-                .map(|names| {
-                    names
-                        .into_iter()
-                        .map(|name| {
-                            let value = std::env::var_os(&name);
-                            (name, value)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            // Executor-owned configuration never contributes host environment values, not
+            // even as a fingerprint: reading one is exactly what the policy forbids.
+            McpCredentialPolicy::ExecutorOnly => Vec::new(),
         };
         let runtime_auth = runtime_auth_provider.and(auth).cloned();
         let runtime_auth_token = runtime_auth.as_ref().and_then(|auth| auth.get_token().ok());
@@ -384,8 +509,11 @@ impl McpServerConnectionIdentity {
         let Some((store_mode, keyring_backend_kind)) = self.oauth_store else {
             return false;
         };
-        let Ok(resolved_transport) = self.transport.resolve_env(server_name, &HostEnvResolver)
-        else {
+        let Ok(resolved_transport) = self.credential_policy.resolve_transport_env(
+            server_name,
+            &self.transport,
+            &HostEnvResolver,
+        ) else {
             return false;
         };
         let McpServerTransportConfig::StreamableHttp { url, .. } = resolved_transport.as_ref()

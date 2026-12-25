@@ -385,14 +385,24 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
     let http_client: Arc<dyn HttpClient> = Arc::new(
         RouteAwareHttpClient::new(config.http_client_factory()).with_tls_backend_fallback(),
     );
-    let login_support = oauth_login_support(
-        &name,
-        &transport,
-        Arc::clone(&http_client),
-        OAuthDiscoveryTimeout::LOCAL,
-        StreamableHttpRedirectMode::Legacy,
-    )
-    .await;
+    // A templated URL is saved as written and resolved again whenever the server
+    // connects. `add` still needs a concrete URL to discover OAuth support and to derive
+    // the callback of a pre-registered client, so it resolves the template once, here.
+    let resolved_transport = transport.resolve_env(&name, &HostEnvResolver);
+    let login_support = match resolved_transport.as_ref() {
+        Ok(resolved_transport) => {
+            oauth_login_support(
+                resolved_transport.as_ref(),
+                Arc::clone(&http_client),
+                OAuthDiscoveryTimeout::LOCAL,
+                StreamableHttpRedirectMode::Legacy,
+            )
+            .await
+        }
+        // A variable that is not set yet is not an error at `add` time: the server is
+        // saved with its template and its OAuth support simply stays unknown.
+        Err(error) => McpOAuthLoginSupport::Unknown(anyhow!(error.to_string())),
+    };
     // A stable callback requires confirmed issuer support. Discovery failures
     // and servers without support both retain the callback-ID mix-up defense.
     let callback_mode = match &login_support {
@@ -406,8 +416,18 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
     // client ID has a redirect that must be persisted with the MCP server.
     let callback_url = oauth_client_id
         .as_ref()
-        .map(|_| {
-            let McpServerTransportConfig::StreamableHttp { url, .. } = &transport else {
+        .map(|_| -> Result<String> {
+            // The persisted redirect cannot wait for an environment some later session
+            // might provide, so unlike discovery this requires a resolvable URL right now.
+            let resolved_transport = resolved_transport.as_ref().map_err(|error| {
+                anyhow!(
+                    "cannot derive the OAuth callback for MCP server '{name}': {error}. \
+                     Set the referenced variables before adding the server with \
+                     --oauth-client-id"
+                )
+            })?;
+            let McpServerTransportConfig::StreamableHttp { url, .. } = resolved_transport.as_ref()
+            else {
                 bail!("OAuth client IDs require a streamable HTTP MCP server");
             };
             resolve_mcp_oauth_callback_url(
@@ -590,8 +610,9 @@ async fn run_login(config: &Config, login_args: LoginArgs) -> Result<()> {
         .map_err(anyhow::Error::msg)?;
     let explicit_scopes = (!scopes.is_empty()).then_some(scopes);
     let discovered_scopes = if explicit_scopes.is_none() && server.scopes.is_none() {
+        // `server` is already resolved above; discovery takes it as-is and must not
+        // expand it a second time.
         discover_supported_scopes(
-            &name,
             &server.transport,
             Arc::clone(&http_client),
             OAuthDiscoveryTimeout::LOCAL,

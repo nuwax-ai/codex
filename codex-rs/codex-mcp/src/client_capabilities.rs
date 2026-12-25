@@ -28,6 +28,7 @@ pub(crate) fn server_mcp_extensions(
             crate::mcp::is_trusted_chatgpt_mcp_server(
                 server_name,
                 &server.config().transport,
+                server.credential_policy(),
                 chatgpt_base_url,
             )
         });

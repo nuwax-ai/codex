@@ -163,17 +163,28 @@ impl McpRequestProcessor {
             }
         };
         let effective_servers = codex_mcp::effective_mcp_servers(&mcp_config, auth.as_ref());
-        let Some(server) = effective_servers.get(&name) else {
+        let Some(effective_server) = effective_servers.get(&name) else {
             return Err(invalid_request(format!(
                 "No MCP server named '{name}' found."
             )));
         };
-        let redirect_mode = if server.is_agent_plugin() {
+        let redirect_mode = if effective_server.is_agent_plugin() {
             StreamableHttpRedirectMode::AgentPluginV1
         } else {
             StreamableHttpRedirectMode::Legacy
         };
-        let server = server.config();
+        // Templates are resolved once, under the server's credential policy. Discovery,
+        // the callback and the login below must all target the same URL and headers, and an
+        // executor-owned declaration must never be expanded with host environment values.
+        let server = effective_server
+            .resolved_config(&name)
+            .map_err(|error| {
+                invalid_request(format!(
+                    "MCP server '{name}' cannot resolve its configuration: {error}"
+                ))
+            })?
+            .into_owned();
+        let server = &server;
         let enterprise = matches!(server.auth, McpServerAuth::EmaAuth);
         let (authorization_url, login_id, completion): (
             String,
@@ -288,7 +299,6 @@ impl McpRequestProcessor {
 
             let discovered_scopes = if scopes.is_none() && server.scopes.is_none() {
                 discover_supported_scopes(
-                    &name,
                     &server.transport,
                     Arc::clone(&http_client),
                     codex_rmcp_client::OAuthDiscoveryTimeout::Requested,

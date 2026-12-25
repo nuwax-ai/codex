@@ -2937,7 +2937,7 @@ PPT 项目副本，原始工作区未改）：
   （原 516 行），`py_compile` 与结构/越界检查通过，成功生成 14 页 9.3MB PPT；工具序列无
   未完成大块执行，成功结束（`rc=0`）。真实 Electron UI/平台部署仍未验收。
 
-### 7.x MCP 环境变量模板（2026-12-24，未发版）
+### 7.x MCP 环境变量模板（2026-12-24，v0.18.96 首发；凭据边界修复见本节末）
 
 MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:VAR}` 三种
 环境变量模板，stdio 与远程 HTTP 都生效。展开只作用于 transport 的 `command`、
@@ -2952,12 +2952,33 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
   默认值 fail-fast；`\${VAR}` / `\{env:VAR}` 为字面量转义。插件 `.mcp.json` 的
   `headers` 字段在规范化时映射到 `http_headers`，Claude Code 风格的 HTTP MCP JSON
   也走同一套模板展开。
-- 实现：`config/src/mcp_env.rs` 提供解析器与 `McpServerConfig::resolve_env`；
-  `codex-mcp/src/rmcp_client.rs` 在创建 launcher/HTTP client 前解析；
-  `server.rs` 的连接 identity 与 `tool_catalog_cache.rs` 的 fingerprint 纳入模板
-  变量当前值，环境变化后不复用旧连接/旧工具目录。OAuth discovery、credential key、
-  headers helper、ChatGPT trust 检查与 CLI login/logout 使用同一 resolved URL；
-  doctor 对可选缺失变量按过滤后的配置检查，并避免回显 resolved URL。
+- 实现：`config/src/mcp_env.rs` 提供解析器与 `McpServerConfig::resolve_env`。
+  `codex-mcp/src/server.rs` 的 `McpCredentialPolicy::{resolve_config_env,
+  resolve_transport_env}` 是 crate 内唯一读取宿主环境的位置：`HostFallbackAllowed`
+  按宿主环境展开；`ExecutorOnly`（executor 声明的 server、从远程环境选中的插件）
+  只要引用了模板就在任何查找之前拒绝，配置文本来自远端，模板只可能用来外带宿主值。
+  `EffectiveMcpServer::resolved_config` 由 `make_rmcp_client`、连接 identity、
+  `compute_auth_status`、ChatGPT trust 检查共用，缓存 fingerprint 对 `ExecutorOnly`
+  只纳入变量名。底层 helper（`oauth_login_support`、`discover_supported_scopes`、
+  `McpRuntimeContext::resolve_http_client`）不再自行展开，改由各入口展开且只展开一次：
+  CLI `mcp add/login/logout`、app-server 的 `mcpServer/oauth/login` 与插件安装、core 的
+  skill 依赖安装。展开后的值是数据，不得再展开——转义占位符和环境值里的字面
+  `${...}` 第二次都会被替换。OAuth discovery、credential key、headers helper 与
+  CLI login/logout 使用同一份展开结果；doctor 对可选缺失变量按过滤后的配置检查，
+  并避免回显 resolved URL。
+- v0.18.96 的三处缺陷（2026-12-24 Codex 复核发现，修复待发版）：
+  1. `make_rmcp_client` 在判断凭据策略**之前**就用宿主环境展开了 `url`/`http_headers`，
+     其后的检查只限制 `env_http_headers` 和 header helper；连接 identity、
+     `compute_auth_status`、ChatGPT trust 检查和缓存 fingerprint 同样不分策略地读取
+     宿主环境。executor 声明的 server 可借模板把宿主环境值送进远程连接和 OAuth
+     发现请求，越过 `ExecutorOnly` 的隔离。
+  2. app-server `mcpServer/oauth/login` 与 CLI `mcp add --oauth-client-id` 把模板原文
+     交给回调计算和登录，而发现请求用的是展开后的 URL。`${BASE_URL}/mcp` 这类原文
+     不是合法 URL 的写法直接失败（`mcp add` 退出码 1：`relative URL without a base`，
+     app-server 报 `invalid MCP server URL`）；原文恰好能解析成 URL 的写法（模板在
+     路径或主机名位置）不报错，但 `mcp add` 持久化的回调地址是从模板原文推导的，
+     不是真实服务器 URL。
+  3. CLI `mcp login` 先展开配置，再把结果传给会二次展开的 scope 发现函数。
 - 回归：codex-config 448/448（其中解析器 8 项覆盖三语法、默认值、空值、转义、
   非法/嵌套、可选过滤与原始配置不变）；codex-mcp 本地集成 3 项：① 真实 stdio
   子进程用 `test_stdio_server` 验证 `env`/`args`/`cwd` 三种语法展开并回读；②
@@ -2967,6 +2988,25 @@ MCP typed config 在连接建立时支持 `${VAR}`、`${VAR:-default}`、`{env:V
   另有 identity/缓存定向 2 项；CLI doctor MCP 9/9；CLI/app-server workspace check
   通过。codex-mcp 全量 289/291，另 2 项为既有环境/品牌快照失败（缺
   `target/debug/codex`、`codex_apps` 旧命名期望），与本改动无关。
+
+- 凭据边界/单次展开修复（2026-12-25，待发版）的验证：
+  - 策略 helper 用注入 resolver 单测：`ExecutorOnly` 引用模板时**零次宿主查找**直接
+    拒绝；`HostFallbackAllowed` 正向对照正常展开；`ExecutorOnly` identity 不含任何
+    宿主环境值；`make_rmcp_client` 对 executor 模板在连接前拒绝；OAuth 发现不再二次
+    展开。
+  - CLI 新增 5 个用例：`${BASE_URL}/mcp` 配 `--oauth-client-id`、路径位置模板的回调
+    推导、变量缺失时带 client ID 失败/不带 client ID 照常保存、`mcp login` 不二次展开；
+    app-server 新增完整 OAuth 登录用例（模板 URL + 环境值本身为字面模板文本）。
+    该 app-server 用例在修复前二进制的基线上失败、修复后通过，证明有区分力。
+  - 结果：codex-config + codex-mcp **743/744**（唯一失败是既有 `codex_apps` 品牌改名
+    快照）；CLI MCP **31/31**（1 个既有网络策略用例 flaky、重试后通过）；app-server
+    新用例及既有 OAuth 登录用例通过。
+  - app-server 扩展套件 87 项中的 4 个 Apps 清单失败和 9 个埋点超时，均用修复前源码
+    构建的 `codex-app-server` 二进制复现，确认是既有问题，与本修复无关。
+  - 真实二进制对照（发布版 0.18.96 vs 修复版）：`mcp login` 修复前同时请求
+    `expanded-twice` 与字面占位符路径，修复后只请求后者；`mcp add --oauth-client-id`
+    对 `${BASE_URL}/mcp` 修复前退出码 1（`relative URL without a base`），修复后成功，
+    持久化模板原文且回调从展开后的 URL 推导。
 
 ## 8. 版本与发布
 

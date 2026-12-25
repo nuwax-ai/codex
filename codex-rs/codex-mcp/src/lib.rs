@@ -68,6 +68,7 @@ pub use mcp::McpServerPermissions;
 pub use mcp::NUWAX_APPS_MCP_SERVER_NAME;
 pub use mcp::ToolPluginContext;
 pub use server::EffectiveMcpServer;
+pub use server::McpEnvResolutionError;
 
 pub use auth_elicitation::CodexAppsAuthElicitation;
 pub use auth_elicitation::CodexAppsAuthElicitationPlan;

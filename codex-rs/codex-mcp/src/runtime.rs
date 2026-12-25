@@ -26,7 +26,6 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use async_channel::Sender;
-use codex_config::HostEnvResolver;
 use codex_config::types::McpServerDisabledReason;
 use codex_connectors::ConnectorRuntimeContextKey;
 use codex_connectors::ConnectorRuntimeManager;
@@ -1118,16 +1117,18 @@ impl McpRuntimeContext {
     }
 
     /// Resolves local MCP's specialized HTTP capability or the selected remote capability.
+    ///
+    /// `config` must already have its environment templates resolved by the caller (see
+    /// [`crate::EffectiveMcpServer::resolved_config`]). Templates are not resolved here:
+    /// a resolved value may contain text that looks like a template, and the headers
+    /// helper must see the same URL the connection will use.
     pub fn resolve_http_client(
         &self,
         server_name: &str,
         config: &codex_config::McpServerConfig,
     ) -> Result<Arc<dyn HttpClient>, String> {
         let environment = self.resolve_server_environment(server_name, config)?;
-        let resolved = config
-            .resolve_env(server_name, &HostEnvResolver)
-            .map_err(|error| error.to_string())?;
-        self.http_client_for_server(resolved.as_ref(), environment.as_ref())
+        self.http_client_for_server(config, environment.as_ref())
     }
 
     pub(crate) fn http_client_for_server(

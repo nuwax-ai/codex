@@ -456,6 +456,114 @@ async fn oauth_login_validates_callback_issuer_and_uses_http_headers_helper(
     Ok(())
 }
 
+/// `mcpServer/oauth/login` resolves a templated configuration exactly once. Discovery, the
+/// callback and the login itself must all target the same URL with the same headers, and a
+/// value that merely looks like a template must reach the server as literal data.
+#[tokio::test]
+async fn oauth_login_resolves_environment_templates_once() -> Result<()> {
+    const BASE_VAR: &str = "CODEX_TEST_OAUTH_TEMPLATE_BASE";
+    const TOKEN_VAR: &str = "CODEX_TEST_OAUTH_TEMPLATE_TOKEN";
+    const SECOND_VAR: &str = "CODEX_TEST_OAUTH_TEMPLATE_SECOND";
+
+    let oauth = MockServer::start().await;
+    let issuer = format!("{}/mcp", oauth.uri());
+    // The header token is itself template-shaped. It is data read from the environment:
+    // the server must receive that exact text, and `SECOND_VAR` is never set anywhere.
+    let header_token = format!("${{{SECOND_VAR}}}");
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server/mcp"))
+        .and(header("x-gateway", header_token.clone()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{}/oauth/authorize", oauth.uri()),
+            "token_endpoint": format!("{}/oauth/token", oauth.uri()),
+            "token_endpoint_auth_methods_supported": ["none"],
+        })))
+        .mount(&oauth)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .and(header("x-gateway", header_token.clone()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "oauth-token",
+            "token_type": "Bearer",
+        })))
+        .expect(1)
+        .mount(&oauth)
+        .await;
+
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        format!(
+            "mcp_oauth_credentials_store = \"file\"\n\
+             [mcp_servers.templated]\n\
+             url = \"${{{BASE_VAR}}}/mcp\"\n\
+             [mcp_servers.templated.http_headers]\n\
+             X-Gateway = \"${{{TOKEN_VAR}}}\"\n\
+             [mcp_servers.templated.oauth]\n\
+             client_id = \"test-client\"\n"
+        ),
+    )?;
+    let base = oauth.uri();
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .with_env_overrides(&[
+            (BASE_VAR, Some(base.as_str())),
+            (TOKEN_VAR, Some(header_token.as_str())),
+            (SECOND_VAR, None),
+        ])
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+
+    let request_id = mcp
+        .send_raw_request(
+            "mcpServer/oauth/login",
+            Some(json!({"name": "templated", "timeoutSecs": 10})),
+        )
+        .await?;
+    let response: McpServerOauthLoginResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
+
+    // The login targets the resolved server, and the callback is derived from the resolved
+    // URL exactly as it would be for a URL written out in full.
+    let authorization_url = Url::parse(&response.authorization_url)?;
+    assert!(
+        authorization_url.as_str().starts_with(oauth.uri().as_str()),
+        "{}",
+        authorization_url
+    );
+    let query: BTreeMap<_, _> = authorization_url.query_pairs().into_owned().collect();
+    let mut callback_url = Url::parse(&query["redirect_uri"])?;
+    let expected_callback = resolve_mcp_oauth_callback_url(
+        &issuer,
+        /*global_callback*/ None,
+        McpOAuthCallbackMode::CallbackSpecific,
+    )?;
+    assert_eq!(callback_url.path(), Url::parse(&expected_callback)?.path());
+    callback_url
+        .query_pairs_mut()
+        .append_pair("code", "test-code")
+        .append_pair("state", &query["state"]);
+    HttpClientBuilder::new()
+        .build_direct()?
+        .get(callback_url)
+        .send()
+        .await?
+        .error_for_status()?;
+    let completed: McpServerOauthLoginCompletedNotification = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_notification("mcpServer/oauthLogin/completed"),
+    )
+    .await??;
+    assert_eq!(
+        (completed.name.as_str(), completed.success),
+        ("templated", true)
+    );
+    oauth.verify().await;
+    Ok(())
+}
+
 #[test_case(false; "plain HTTP")]
 #[test_case(true; "HTTP headers helper")]
 #[tokio::test]

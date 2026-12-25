@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
-use codex_config::HostEnvResolver;
 use codex_config::McpServerAuth;
 use codex_config::McpServerConfig;
 use codex_config::McpServerTransportConfig;
@@ -95,18 +94,22 @@ pub struct McpAuthStatusEntry {
     pub auth_state: McpAuthState,
 }
 
+/// Discovers whether a streamable HTTP server supports an OAuth login.
+///
+/// `transport` must already have its environment templates resolved by the caller, under
+/// the server's credential policy ([`EffectiveMcpServer::resolved_config`] for session
+/// servers, `codex_config::HostEnvResolver` for host-owned configuration). This function
+/// never resolves templates: a resolved value may legitimately contain text that looks like
+/// a template, such as an escaped placeholder or an environment value with `${...}` in it,
+/// and expanding it again would send scope discovery to a different URL or with different
+/// headers than the login that follows.
 pub async fn oauth_login_support(
-    server_name: &str,
-    transport: &McpServerTransportConfig,
+    resolved_transport: &McpServerTransportConfig,
     http_client: Arc<dyn HttpClient>,
     discovery_timeout: OAuthDiscoveryTimeout,
     redirect_mode: StreamableHttpRedirectMode,
 ) -> McpOAuthLoginSupport {
-    let resolved = match transport.resolve_env(server_name, &HostEnvResolver) {
-        Ok(resolved) => resolved,
-        Err(error) => return McpOAuthLoginSupport::Unknown(error.into()),
-    };
-    let Some(mut config) = oauth_login_candidate(resolved.as_ref()) else {
+    let Some(mut config) = oauth_login_candidate(resolved_transport) else {
         return McpOAuthLoginSupport::Unsupported;
     };
     match discover_streamable_http_oauth(
@@ -152,16 +155,17 @@ fn oauth_login_candidate(transport: &McpServerTransportConfig) -> Option<McpOAut
     })
 }
 
+/// Discovers the scopes an OAuth server supports, for callers that do not need the full
+/// [`McpOAuthLoginSupport`]. `resolved_transport` follows the same contract as
+/// [`oauth_login_support`]: templates are already resolved and are not resolved again.
 pub async fn discover_supported_scopes(
-    server_name: &str,
-    transport: &McpServerTransportConfig,
+    resolved_transport: &McpServerTransportConfig,
     http_client: Arc<dyn HttpClient>,
     discovery_timeout: OAuthDiscoveryTimeout,
     redirect_mode: StreamableHttpRedirectMode,
 ) -> Option<Vec<String>> {
     match oauth_login_support(
-        server_name,
-        transport,
+        resolved_transport,
         http_client,
         discovery_timeout,
         redirect_mode,
@@ -234,12 +238,14 @@ where
         } else {
             StreamableHttpRedirectMode::Legacy
         };
-        let config = server.config().clone();
+        // The credential policy travels with the server: it decides whether the
+        // configuration's templates may read the host environment at all.
+        let server = server.clone();
         let runtime_context = runtime_context.clone();
         async move {
             let auth_state = match compute_auth_status(
                 &name,
-                &config,
+                &server,
                 store_mode,
                 keyring_backend_kind,
                 auth,
@@ -258,7 +264,8 @@ where
                 }
             };
             let entry = McpAuthStatusEntry {
-                config: Some(config),
+                // Callers keep listing the configuration as authored.
+                config: Some(server.config().clone()),
                 auth_state,
             };
             (name, entry)
@@ -271,7 +278,7 @@ where
 #[allow(clippy::too_many_arguments)]
 async fn compute_auth_status(
     server_name: &str,
-    config: &McpServerConfig,
+    server: &EffectiveMcpServer,
     store_mode: OAuthCredentialsStoreMode,
     keyring_backend_kind: AuthKeyringBackendKind,
     auth: Option<&CodexAuth>,
@@ -281,11 +288,14 @@ async fn compute_auth_status(
     runtime_context: &McpRuntimeContext,
     redirect_mode: StreamableHttpRedirectMode,
 ) -> Result<McpAuthState> {
-    if !config.enabled {
+    if !server.config().enabled {
         return Ok(McpAuthState::Unsupported);
     }
-    let resolved_config = config.resolve_env(server_name, &HostEnvResolver).ok();
-    let config = resolved_config.as_deref().unwrap_or(config);
+    // A template error is reported instead of falling back to the authored text: discovery
+    // against an unresolved URL cannot answer anything, and for executor-owned servers the
+    // error names the boundary the declaration tried to cross.
+    let resolved_config = server.resolved_config(server_name)?;
+    let config = resolved_config.as_ref();
     if matches!(config.auth, McpServerAuth::EmaAuth) {
         let Some(registration) = config.ema_registration() else {
             return Ok(McpAuthState::Unsupported);
@@ -579,5 +589,65 @@ mod tests {
             &discovered,
             &anyhow!("timed out waiting for OAuth callback"),
         ));
+    }
+
+    /// Discovery takes the transport as given. `${...}` text that reaches this layer is
+    /// data, not a template: it may be an escaped placeholder, or an environment value that
+    /// happens to contain one. Resolving it again would send discovery to a different URL
+    /// or with different headers than the login that follows.
+    #[tokio::test]
+    async fn oauth_discovery_never_resolves_templates_a_second_time() -> anyhow::Result<()> {
+        use super::McpOAuthLoginSupport;
+        use super::McpServerTransportConfig;
+        use super::OAuthDiscoveryTimeout;
+        use super::StreamableHttpRedirectMode;
+        use super::oauth_login_support;
+        use crate::runtime::McpRuntimeContext;
+        use std::sync::Arc;
+
+        const PROBE: &str = "OAUTH_SECOND_EXPANSION_PROBE";
+        assert!(
+            std::env::var_os(PROBE).is_none(),
+            "the probe variable must be unset for this test to mean anything"
+        );
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let transport: McpServerTransportConfig = serde_json::from_value(serde_json::json!({
+            "url": format!("{}/mcp/${{{PROBE}}}", server.uri()),
+        }))?;
+        let runtime_context = McpRuntimeContext::new(
+            Arc::new(codex_exec_server_test_support::environment_manager_without_environments()),
+            std::env::temp_dir(),
+        );
+
+        let support = oauth_login_support(
+            &transport,
+            runtime_context.local_http_client(),
+            OAuthDiscoveryTimeout::LOCAL,
+            StreamableHttpRedirectMode::Legacy,
+        )
+        .await;
+
+        // A second resolution would fail on the unset variable before sending anything and
+        // report `Unknown`. Instead the literal URL is probed and the 404 means "no OAuth".
+        assert!(
+            matches!(support, McpOAuthLoginSupport::Unsupported),
+            "{support:?}"
+        );
+        let requests = server.received_requests().await.expect("recorded requests");
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.url.path().contains(PROBE)),
+            "discovery must target the URL as given: {:?}",
+            requests
+                .iter()
+                .map(|request| request.url.to_string())
+                .collect::<Vec<_>>()
+        );
+        Ok(())
     }
 }

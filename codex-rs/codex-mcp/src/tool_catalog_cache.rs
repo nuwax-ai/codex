@@ -423,11 +423,10 @@ impl ToolCatalogTransportIdentity {
                 }
             }
             if let Ok(template_vars) = config.referenced_env_vars(server_name) {
+                let include_value = connection_identity.credential_policy
+                    == McpCredentialPolicy::HostFallbackAllowed;
                 for name in template_vars {
-                    hasher.update(name.as_bytes());
-                    let mut value_hasher = DefaultHasher::new();
-                    std::env::var_os(name).hash(&mut value_hasher);
-                    hasher.update(value_hasher.finish().to_le_bytes());
+                    hash_referenced_environment_variable(&mut hasher, &name, include_value);
                 }
             }
             return Some(Self::StreamableHttp {
@@ -484,12 +483,14 @@ impl ToolCatalogTransportIdentity {
             std::env::var_os(env_var.name()).hash(&mut value_hasher);
             hasher.update(value_hasher.finish().to_le_bytes());
         }
+        // Only a known host-owned policy may contribute values; without a connection
+        // identity the policy is unknown, so the names alone are fingerprinted.
+        let include_template_values = connection_identity.is_some_and(|(identity, _, _)| {
+            identity.credential_policy == McpCredentialPolicy::HostFallbackAllowed
+        });
         if let Ok(template_vars) = config.referenced_env_vars(server_name) {
             for name in template_vars {
-                hasher.update(name.as_bytes());
-                let mut value_hasher = DefaultHasher::new();
-                std::env::var_os(name).hash(&mut value_hasher);
-                hasher.update(value_hasher.finish().to_le_bytes());
+                hash_referenced_environment_variable(&mut hasher, &name, include_template_values);
             }
         }
 
@@ -497,6 +498,21 @@ impl ToolCatalogTransportIdentity {
             fingerprint: hasher.finalize().into(),
         })
     }
+}
+
+/// Folds a template-referenced variable into a transport fingerprint.
+///
+/// The name always counts: it comes from the configuration itself. The value is read only
+/// for host-owned servers, because reading a host environment value for executor-owned
+/// configuration is exactly what the credential policy forbids.
+fn hash_referenced_environment_variable(hasher: &mut Sha1, name: &str, include_value: bool) {
+    hasher.update(name.as_bytes());
+    if !include_value {
+        return;
+    }
+    let mut value_hasher = DefaultHasher::new();
+    std::env::var_os(name).hash(&mut value_hasher);
+    hasher.update(value_hasher.finish().to_le_bytes());
 }
 
 #[cfg(test)]
