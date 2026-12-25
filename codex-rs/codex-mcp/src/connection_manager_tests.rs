@@ -5340,6 +5340,33 @@ fn mcp_init_error_display_identifies_oauth_reauthentication() {
 }
 
 #[test]
+fn startup_auth_status_uses_the_policy_resolved_url() {
+    let configured: McpServerConfig = serde_json::from_value(serde_json::json!({
+        "url": "${MCP_STARTUP_AUTH_URL_UNSET:-https://resolved.example/mcp}",
+    }))
+    .expect("templated MCP configuration should deserialize");
+    let server = EffectiveMcpServer::from_host_config(configured.clone());
+
+    let auth_config = resolved_startup_auth_config("docs", &server, &configured);
+
+    let McpServerTransportConfig::StreamableHttp { url, .. } = &auth_config.transport else {
+        panic!("expected streamable HTTP transport");
+    };
+    assert_eq!(url, "https://resolved.example/mcp");
+    // Diagnostics must not rewrite the authored configuration used by callers.
+    let McpServerTransportConfig::StreamableHttp {
+        url: authored_url, ..
+    } = &configured.transport
+    else {
+        panic!("expected streamable HTTP transport");
+    };
+    assert_eq!(
+        authored_url,
+        "${MCP_STARTUP_AUTH_URL_UNSET:-https://resolved.example/mcp}"
+    );
+}
+
+#[test]
 fn mcp_startup_failure_reason_requires_existing_oauth_and_auth_failure() {
     for (auth_state, is_authentication_required, expected) in [
         (

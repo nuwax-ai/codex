@@ -188,7 +188,9 @@ impl McpServerRegistration {
     }
 
     /// Registers a thread-selected plugin above discovered plugins and below config.
-    /// HTTP credential authority comes from the selected root, not the server's execution environment.
+    /// Credential authority comes from the selected root, not the server's execution
+    /// environment: a remotely supplied declaration must never read host credentials,
+    /// regardless of whether it launches a local HTTP client or a remote stdio process.
     pub fn from_selected_plugin(
         name: String,
         attribution: McpPluginAttribution,
@@ -196,11 +198,7 @@ impl McpServerRegistration {
         source_environment_id: &str,
         config: McpServerConfig,
     ) -> Self {
-        let credential_policy = if source_environment_id != DEFAULT_MCP_SERVER_ENVIRONMENT_ID
-            && matches!(
-                &config.transport,
-                McpServerTransportConfig::StreamableHttp { .. }
-            ) {
+        let credential_policy = if source_environment_id != DEFAULT_MCP_SERVER_ENVIRONMENT_ID {
             McpCredentialPolicy::ExecutorOnly
         } else {
             McpCredentialPolicy::HostFallbackAllowed

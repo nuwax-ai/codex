@@ -230,6 +230,39 @@ async fn application_network_mcp_add_discovers_when_policy_is_disabled() -> anyh
     Ok(())
 }
 
+#[tokio::test]
+async fn mcp_add_rejects_invalid_template_syntax_before_saving() -> anyhow::Result<()> {
+    let Some(home) =
+        isolated_test_home("mcp_add_rejects_invalid_template_syntax_before_saving").await?
+    else {
+        return Ok(());
+    };
+    let config =
+        config_with_application_network(&home, "[application.network]\nenabled = false\n", "")
+            .await?;
+
+    for template in [
+        "https://example.invalid/${UNCLOSED/mcp",
+        "https://example.invalid/{env:BAD-NAME}/mcp",
+    ] {
+        for client_id in [None, Some("registered-client")] {
+            let error = super::run_add(&config, http_add_args_with_client(template, client_id))
+                .await
+                .expect_err("invalid template syntax must be rejected before saving");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("invalid environment template"),
+                "{template} with client_id={client_id:?}: {message}"
+            );
+        }
+    }
+    assert!(
+        !std::fs::read_to_string(home.join("config.toml"))?.contains("[mcp_servers.policy-probe]"),
+        "no invalid server may be persisted"
+    );
+    Ok(())
+}
+
 /// The usual way to write a templated server is `${BASE_URL}/mcp`, which is not a URL at
 /// all until the environment fills it in. `mcp add --oauth-client-id` must still succeed,
 /// persist the template, and derive the registered client's callback from the real URL.

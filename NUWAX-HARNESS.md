@@ -1121,7 +1121,9 @@ url = "${CONTEXT7_BASE_URL:-https://mcp.context7.com/mcp}"
 **只有宿主自己的配置会展开模板。** 由 executor 声明的 MCP server，以及从远程环境选中的
 插件，配置文本来自远端，不允许引用模板：出现 `${VAR}` 或 `{env:VAR}` 时该 server 启动
 失败并报 `must not reference host environment variables`，期间不会读取任何宿主环境变量。
-要给这类 server 传值，请把它写进宿主配置（`~/.nuwax-harness/config.toml`）。
+要给这类 server 传值，请把它写进宿主配置（`~/.nuwax-harness/config.toml`）。远程 stdio
+插件仍可在 executor 上运行，但必须显式给出 `cwd`，且 `env_vars` 只能用
+`source = "remote"` 从 executor 读取变量；字面的 `command`/`args`/`env`/`cwd` 不受影响。
 
 **变量的值是数据，不会再被展开一次。** 值里出现的 `${...}`、`{env:...}` 文本就是字面
 文本，转义写法 `\${VAR}` 展开后得到的也是字面的 `${VAR}`。
@@ -1130,7 +1132,8 @@ OAuth 相关命令使用同一套规则：`mcp login`、`mcp logout` 和 app-ser
 `mcpServer/oauth/login` 在发现、回调计算和登录时使用同一份展开结果。`mcp add` 保存的
 始终是模板原文，但带 `--oauth-client-id` 时必须在添加时就推导出已注册客户端的回调
 地址，所以引用的变量此时要已经设置，否则命令报错并点名变量；不带该选项时变量可以
-以后再设置。
+以后再设置。无论是否带 `--oauth-client-id`，未闭合占位符、非法变量名等模板语法错误
+都会在写入配置前被拒绝。
 
 ## 9. 附录：环境变量速查
 

@@ -347,6 +347,20 @@ pub(crate) struct McpConnectionSet {
     pub(crate) trusted_access: Option<TrustedAccessContext>,
 }
 
+/// Returns the configuration used to inspect stored credentials after an authentication
+/// failure. Resolution follows the same credential policy as the connection; if it fails,
+/// the authored configuration is only a fallback for diagnostics and is never connected to.
+fn resolved_startup_auth_config(
+    server_name: &str,
+    server: &crate::EffectiveMcpServer,
+    configured_config: &codex_config::McpServerConfig,
+) -> codex_config::McpServerConfig {
+    server
+        .resolved_config(server_name)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_else(|_| configured_config.clone())
+}
+
 impl McpConnectionSet {
     /// Creates an MCP connection manager. Threadless callers can pass no `tx_event`; startup
     /// notifications are then skipped and interactive elicitations are declined.
@@ -485,6 +499,11 @@ impl McpConnectionSet {
             };
             let metadata = McpServerMetadata::from(&server);
             let configured_config = server.config().clone();
+            // Authentication failures are reported after the connection attempt. Inspect
+            // credentials under the same URL the connection used, while `configured_config`
+            // remains the authored value for display and persistence.
+            let startup_auth_config =
+                resolved_startup_auth_config(&server_name, &server, &configured_config);
             let protocol_mode = if matches!(
                 &configured_config.transport,
                 McpServerTransportConfig::StreamableHttp { .. }
@@ -1008,7 +1027,8 @@ impl McpConnectionSet {
                                 && !has_runtime_auth
                                 && !matches!(configured_config.auth, McpServerAuth::EmaAuth) =>
                         {
-                            match &configured_config.transport {
+                            let auth_config = &startup_auth_config;
+                            match &auth_config.transport {
                                 McpServerTransportConfig::StreamableHttp {
                                     url,
                                     bearer_token_env_var,
@@ -1017,9 +1037,7 @@ impl McpConnectionSet {
                                     ..
                                 } => {
                                     match determine_streamable_http_auth_status_from_credentials(
-                                        configured_config
-                                            .oauth_credential_name(&server_name)
-                                            .as_ref(),
+                                        auth_config.oauth_credential_name(&server_name).as_ref(),
                                         url,
                                         bearer_token_env_var.as_deref(),
                                         http_headers.clone(),

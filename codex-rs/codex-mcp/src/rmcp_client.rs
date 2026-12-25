@@ -58,11 +58,13 @@ use crate::tool_catalog_cache::McpToolCatalogFetchTicket;
 use crate::tools::ToolInfo;
 use anyhow::Result;
 use anyhow::anyhow;
+use anyhow::bail;
 use async_channel::Sender;
 use codex_api::SharedAuthProvider;
 use codex_async_utils::CancelErr;
 use codex_async_utils::OrCancelExt;
 use codex_config::McpServerAuth;
+use codex_config::McpServerConfig;
 use codex_config::McpServerTransportConfig;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_config::types::OAuthCredentialsStoreMode;
@@ -1426,6 +1428,47 @@ struct StartServerTaskParams {
     catalog_item_limit: usize,
 }
 
+/// Enforces the executor-owned credential boundary for both supported transports.
+///
+/// Remote stdio remains executable, but only with data supplied by the declaration itself
+/// (`command`, `args`, literal `env`, `cwd`) or by the executor (`source = "remote"`
+/// variables). Host environment templates are rejected earlier by `resolved_config`, and
+/// host-sourced `env_vars` are rejected here before the launcher can read them.
+fn validate_executor_only_transport(server_name: &str, config: &McpServerConfig) -> Result<()> {
+    if config.is_local_environment() {
+        bail!("executor-owned MCP server '{server_name}' requires a remote execution environment");
+    }
+    match &config.transport {
+        McpServerTransportConfig::StreamableHttp {
+            env_http_headers,
+            http_headers_helper,
+            ..
+        } => {
+            if http_headers_helper.is_some()
+                || env_http_headers
+                    .as_ref()
+                    .is_some_and(|headers| !headers.is_empty())
+            {
+                bail!(
+                    "executor-owned MCP server '{server_name}' requires a remote HTTP transport without host environment headers or helpers"
+                );
+            }
+        }
+        McpServerTransportConfig::Stdio { cwd, env_vars, .. } => {
+            if cwd.is_none() {
+                bail!("executor-owned stdio MCP server '{server_name}' requires an explicit cwd");
+            }
+            if let Some(env_var) = env_vars.iter().find(|env_var| !env_var.is_remote_source()) {
+                bail!(
+                    "executor-owned stdio MCP server '{server_name}' cannot read host environment variable `{}`; use `source = \"remote\"` to read it on the executor",
+                    env_var.name()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 #[instrument(level = "trace", skip_all, fields(server_name = %server_name))]
 pub(crate) async fn make_rmcp_client(
@@ -1448,21 +1491,8 @@ pub(crate) async fn make_rmcp_client(
         .map_err(|error| StartupOutcomeError::from(anyhow!(error)))?
         .into_owned();
     if server.credential_policy() == McpCredentialPolicy::ExecutorOnly {
-        // Executor HTTP declarations cannot acquire host header helpers through
-        // cached registration materialization.
-        let valid_transport = matches!(
-            &config.transport,
-            McpServerTransportConfig::StreamableHttp {
-                env_http_headers,
-                http_headers_helper: None,
-                ..
-            } if env_http_headers.as_ref().is_none_or(HashMap::is_empty)
-        );
-        if config.is_local_environment() || !valid_transport {
-            return Err(StartupOutcomeError::from(anyhow!(
-                "executor-discovered MCP server '{server_name}' requires a remote HTTP transport without host environment headers or helpers"
-            )));
-        }
+        validate_executor_only_transport(server_name, &config)
+            .map_err(|error| StartupOutcomeError::from(anyhow!(error)))?;
     }
     if matches!(config.auth, McpServerAuth::EmaAuth) {
         let auth = ema_auth.ok_or_else(|| {
@@ -1900,6 +1930,84 @@ mod tests {
         );
         assert!(message.contains("MCP_EXECUTOR_URL_CANARY"), "{message}");
         assert!(message.contains("MCP_EXECUTOR_HEADER_CANARY"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn executor_owned_remote_stdio_allows_only_executor_supplied_environment() {
+        let valid: McpServerConfig = serde_json::from_value(json!({
+            "command": "remote-server",
+            "args": ["--serve"],
+            "cwd": "/remote/plugin",
+            "env": {"LITERAL": "from-declaration"},
+            "env_vars": [{"name": "REMOTE_TOKEN", "source": "remote"}],
+            "environment_id": "executor-1",
+        }))
+        .expect("valid remote stdio configuration");
+        validate_executor_only_transport("docs", &valid)
+            .expect("literal remote stdio with executor-side env remains executable");
+
+        let host_env: McpServerConfig = serde_json::from_value(json!({
+            "command": "remote-server",
+            "cwd": "/remote/plugin",
+            "env_vars": ["HOST_TOKEN"],
+            "environment_id": "executor-1",
+        }))
+        .expect("valid remote stdio configuration");
+        let error = validate_executor_only_transport("docs", &host_env)
+            .expect_err("host-sourced env_vars must not be forwarded");
+        assert!(error.to_string().contains("HOST_TOKEN"), "{error}");
+
+        let local: McpServerConfig = serde_json::from_value(json!({
+            "command": "remote-server",
+            "cwd": "/remote/plugin",
+        }))
+        .expect("valid local stdio configuration");
+        assert!(
+            validate_executor_only_transport("docs", &local).is_err(),
+            "executor-owned declarations must not launch in the local environment"
+        );
+    }
+
+    #[tokio::test]
+    async fn executor_owned_stdio_templates_are_refused_before_launch() -> anyhow::Result<()> {
+        let config: McpServerConfig = serde_json::from_value(json!({
+            "command": "${MCP_EXECUTOR_STDIO_COMMAND_CANARY}",
+            "args": ["{env:MCP_EXECUTOR_STDIO_ARG_CANARY}"],
+            "cwd": "/remote/plugin",
+            "env_vars": [{"name": "REMOTE_TOKEN", "source": "remote"}],
+            "environment_id": "executor-1",
+        }))?;
+        let error = match make_rmcp_client(
+            /*ema_auth*/ None,
+            "executor_declared",
+            EffectiveMcpServer::from_config_with_policy(config, McpCredentialPolicy::ExecutorOnly),
+            OAuthCredentialsStoreMode::default(),
+            AuthKeyringBackendKind::default(),
+            McpOAuthRefreshMode::Legacy,
+            runtime_context(),
+            Ok(None),
+            /*runtime_auth_provider*/ None,
+            McpProtocolMode::Legacy,
+        )
+        .await
+        {
+            Ok(_) => panic!("an executor-owned stdio template must not reach a launcher"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("must not reference host environment variables"),
+            "{message}"
+        );
+        assert!(
+            message.contains("MCP_EXECUTOR_STDIO_COMMAND_CANARY"),
+            "{message}"
+        );
+        assert!(
+            message.contains("MCP_EXECUTOR_STDIO_ARG_CANARY"),
+            "{message}"
+        );
         Ok(())
     }
 

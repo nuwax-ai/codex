@@ -380,6 +380,11 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
         }
     }
 
+    // Validate syntax before anything is written. A missing variable may be supplied by a
+    // later environment, but an unclosed placeholder or invalid variable name is a typo and
+    // must not be persisted as a seemingly valid server.
+    transport.referenced_env_vars(&name)?;
+
     // Discover once before saving so a new registered client keeps the exact
     // callback its provider expects, including issuer-bound stable callbacks.
     let http_client: Arc<dyn HttpClient> = Arc::new(

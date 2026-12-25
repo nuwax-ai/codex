@@ -168,7 +168,7 @@ fn selected_plugin_credential_policy_follows_origin_and_survives_catalog_rebuild
         (
             "executor-1",
             remote_stdio,
-            McpCredentialPolicy::HostFallbackAllowed,
+            McpCredentialPolicy::ExecutorOnly,
         ),
     ] {
         let mut builder = ResolvedMcpCatalog::builder();
